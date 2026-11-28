@@ -15,6 +15,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 class StudioAudioRecorder(private val context: Context) {
@@ -38,24 +39,8 @@ class StudioAudioRecorder(private val context: Context) {
         val minBuf = AudioRecord.getMinBufferSize(sampleRate, channelConfig, audioFormat)
         val bufferSize = (if (minBuf > 0) minBuf * 2 else 4096).coerceAtLeast(4096)
 
-        val recorder = try {
-            AudioRecord(
-                MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                sampleRate,
-                channelConfig,
-                audioFormat,
-                bufferSize
-            )
-        } catch (_: Exception) {
-            onError("Microphone unavailable right now")
-            return false
-        }
-
-        if (recorder.state != AudioRecord.STATE_INITIALIZED) {
-            try {
-                recorder.release()
-            } catch (_: Exception) {
-            }
+        val recorder = createBestAudioRecord(sampleRate, channelConfig, audioFormat, bufferSize)
+        if (recorder == null) {
             onError("Could not initialize microphone")
             return false
         }
@@ -69,7 +54,6 @@ class StudioAudioRecorder(private val context: Context) {
             var totalAudioBytes = 0L
             try {
                 FileOutputStream(outFile).use { fos ->
-                    // Reserve 44-byte WAV header
                     fos.write(ByteArray(44))
                     recorder.startRecording()
 
@@ -77,9 +61,11 @@ class StudioAudioRecorder(private val context: Context) {
                     while (isActive && isRecording.get()) {
                         val read = recorder.read(buffer, 0, buffer.size)
                         if (read > 0) {
+                            // Apply clean 2.8x digital mic preamp gain so Normal & Enhance recordings are loud & clear
+                            val amp = amplifyPcmInPlace(buffer, read, gain = 2.8f)
                             fos.write(buffer, 0, read)
                             totalAudioBytes += read
-                            onAmplitude(computeRmsLevel(buffer, read))
+                            onAmplitude(amp)
                         }
                     }
                     fos.flush()
@@ -106,6 +92,31 @@ class StudioAudioRecorder(private val context: Context) {
         return true
     }
 
+    @SuppressLint("MissingPermission")
+    private fun createBestAudioRecord(
+        sampleRate: Int,
+        channelConfig: Int,
+        audioFormat: Int,
+        bufferSize: Int
+    ): AudioRecord? {
+        val sources = listOf(
+            MediaRecorder.AudioSource.MIC,
+            MediaRecorder.AudioSource.DEFAULT,
+            MediaRecorder.AudioSource.VOICE_RECOGNITION
+        )
+        for (src in sources) {
+            try {
+                val rec = AudioRecord(src, sampleRate, channelConfig, audioFormat, bufferSize)
+                if (rec.state == AudioRecord.STATE_INITIALIZED) {
+                    return rec
+                }
+                rec.release()
+            } catch (_: Exception) {
+            }
+        }
+        return null
+    }
+
     suspend fun stopRecording(): String? {
         if (!isRecording.getAndSet(false)) {
             return activeFile?.takeIf { it.exists() && it.length() > 44L }?.absolutePath
@@ -123,21 +134,26 @@ class StudioAudioRecorder(private val context: Context) {
         }
     }
 
-    private fun computeRmsLevel(buffer: ByteArray, length: Int): Float {
+    private fun amplifyPcmInPlace(buffer: ByteArray, length: Int, gain: Float): Float {
         var sumSquares = 0.0
         var samples = 0
         var i = 0
         while (i + 1 < length) {
             val lo = buffer[i].toInt() and 0xFF
             val hi = buffer[i + 1].toInt()
-            val sample = ((hi shl 8) or lo).toShort().toDouble() / 32768.0
-            sumSquares += sample * sample
+            val rawSample = ((hi shl 8) or lo).toShort().toFloat()
+            val boosted = (rawSample * gain).roundToInt().coerceIn(-32767, 32767)
+            buffer[i] = (boosted and 0xFF).toByte()
+            buffer[i + 1] = ((boosted shr 8) and 0xFF).toByte()
+
+            val norm = boosted / 32768.0
+            sumSquares += norm * norm
             samples++
             i += 2
         }
         if (samples == 0) return 0f
         val rms = sqrt(sumSquares / samples).toFloat()
-        return (rms * 4.5f).coerceIn(0f, 1f)
+        return (rms * 3.5f).coerceIn(0f, 1f)
     }
 
     private fun writeWavHeader(

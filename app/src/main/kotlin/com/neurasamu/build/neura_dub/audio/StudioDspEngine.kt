@@ -8,7 +8,6 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -16,11 +15,6 @@ import kotlin.math.tanh
 
 object StudioDspEngine {
 
-    /**
-     * Renders a playable WAV file according to whether Enhance Engine is ON or OFF.
-     * When enhanceEngineEnabled == false, outputs clean Normal (Raw) audio.
-     * When enhanceEngineEnabled == true, runs Noise Gate, De-Reverb, 5-Band EQ, Limiter & Pitch Shift.
-     */
     fun renderProcessedWav(
         context: Context,
         sourceWavPath: String,
@@ -29,7 +23,7 @@ object StudioDspEngine {
         val srcFile = File(sourceWavPath)
         if (!srcFile.exists() || srcFile.length() <= 44L) return null
 
-        // Normal Mode: return original raw mic WAV directly
+        // Normal Mode: return raw audible mic WAV directly
         if (!snapshot.enhanceEngineEnabled) {
             return srcFile
         }
@@ -72,7 +66,7 @@ object StudioDspEngine {
                 samples[i] = s.toFloat() / 32768f
             }
 
-            // 1. Intelligent Noise Gate & Room De-Reverb
+            // 1. Gentle Intelligent Noise Gate & Room De-Reverb (preserves all speech)
             applyNoiseGateAndDeReverb(
                 samples = samples,
                 gateAmount = snapshot.noiseGate.coerceIn(0f, 1f),
@@ -96,20 +90,19 @@ object StudioDspEngine {
                 samples[i] = x
             }
 
-            // 3. Broadcast Compressor & Soft Limiter
+            // 3. Broadcast Compressor & Soft Limiter with Studio Makeup Gain
             applyStudioCompressorLimiter(
                 samples = samples,
                 drive = snapshot.compressorDrive.coerceIn(0f, 1f)
             )
 
-            // 4. Duration-Preserving Pitch Shifter (Hero / Villain / Custom)
+            // 4. Duration-Preserving Pitch Shifter
             val finalSamples = if (abs(snapshot.pitchSemitones) >= 0.15f) {
                 pitchShiftPreserveDuration(samples, snapshot.pitchSemitones.coerceIn(-12f, 12f))
             } else {
                 samples
             }
 
-            // Encode back to 16-bit PCM WAV
             val outBytes = ByteArray(44 + finalSamples.size * 2)
             System.arraycopy(header, 0, outBytes, 0, 44)
             writeIntLE(outBytes, 4, 36 + finalSamples.size * 2)
@@ -136,11 +129,11 @@ object StudioDspEngine {
         deReverbAmount: Float
     ) {
         if (gateAmount <= 0.01f && deReverbAmount <= 0.01f) return
-        val threshold = 0.004f + (gateAmount * 0.055f)
+        val threshold = 0.001f + (gateAmount * 0.016f)
         var envelope = 0f
         var gain = 1f
-        val attack = 0.04f
-        val release = (0.0025f + deReverbAmount * 0.012f).coerceIn(0.001f, 0.05f)
+        val attack = 0.06f
+        val release = (0.002f + deReverbAmount * 0.010f).coerceIn(0.001f, 0.04f)
 
         for (i in samples.indices) {
             val level = abs(samples[i])
@@ -150,18 +143,18 @@ object StudioDspEngine {
                 envelope + release * (level - envelope)
             }
             val targetGain = if (envelope < threshold) {
-                (1f - (gateAmount * 0.92f)).coerceIn(0.04f, 1f)
+                (1f - (gateAmount * 0.75f)).coerceIn(0.18f, 1f)
             } else {
                 1f
             }
-            gain += 0.03f * (targetGain - gain)
+            gain += 0.04f * (targetGain - gain)
             samples[i] *= gain
         }
     }
 
     private fun applyStudioCompressorLimiter(samples: FloatArray, drive: Float) {
-        val preGain = 1.15f + (drive * 1.45f)
-        val threshold = (0.65f - drive * 0.30f).coerceIn(0.25f, 0.8f)
+        val preGain = 1.45f + (drive * 1.55f)
+        val threshold = (0.60f - drive * 0.28f).coerceIn(0.25f, 0.8f)
         val ratio = 2.5f + drive * 4.5f
         var env = 0f
 
@@ -175,8 +168,7 @@ object StudioDspEngine {
                 val scale = compressed / max(env, 0.0001f)
                 x *= scale
             }
-            // Smooth studio brickwall limiter
-            samples[i] = tanh(x * 1.15f)
+            samples[i] = tanh(x * 1.2f)
         }
     }
 
@@ -195,7 +187,6 @@ object StudioDspEngine {
                 if (outIdx >= n) break
                 val srcOffset = (j * pitchFactor).toInt()
                 val srcIdx = (pos + srcOffset).coerceIn(0, n - 1)
-                // Hann window for smooth click-free overlap-add
                 val window = 0.5f * (1f - cos((2.0 * PI * j / grainSize).toFloat()))
                 output[outIdx] += input[srcIdx] * window
             }

@@ -1,8 +1,6 @@
 package com.neurasamu.build.neura_dub.ui.screens
 
 import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -30,20 +28,23 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.neurasamu.build.neura_dub.data.MediaMetadataHelper
 import com.neurasamu.build.neura_dub.model.ProjectMode
 import com.neurasamu.build.neura_dub.model.StudioProject
+import com.neurasamu.build.neura_dub.ui.components.InAppMediaPickerWindow
 import com.neurasamu.build.neura_dub.ui.components.StudioIcons
 import com.neurasamu.build.neura_dub.ui.theme.StudioAmber
 import com.neurasamu.build.neura_dub.ui.theme.StudioAmberDeep
@@ -66,40 +67,42 @@ import java.util.Locale
 fun HomeScreen(
     drafts: List<StudioProject>,
     statusBanner: String?,
-    onStartProject: (ProjectMode, Uri?, String?, Long?) -> Unit,
+    onStartProject: (ProjectMode, Uri?, String?, Long?, Boolean) -> Unit,
     onOpenDraft: (StudioProject) -> Unit,
     onDeleteDraft: (String) -> Unit
 ) {
-    val context = LocalContext.current
+    var pickerMode by remember { mutableStateOf<ProjectMode?>(null) }
 
-    val videoPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            MediaMetadataHelper.takePersistableReadPermission(context, uri)
-            val (name, durationMs) = MediaMetadataHelper.extractMediaInfo(
-                context = context,
-                uri = uri,
-                fallbackName = "Video_Dub_Clip.mp4",
-                fallbackDurationMs = 20_000L
-            )
-            onStartProject(ProjectMode.VIDEO, uri, name, durationMs)
-        }
-    }
-
-    val audioPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            MediaMetadataHelper.takePersistableReadPermission(context, uri)
-            val (name, durationMs) = MediaMetadataHelper.extractMediaInfo(
-                context = context,
-                uri = uri,
-                fallbackName = "Audio_Track.wav",
-                fallbackDurationMs = 30_000L
-            )
-            onStartProject(ProjectMode.AUDIO_ONLY, uri, name, durationMs)
-        }
+    val activePicker = pickerMode
+    if (activePicker != null) {
+        val isVideo = activePicker == ProjectMode.VIDEO
+        InAppMediaPickerWindow(
+            isVideoMode = isVideo,
+            title = if (isVideo) "All Device Videos" else "All Device Audios & Record",
+            showRecordVoiceButton = !isVideo,
+            onDismiss = { pickerMode = null },
+            onMediaSelected = { item ->
+                pickerMode = null
+                onStartProject(
+                    activePicker,
+                    item.uri,
+                    item.title,
+                    item.durationMs,
+                    false
+                )
+            },
+            onRecordVoiceClick = {
+                pickerMode = null
+                onStartProject(
+                    ProjectMode.AUDIO_ONLY,
+                    null,
+                    "Voice_Dub_${(100..999).random()}.wav",
+                    45_000L,
+                    true
+                )
+            }
+        )
+        return
     }
 
     Column(
@@ -200,7 +203,6 @@ fun HomeScreen(
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Primary Creation Cards: Video Studio + Audio Dub Only
             item {
                 Text(
                     text = "START NEW SESSION",
@@ -216,27 +218,27 @@ fun HomeScreen(
                     StudioModeCard(
                         modifier = Modifier.weight(1f),
                         title = "Video Studio",
-                        subtitle = "Import clip, dub voice & precision edit",
+                        subtitle = "Browse all device videos & dub voice",
                         badge = "120p – 2K",
                         icon = StudioIcons.VideoFilm,
                         gradient = Brush.linearGradient(
                             listOf(StudioCyan.copy(alpha = 0.24f), StudioCyanDeep.copy(alpha = 0.08f))
                         ),
                         accentColor = StudioCyan,
-                        onClick = { videoPicker.launch(arrayOf("video/*")) }
+                        onClick = { pickerMode = ProjectMode.VIDEO }
                     )
 
                     StudioModeCard(
                         modifier = Modifier.weight(1f),
                         title = "Audio Dub",
-                        subtitle = "Edit audio file or record live voiceover",
-                        badge = "DSP ENGINE",
+                        subtitle = "All device audio files or record live",
+                        badge = "DSP + REC",
                         icon = StudioIcons.MicStudio,
                         gradient = Brush.linearGradient(
                             listOf(StudioAmber.copy(alpha = 0.24f), StudioAmberDeep.copy(alpha = 0.08f))
                         ),
                         accentColor = StudioAmber,
-                        onClick = { audioPicker.launch(arrayOf("audio/*")) }
+                        onClick = { pickerMode = ProjectMode.AUDIO_ONLY }
                     )
                 }
             }
@@ -252,7 +254,8 @@ fun HomeScreen(
                                 ProjectMode.VIDEO,
                                 null,
                                 "Anime_Demo_Scene_01.mp4",
-                                24_000L
+                                24_000L,
+                                false
                             )
                         },
                     shape = RoundedCornerShape(14.dp),
@@ -304,7 +307,8 @@ fun HomeScreen(
                                     ProjectMode.AUDIO_ONLY,
                                     null,
                                     "Fresh_Voice_Booth.wav",
-                                    45_000L
+                                    45_000L,
+                                    true
                                 )
                             }
                         ) {

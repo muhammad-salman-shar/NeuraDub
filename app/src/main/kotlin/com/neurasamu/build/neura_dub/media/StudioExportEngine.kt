@@ -227,7 +227,7 @@ object StudioExportEngine {
             .coerceIn(1f, 300f)
         val targetSamples = (totalDurationSec * SAMPLE_RATE).toInt().coerceAtLeast(SAMPLE_RATE)
 
-        // Decode original audio across all joined video clips
+        // Decode original audio across all joined video clips honoring each clip's Volume & Mute
         val baseSegments = mutableListOf<ShortArray>()
         for (clip in project.effectiveVideoClips()) {
             val uriStr = clip.uriString ?: continue
@@ -242,7 +242,11 @@ object StudioExportEngine {
                     onProgress = { p -> onSubProgress(p * 0.55f) }
                 )
                 if (seg != null && seg.isNotEmpty()) {
-                    baseSegments.add(seg)
+                    val clipGain = if (clip.isMuted) 0f else clip.volume.coerceIn(0f, 2f)
+                    val scaledSeg = ShortArray(seg.size) { idx ->
+                        (seg[idx] * clipGain).roundToInt().coerceIn(-32767, 32767).toShort()
+                    }
+                    baseSegments.add(scaledSeg)
                 }
             } catch (_: Exception) {
             }
@@ -299,7 +303,8 @@ object StudioExportEngine {
                 }
             }
             if (pcm != null && pcm.isNotEmpty()) {
-                renderedClips.add(Triple(startSample, ac.volume.coerceIn(0f, 2f), pcm))
+                val effClipGain = if (ac.isMuted) 0f else ac.volume.coerceIn(0f, 2f)
+                renderedClips.add(Triple(startSample, effClipGain, pcm))
                 maxEndSample = max(maxEndSample, startSample + pcm.size)
             }
         }

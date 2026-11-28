@@ -15,7 +15,9 @@ data class VideoClipItem(
     val label: String,
     val durationMs: Long,
     val trimStartRatio: Float = 0f,
-    val trimEndRatio: Float = 1f
+    val trimEndRatio: Float = 1f,
+    val volume: Float = 1.0f,
+    val isMuted: Boolean = false
 )
 
 @Serializable
@@ -28,13 +30,14 @@ data class AudioClipItem(
     val durationMs: Long = 5_000L,
     val laneIndex: Int = 0,
     val volume: Float = 1.0f,
+    val isMuted: Boolean = false,
     val enhanceEngineEnabled: Boolean = true,
     val voicePreset: String = "Studio Clean",
-    val noiseGate: Float = 0.35f,
+    val noiseGate: Float = 0.30f,
     val deReverb: Float = 0.25f,
-    val eqBass: Float = 2.0f,
-    val eqPresence: Float = 3.0f,
-    val compressorDrive: Float = 0.45f,
+    val eqBass: Float = 2.5f,
+    val eqPresence: Float = 3.5f,
+    val compressorDrive: Float = 0.50f,
     val pitchSemitones: Float = 0f,
     val waveformPeaks: List<Float> = emptyList()
 )
@@ -66,14 +69,14 @@ data class EditSnapshot(
     val enhanceEngineEnabled: Boolean = true,
     val latestDubWavPath: String? = null,
     val voicePreset: String = "Studio Clean",
-    val noiseGate: Float = 0.35f,
+    val noiseGate: Float = 0.30f,
     val deReverb: Float = 0.25f,
-    val eqBass: Float = 2.0f,
+    val eqBass: Float = 2.5f,
     val eqLowMid: Float = 0f,
     val eqMid: Float = 1.5f,
-    val eqPresence: Float = 3.0f,
+    val eqPresence: Float = 3.5f,
     val eqAir: Float = 2.5f,
-    val compressorDrive: Float = 0.45f,
+    val compressorDrive: Float = 0.50f,
     val pitchSemitones: Float = 0f,
     val formantShift: Float = 0f,
     val autoDucking: Float = 0.65f,
@@ -125,6 +128,7 @@ enum class DockLevel {
 }
 
 enum class VideoTool(val title: String, val subtitle: String) {
+    VOLUME("Volume", "Clip volume (0-200%) & mute"),
     TRIM_SPLIT("Trim / Split", "Razor-sharp cut & range"),
     SPEED("Speed", "0.25x slow-mo to 4.0x fast"),
     CROP_RATIO("Crop / Ratio", "9:16, 16:9, 1:1 & custom frame"),
@@ -135,10 +139,10 @@ enum class VideoTool(val title: String, val subtitle: String) {
 }
 
 enum class AudioTool(val title: String, val subtitle: String) {
-    ADD_AUDIO("Add Music", "Import audio file onto timeline"),
+    ADD_AUDIO("Add Audio", "Device audio list or record"),
     RECORD_DUB("Record Dub", "Tap or hold lip-sync booth"),
+    CLIP_VOLUME("Volume", "Clip volume (0-200%) & mute"),
     AUTO_DUCKING("Auto-Ducking", "Keep BGM alive, duck dialogue"),
-    CLIP_VOLUME("Volume", "Selected clip gain & boost"),
     NOISE_REVERB("Noise & Reverb", "Fan cut & room de-reverb"),
     FIVE_BAND_EQ("5-Band EQ", "Bass, presence & vocal crispness"),
     COMPRESSOR("Compressor", "Broadcast limiter & punch"),

@@ -17,6 +17,7 @@ fun SaMuDubAppRoot(
     val dockLevel by viewModel.dockLevel.collectAsState()
     val activeVideoTool by viewModel.activeVideoTool.collectAsState()
     val activeAudioTool by viewModel.activeAudioTool.collectAsState()
+    val selectedVideoClipId by viewModel.selectedVideoClipId.collectAsState()
     val selectedAudioClipId by viewModel.selectedAudioClipId.collectAsState()
     val undoStack by viewModel.undoStack.collectAsState()
     val redoStack by viewModel.redoStack.collectAsState()
@@ -65,6 +66,7 @@ fun SaMuDubAppRoot(
                 dockLevel = dockLevel,
                 activeVideoTool = activeVideoTool,
                 activeAudioTool = activeAudioTool,
+                selectedVideoClipId = selectedVideoClipId,
                 selectedAudioClipId = selectedAudioClipId,
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty(),
@@ -79,6 +81,7 @@ fun SaMuDubAppRoot(
                 statusBanner = statusBanner,
                 onTopLeftBackClick = viewModel::requestTopLeftExit,
                 onDockBackClick = { viewModel.navigateDockBack() },
+                onSelectVideoClip = viewModel::selectVideoClip,
                 onAppendVideoClip = viewModel::appendVideoClip,
                 onAddAudioFile = viewModel::addAudioFileToTimeline,
                 onSelectAudioClip = viewModel::selectAudioClip,
@@ -90,6 +93,7 @@ fun SaMuDubAppRoot(
                 onSelectVideoTool = viewModel::selectVideoTool,
                 onSelectAudioTool = viewModel::selectAudioTool,
                 onUpdateEdit = viewModel::updateEdit,
+                onUpdateSelectedVideoClip = viewModel::updateSelectedVideoClip,
                 onUpdateSelectedAudioClip = viewModel::updateSelectedAudioClip,
                 onToggleSelectedClipEnhanceEngine = viewModel::toggleSelectedClipEnhanceEngine,
                 onUndo = viewModel::undo,
