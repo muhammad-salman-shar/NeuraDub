@@ -9,7 +9,41 @@ enum class ProjectMode {
 }
 
 @Serializable
+data class VideoClipItem(
+    val id: String,
+    val uriString: String? = null,
+    val label: String,
+    val durationMs: Long,
+    val trimStartRatio: Float = 0f,
+    val trimEndRatio: Float = 1f
+)
+
+@Serializable
+data class AudioClipItem(
+    val id: String,
+    val title: String,
+    val sourcePathOrUri: String,
+    val isUri: Boolean = false,
+    val startMs: Long = 0L,
+    val durationMs: Long = 5_000L,
+    val laneIndex: Int = 0,
+    val volume: Float = 1.0f,
+    val enhanceEngineEnabled: Boolean = true,
+    val voicePreset: String = "Studio Clean",
+    val noiseGate: Float = 0.35f,
+    val deReverb: Float = 0.25f,
+    val eqBass: Float = 2.0f,
+    val eqPresence: Float = 3.0f,
+    val compressorDrive: Float = 0.45f,
+    val pitchSemitones: Float = 0f,
+    val waveformPeaks: List<Float> = emptyList()
+)
+
+@Serializable
 data class EditSnapshot(
+    // Multi-Clip Video Sequence
+    val videoClips: List<VideoClipItem> = emptyList(),
+
     // Video Precision Controls
     val trimStartRatio: Float = 0f,
     val trimEndRatio: Float = 1f,
@@ -25,7 +59,10 @@ data class EditSnapshot(
     val pipEnabled: Boolean = false,
     val captionText: String = "",
 
-    // Studio Voice & DSP Controls
+    // Stacked Multi-Lane Audio Clips (Shown only in Audio section)
+    val audioClips: List<AudioClipItem> = emptyList(),
+
+    // Global / Default Studio Voice & DSP Controls
     val enhanceEngineEnabled: Boolean = true,
     val latestDubWavPath: String? = null,
     val voicePreset: String = "Studio Clean",
@@ -55,7 +92,30 @@ data class StudioProject(
     val updatedAt: Long = System.currentTimeMillis(),
     val isDraft: Boolean = true,
     val editState: EditSnapshot = EditSnapshot()
-)
+) {
+    fun effectiveVideoClips(): List<VideoClipItem> {
+        if (editState.videoClips.isNotEmpty()) return editState.videoClips
+        return listOf(
+            VideoClipItem(
+                id = "primary_$id",
+                uriString = mediaUri,
+                label = mediaLabel,
+                durationMs = durationMs.coerceAtLeast(1000L),
+                trimStartRatio = editState.trimStartRatio,
+                trimEndRatio = editState.trimEndRatio
+            )
+        )
+    }
+
+    fun effectiveTotalDurationMs(): Long {
+        val clips = effectiveVideoClips()
+        val sum = clips.sumOf { clip ->
+            val span = (clip.trimEndRatio - clip.trimStartRatio).coerceIn(0.05f, 1f)
+            (clip.durationMs * span).toLong().coerceAtLeast(500L)
+        }
+        return sum.coerceAtLeast(1000L)
+    }
+}
 
 enum class DockLevel {
     ROOT,
@@ -75,12 +135,14 @@ enum class VideoTool(val title: String, val subtitle: String) {
 }
 
 enum class AudioTool(val title: String, val subtitle: String) {
+    ADD_AUDIO("Add Music", "Import audio file onto timeline"),
     RECORD_DUB("Record Dub", "Tap or hold lip-sync booth"),
+    AUTO_DUCKING("Auto-Ducking", "Keep BGM alive, duck dialogue"),
+    CLIP_VOLUME("Volume", "Selected clip gain & boost"),
     NOISE_REVERB("Noise & Reverb", "Fan cut & room de-reverb"),
     FIVE_BAND_EQ("5-Band EQ", "Bass, presence & vocal crispness"),
     COMPRESSOR("Compressor", "Broadcast limiter & punch"),
-    PITCH_FORMANT("Pitch / Formant", "Hero, villain & anime voice shift"),
-    AUTO_DUCKING("Auto-Ducking", "Keep BGM alive, duck dialogue")
+    PITCH_FORMANT("Pitch / Voice", "Hero, villain & anime voice shift")
 }
 
 enum class ExportFormat(

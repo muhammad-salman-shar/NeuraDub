@@ -77,15 +77,14 @@ object StudioExportEngine {
         val tempOutFile = File(exportWorkDir, finalFileName)
         if (tempOutFile.exists()) tempOutFile.delete()
 
-        onProgress(0.04f, "Preparing audio mix & studio DSP...")
+        onProgress(0.04f, "Preparing multi-track audio mix & studio DSP...")
         currentCoroutineContext().ensureActive()
 
-        // Step 1: Build mixed 44.1kHz mono PCM with Smart Speech-Triggered Auto-Ducking
         val mixedPcm = buildMixedPcmTrack(
             context = context,
             project = project,
             state = state,
-            onSubProgress = { p -> onProgress(0.04f + p * 0.24f, "Mixing BGM & smart-ducked voice...") }
+            onSubProgress = { p -> onProgress(0.04f + p * 0.24f, "Mixing BGM & stacked voice lanes...") }
         )
         currentCoroutineContext().ensureActive()
 
@@ -131,10 +130,13 @@ object StudioExportEngine {
 
             onProgress(0.30f, "Initializing hardware H.264 encoder (${outWidth}x${outHeight} @ ${targetFps}fps)...")
 
-            if (!project.mediaUri.isNullOrBlank()) {
+            val primaryVideoUri = project.effectiveVideoClips().firstOrNull { !it.uriString.isNullOrBlank() }?.uriString
+                ?: project.mediaUri
+
+            if (!primaryVideoUri.isNullOrBlank()) {
                 transcodeGalleryVideoWithAudio(
                     context = context,
-                    sourceUri = Uri.parse(project.mediaUri),
+                    sourceUri = Uri.parse(primaryVideoUri),
                     project = project,
                     state = state,
                     mixedPcm = mixedPcm,
@@ -178,9 +180,7 @@ object StudioExportEngine {
             onProgress(1.0f, "Export complete!")
 
             val resLabel = if (settings.resolutionHeight >= 1440) "2K (1440p)" else "${settings.resolutionHeight}p"
-            val trimmedDurationMs = ((project.durationMs * (state.trimEndRatio - state.trimStartRatio)) / state.playbackSpeed)
-                .toLong()
-                .coerceAtLeast(1000L)
+            val totalDurMs = (project.effectiveTotalDurationMs() / state.playbackSpeed).toLong().coerceAtLeast(1000L)
 
             return@withContext ExportResult(
                 outputUriString = savedUri.toString(),
@@ -190,7 +190,7 @@ object StudioExportEngine {
                 resolutionLabel = "$resLabel (${outWidth}x${outHeight})",
                 fps = targetFps,
                 fileSizeBytes = tempOutFile.length(),
-                durationMs = trimmedDurationMs,
+                durationMs = totalDurMs,
                 localCachePath = tempOutFile.absolutePath
             )
         }
@@ -217,76 +217,113 @@ object StudioExportEngine {
         }
     }
 
-    /**
-     * Mixes original video/audio track with user's dubbed voice using Smart Speech-Triggered
-     * Auto-Ducking: ducks BGM smoothly only when voice is detected, restoring BGM during pauses.
-     */
     private suspend fun buildMixedPcmTrack(
         context: Context,
         project: StudioProject,
         state: EditSnapshot,
         onSubProgress: (Float) -> Unit
     ): ShortArray {
-        val totalDurationSec = ((project.durationMs / 1000f) *
-            (state.trimEndRatio - state.trimStartRatio) / state.playbackSpeed)
+        val totalDurationSec = ((project.effectiveTotalDurationMs() / 1000f) / state.playbackSpeed)
             .coerceIn(1f, 300f)
         val targetSamples = (totalDurationSec * SAMPLE_RATE).toInt().coerceAtLeast(SAMPLE_RATE)
 
-        val basePcm: ShortArray? = if (!project.mediaUri.isNullOrBlank()) {
+        // Decode original audio across all joined video clips
+        val baseSegments = mutableListOf<ShortArray>()
+        for (clip in project.effectiveVideoClips()) {
+            val uriStr = clip.uriString ?: continue
             try {
-                decodeUriAudioToMono44k(
+                val seg = decodeUriAudioToMono44k(
                     context = context,
-                    uri = Uri.parse(project.mediaUri),
-                    trimStartRatio = state.trimStartRatio,
-                    trimEndRatio = state.trimEndRatio,
-                    totalDurationMs = project.durationMs,
+                    uri = Uri.parse(uriStr),
+                    trimStartRatio = clip.trimStartRatio,
+                    trimEndRatio = clip.trimEndRatio,
+                    totalDurationMs = clip.durationMs,
                     playbackSpeed = state.playbackSpeed,
-                    onProgress = { p -> onSubProgress(p * 0.6f) }
+                    onProgress = { p -> onSubProgress(p * 0.55f) }
                 )
+                if (seg != null && seg.isNotEmpty()) {
+                    baseSegments.add(seg)
+                }
             } catch (_: Exception) {
-                null
             }
+        }
+        val basePcm: ShortArray? = if (baseSegments.isNotEmpty()) {
+            val combined = ShortArray(baseSegments.sumOf { it.size })
+            var cursor = 0
+            for (seg in baseSegments) {
+                System.arraycopy(seg, 0, combined, cursor, seg.size)
+                cursor += seg.size
+            }
+            combined
         } else {
             null
         }
-        onSubProgress(0.65f)
+        onSubProgress(0.60f)
 
-        val dubPcm: ShortArray? = if (!state.latestDubWavPath.isNullOrBlank()) {
-            try {
-                val processedWav = StudioDspEngine.renderProcessedWav(
-                    context = context,
-                    sourceWavPath = state.latestDubWavPath,
-                    snapshot = state
+        // Build mixed voice buffer from all stacked AudioClipItems
+        var maxEndSample = max(targetSamples, basePcm?.size ?: 0)
+        val renderedClips = mutableListOf<Triple<Int, Float, ShortArray>>()
+
+        for (ac in state.audioClips) {
+            val startSample = ((ac.startMs / 1000.0) * SAMPLE_RATE).toInt().coerceAtLeast(0)
+            val pcm: ShortArray? = if (ac.isUri) {
+                try {
+                    decodeUriAudioToMono44k(
+                        context = context,
+                        uri = Uri.parse(ac.sourcePathOrUri),
+                        trimStartRatio = 0f,
+                        trimEndRatio = 1f,
+                        totalDurationMs = ac.durationMs,
+                        playbackSpeed = 1f,
+                        onProgress = {}
+                    )
+                } catch (_: Exception) {
+                    null
+                }
+            } else {
+                val clipSnapshot = state.copy(
+                    enhanceEngineEnabled = ac.enhanceEngineEnabled,
+                    noiseGate = ac.noiseGate,
+                    deReverb = ac.deReverb,
+                    eqBass = ac.eqBass,
+                    eqPresence = ac.eqPresence,
+                    eqAir = ac.eqPresence,
+                    compressorDrive = ac.compressorDrive,
+                    pitchSemitones = ac.pitchSemitones
                 )
+                val processedWav = StudioDspEngine.renderProcessedWav(context, ac.sourcePathOrUri, clipSnapshot)
                 if (processedWav != null && processedWav.exists() && processedWav.length() > 44L) {
                     readWavFileToMono44k(processedWav)
                 } else {
                     null
                 }
-            } catch (_: Exception) {
-                null
             }
-        } else {
-            null
+            if (pcm != null && pcm.isNotEmpty()) {
+                renderedClips.add(Triple(startSample, ac.volume.coerceIn(0f, 2f), pcm))
+                maxEndSample = max(maxEndSample, startSample + pcm.size)
+            }
+        }
+
+        val voiceMixFloat = FloatArray(maxEndSample)
+        for ((startIdx, gain, pcm) in renderedClips) {
+            for (j in pcm.indices) {
+                val dst = startIdx + j
+                if (dst < voiceMixFloat.size) {
+                    voiceMixFloat[dst] += pcm[j].toFloat() * gain
+                }
+            }
         }
         onSubProgress(0.85f)
 
-        val finalLen = maxOf(
-            targetSamples,
-            basePcm?.size ?: 0,
-            dubPcm?.size ?: 0
-        ).coerceAtLeast(SAMPLE_RATE)
-
-        val mixed = ShortArray(finalLen)
+        val mixed = ShortArray(maxEndSample)
         val baseSuppression = (state.vocalSuppression * 0.65f).coerceIn(0f, 0.90f)
         val duckStrength = state.autoDucking.coerceIn(0f, 1f)
         var voiceEnv = 0f
 
-        for (i in 0 until finalLen) {
-            val rawVoice = if (dubPcm != null && i < dubPcm.size) dubPcm[i].toFloat() else 0f
+        for (i in 0 until maxEndSample) {
+            val rawVoice = voiceMixFloat[i]
             val absNorm = abs(rawVoice) / 32768f
 
-            // Fast attack (~1.5ms), smooth musical release (~55ms) for BGM swell between lines
             voiceEnv = if (absNorm > voiceEnv) {
                 voiceEnv + 0.015f * (absNorm - voiceEnv)
             } else {
@@ -298,8 +335,7 @@ object StudioExportEngine {
             val bgGain = ((1f - baseSuppression) * (1f - dynamicDuck)).coerceIn(0.04f, 1f)
 
             val bgSample = if (basePcm != null && i < basePcm.size) basePcm[i] * bgGain else 0f
-            val voiceSample = rawVoice * 1.05f
-            val sum = (bgSample + voiceSample).roundToInt().coerceIn(-32767, 32767)
+            val sum = (bgSample + rawVoice).roundToInt().coerceIn(-32767, 32767)
             mixed[i] = sum.toShort()
         }
         onSubProgress(1.0f)
@@ -605,10 +641,6 @@ object StudioExportEngine {
         }
     }
 
-    /**
-     * Real Hardware OpenGL ES + MediaCodec H.264 + AAC Transcoder & Muxer for Gallery Videos.
-     * Burns in Rotation, Flip, Brightness/Contrast/Saturation, Captions, and PIP Overlay.
-     */
     private fun transcodeGalleryVideoWithAudio(
         context: Context,
         sourceUri: Uri,
@@ -1258,11 +1290,6 @@ object StudioExportEngine {
         }
     }
 
-    /**
-     * Hardware OpenGL ES Renderer with:
-     * 1) OES Video Shader (Rotation 0/90/180/270, Mirror Flip, Brightness, Contrast, Saturation)
-     * 2) Alpha-Blended 2D Overlay Texture (Burns in Urdu/English Captions & PIP Layer)
-     */
     private class OesVideoGlRenderer(
         private val state: EditSnapshot,
         width: Int,
@@ -1345,7 +1372,6 @@ object StudioExportEngine {
             GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
             GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
 
-            // Pre-render static Caption & PIP overlay texture once for zero per-frame allocation
             if (state.captionText.isNotBlank() || state.pipEnabled) {
                 initOverlayTexture(width, height)
             }

@@ -17,6 +17,7 @@ fun SaMuDubAppRoot(
     val dockLevel by viewModel.dockLevel.collectAsState()
     val activeVideoTool by viewModel.activeVideoTool.collectAsState()
     val activeAudioTool by viewModel.activeAudioTool.collectAsState()
+    val selectedAudioClipId by viewModel.selectedAudioClipId.collectAsState()
     val undoStack by viewModel.undoStack.collectAsState()
     val redoStack by viewModel.redoStack.collectAsState()
     val playheadRatio by viewModel.playheadRatio.collectAsState()
@@ -64,6 +65,7 @@ fun SaMuDubAppRoot(
                 dockLevel = dockLevel,
                 activeVideoTool = activeVideoTool,
                 activeAudioTool = activeAudioTool,
+                selectedAudioClipId = selectedAudioClipId,
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty(),
                 playheadRatio = playheadRatio,
@@ -77,16 +79,24 @@ fun SaMuDubAppRoot(
                 statusBanner = statusBanner,
                 onTopLeftBackClick = viewModel::requestTopLeftExit,
                 onDockBackClick = { viewModel.navigateDockBack() },
+                onAppendVideoClip = viewModel::appendVideoClip,
+                onAddAudioFile = viewModel::addAudioFileToTimeline,
+                onSelectAudioClip = viewModel::selectAudioClip,
+                onMoveAudioClip = viewModel::moveAudioClip,
+                onSplitSelectedAudioClip = viewModel::splitSelectedAudioClipAtPlayhead,
+                onDeleteSelectedAudioClip = viewModel::deleteSelectedAudioClip,
                 onOpenVideoEdit = viewModel::openVideoEditMenu,
                 onOpenAudioEdit = viewModel::openAudioEditMenu,
                 onSelectVideoTool = viewModel::selectVideoTool,
                 onSelectAudioTool = viewModel::selectAudioTool,
                 onUpdateEdit = viewModel::updateEdit,
-                onToggleEnhanceEngine = viewModel::toggleEnhanceEngine,
+                onUpdateSelectedAudioClip = viewModel::updateSelectedAudioClip,
+                onToggleSelectedClipEnhanceEngine = viewModel::toggleSelectedClipEnhanceEngine,
                 onUndo = viewModel::undo,
                 onRedo = viewModel::redo,
                 onTogglePlay = viewModel::togglePlayback,
                 onScrub = viewModel::scrubTo,
+                onClipDurationResolved = viewModel::onClipDurationResolved,
                 onMediaPlayheadTick = viewModel::onMediaPlayheadTick,
                 onMediaDurationResolved = viewModel::onMediaDurationResolved,
                 onMediaPlaybackCompleted = viewModel::onMediaPlaybackCompleted,

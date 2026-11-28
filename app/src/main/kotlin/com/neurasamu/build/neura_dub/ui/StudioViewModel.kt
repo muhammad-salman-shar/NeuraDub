@@ -6,7 +6,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.neurasamu.build.neura_dub.audio.StudioAudioRecorder
 import com.neurasamu.build.neura_dub.data.DraftRepository
+import com.neurasamu.build.neura_dub.data.MediaMetadataHelper
 import com.neurasamu.build.neura_dub.media.StudioExportEngine
+import com.neurasamu.build.neura_dub.model.AudioClipItem
 import com.neurasamu.build.neura_dub.model.AudioTool
 import com.neurasamu.build.neura_dub.model.DockLevel
 import com.neurasamu.build.neura_dub.model.EditSnapshot
@@ -15,6 +17,7 @@ import com.neurasamu.build.neura_dub.model.ExportResult
 import com.neurasamu.build.neura_dub.model.ExportSettings
 import com.neurasamu.build.neura_dub.model.ProjectMode
 import com.neurasamu.build.neura_dub.model.StudioProject
+import com.neurasamu.build.neura_dub.model.VideoClipItem
 import com.neurasamu.build.neura_dub.model.VideoTool
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -51,6 +54,9 @@ class StudioViewModel @Inject constructor(
     private val _activeAudioTool = MutableStateFlow<AudioTool?>(null)
     val activeAudioTool: StateFlow<AudioTool?> = _activeAudioTool.asStateFlow()
 
+    private val _selectedAudioClipId = MutableStateFlow<String?>(null)
+    val selectedAudioClipId: StateFlow<String?> = _selectedAudioClipId.asStateFlow()
+
     private val _undoStack = MutableStateFlow<List<EditSnapshot>>(emptyList())
     val undoStack: StateFlow<List<EditSnapshot>> = _undoStack.asStateFlow()
 
@@ -81,7 +87,6 @@ class StudioViewModel @Inject constructor(
     private val _exportSettings = MutableStateFlow(ExportSettings())
     val exportSettings: StateFlow<ExportSettings> = _exportSettings.asStateFlow()
 
-    // Dedicated Export Screen State
     private val _isExportScreenOpen = MutableStateFlow(false)
     val isExportScreenOpen: StateFlow<Boolean> = _isExportScreenOpen.asStateFlow()
 
@@ -111,20 +116,45 @@ class StudioViewModel @Inject constructor(
         } else {
             "Voiceover_Session_${(100..999).random()}.wav"
         }
+        val initialDur = resolvedDurationMs ?: if (mode == ProjectMode.VIDEO) 24_000L else 45_000L
+        val firstClip = VideoClipItem(
+            id = UUID.randomUUID().toString(),
+            uriString = uri?.toString(),
+            label = label,
+            durationMs = initialDur
+        )
+        val initialAudioClips = if (mode == ProjectMode.AUDIO_ONLY && uri != null) {
+            listOf(
+                AudioClipItem(
+                    id = UUID.randomUUID().toString(),
+                    title = label.substringBeforeLast('.'),
+                    sourcePathOrUri = uri.toString(),
+                    isUri = true,
+                    startMs = 0L,
+                    durationMs = initialDur,
+                    laneIndex = 0,
+                    enhanceEngineEnabled = false,
+                    waveformPeaks = MediaMetadataHelper.generateDefaultWaveformPeaks(1)
+                )
+            )
+        } else {
+            emptyList()
+        }
+
         val project = StudioProject(
             id = UUID.randomUUID().toString(),
             title = label.substringBeforeLast('.').ifBlank { "SaMuDub Project" },
             mode = mode,
             mediaUri = uri?.toString(),
             mediaLabel = label,
-            durationMs = resolvedDurationMs ?: if (mode == ProjectMode.VIDEO) 24_000L else 45_000L,
+            durationMs = initialDur,
             updatedAt = System.currentTimeMillis(),
             isDraft = true,
-            editState = if (mode == ProjectMode.AUDIO_ONLY) {
-                EditSnapshot(aspectRatio = "AUDIO")
-            } else {
-                EditSnapshot()
-            }
+            editState = EditSnapshot(
+                videoClips = listOf(firstClip),
+                aspectRatio = if (mode == ProjectMode.AUDIO_ONLY) "AUDIO" else "16:9",
+                audioClips = initialAudioClips
+            )
         )
         openProjectInternal(project, saveImmediately = true)
     }
@@ -139,6 +169,7 @@ class StudioViewModel @Inject constructor(
         _dockLevel.value = if (project.mode == ProjectMode.AUDIO_ONLY) DockLevel.AUDIO_TOOLS else DockLevel.ROOT
         _activeVideoTool.value = null
         _activeAudioTool.value = null
+        _selectedAudioClipId.value = null
         _undoStack.value = emptyList()
         _redoStack.value = emptyList()
         _playheadRatio.value = 0f
@@ -167,7 +198,182 @@ class StudioViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Appends a new video clip to the end of the persistent bottom video filmstrip (+ button).
+     */
+    fun appendVideoClip(uri: Uri) {
+        val current = _activeProject.value ?: return
+        MediaMetadataHelper.takePersistableReadPermission(appContext, uri)
+        val (name, durMs) = MediaMetadataHelper.extractMediaInfo(
+            context = appContext,
+            uri = uri,
+            fallbackName = "Joined_Clip_${current.effectiveVideoClips().size + 1}.mp4",
+            fallbackDurationMs = 10_000L
+        )
+        val newClip = VideoClipItem(
+            id = UUID.randomUUID().toString(),
+            uriString = uri.toString(),
+            label = name,
+            durationMs = durMs
+        )
+        val existing = current.effectiveVideoClips()
+        val updatedList = existing + newClip
+        val newTotalDur = updatedList.sumOf { c ->
+            val span = (c.trimEndRatio - c.trimStartRatio).coerceIn(0.05f, 1f)
+            (c.durationMs * span).toLong().coerceAtLeast(500L)
+        }
+        updateEdit { it.copy(videoClips = updatedList) }
+        _activeProject.value = _activeProject.value?.copy(
+            durationMs = newTotalDur,
+            mediaUri = current.mediaUri ?: uri.toString()
+        )
+        showBanner("Joined clip: $name (${String.format("%.1fs", durMs / 1000f)})")
+    }
+
+    /**
+     * Imports an audio file from phone storage and lands it in a stacked lane above existing audio tracks.
+     */
+    fun addAudioFileToTimeline(uri: Uri) {
+        val current = _activeProject.value ?: return
+        MediaMetadataHelper.takePersistableReadPermission(appContext, uri)
+        val (name, durMs) = MediaMetadataHelper.extractMediaInfo(
+            context = appContext,
+            uri = uri,
+            fallbackName = "Audio_Track_${current.editState.audioClips.size + 1}.mp3",
+            fallbackDurationMs = 8_000L
+        )
+        val totalDur = current.effectiveTotalDurationMs()
+        val startMs = (_playheadRatio.value * totalDur).toLong().coerceIn(0L, totalDur)
+        val nextLane = (current.editState.audioClips.maxOfOrNull { it.laneIndex } ?: -1) + 1
+        val newAudioClip = AudioClipItem(
+            id = UUID.randomUUID().toString(),
+            title = name.substringBeforeLast('.'),
+            sourcePathOrUri = uri.toString(),
+            isUri = true,
+            startMs = startMs,
+            durationMs = durMs.coerceAtMost(totalDur.coerceAtLeast(durMs)),
+            laneIndex = nextLane,
+            enhanceEngineEnabled = false,
+            waveformPeaks = MediaMetadataHelper.generateDefaultWaveformPeaks(nextLane + 2)
+        )
+        updateEdit { it.copy(audioClips = it.audioClips + newAudioClip) }
+        _selectedAudioClipId.value = newAudioClip.id
+        showBanner("Audio added on Lane ${nextLane + 1}")
+    }
+
+    fun selectAudioClip(clipId: String?) {
+        val currentId = _selectedAudioClipId.value
+        if (clipId == null || currentId == clipId) {
+            _selectedAudioClipId.value = null
+            if (_dockLevel.value == DockLevel.TOOL_DETAIL &&
+                _activeAudioTool.value in listOf(
+                    AudioTool.CLIP_VOLUME,
+                    AudioTool.NOISE_REVERB,
+                    AudioTool.FIVE_BAND_EQ,
+                    AudioTool.COMPRESSOR,
+                    AudioTool.PITCH_FORMANT
+                )
+            ) {
+                _activeAudioTool.value = null
+                _dockLevel.value = DockLevel.AUDIO_TOOLS
+            }
+        } else {
+            _selectedAudioClipId.value = clipId
+        }
+    }
+
+    fun moveAudioClip(clipId: String, deltaRatio: Float) {
+        val current = _activeProject.value ?: return
+        val totalDur = current.effectiveTotalDurationMs()
+        val deltaMs = (deltaRatio * totalDur).toLong()
+        if (deltaMs == 0L) return
+        val updatedClips = current.editState.audioClips.map { ac ->
+            if (ac.id == clipId) {
+                val maxStart = (totalDur - 500L).coerceAtLeast(0L)
+                ac.copy(startMs = (ac.startMs + deltaMs).coerceIn(0L, maxStart))
+            } else {
+                ac
+            }
+        }
+        _activeProject.value = current.copy(
+            editState = current.editState.copy(audioClips = updatedClips),
+            updatedAt = System.currentTimeMillis()
+        )
+    }
+
+    fun splitSelectedAudioClipAtPlayhead() {
+        val current = _activeProject.value ?: return
+        val selId = _selectedAudioClipId.value ?: return
+        val target = current.editState.audioClips.find { it.id == selId } ?: return
+        val totalDur = current.effectiveTotalDurationMs()
+        val playheadMs = (_playheadRatio.value * totalDur).toLong()
+
+        val relOffset = playheadMs - target.startMs
+        if (relOffset <= 300L || relOffset >= target.durationMs - 300L) {
+            showBanner("Move playhead inside the selected audio clip to split")
+            return
+        }
+
+        val firstHalf = target.copy(durationMs = relOffset)
+        val secondHalf = target.copy(
+            id = UUID.randomUUID().toString(),
+            title = "${target.title} (2)",
+            startMs = playheadMs,
+            durationMs = target.durationMs - relOffset,
+            laneIndex = target.laneIndex + 1
+        )
+        val newList = current.editState.audioClips.flatMap { ac ->
+            if (ac.id == selId) listOf(firstHalf, secondHalf) else listOf(ac)
+        }
+        updateEdit { it.copy(audioClips = newList) }
+        _selectedAudioClipId.value = secondHalf.id
+        showBanner("Split audio clip at playhead")
+    }
+
+    fun deleteSelectedAudioClip() {
+        val current = _activeProject.value ?: return
+        val selId = _selectedAudioClipId.value ?: return
+        val filtered = current.editState.audioClips.filterNot { it.id == selId }
+        updateEdit {
+            it.copy(
+                audioClips = filtered,
+                latestDubWavPath = filtered.lastOrNull { c -> !c.isUri }?.sourcePathOrUri
+            )
+        }
+        _selectedAudioClipId.value = null
+        if (_dockLevel.value == DockLevel.TOOL_DETAIL) {
+            _activeAudioTool.value = null
+            _dockLevel.value = DockLevel.AUDIO_TOOLS
+        }
+        showBanner("Audio clip deleted")
+    }
+
+    fun toggleSelectedClipEnhanceEngine() {
+        val current = _activeProject.value ?: return
+        val selId = _selectedAudioClipId.value
+        if (selId != null) {
+            val target = current.editState.audioClips.find { it.id == selId } ?: return
+            val nextEnabled = !target.enhanceEngineEnabled
+            updateSelectedAudioClip { it.copy(enhanceEngineEnabled = nextEnabled) }
+            showBanner(if (nextEnabled) "Clip Enhance DSP: ON" else "Clip Audio: NORMAL (Raw)")
+        } else {
+            val nextEnabled = !current.editState.enhanceEngineEnabled
+            updateEdit { it.copy(enhanceEngineEnabled = nextEnabled) }
+            showBanner(if (nextEnabled) "Studio Enhance Engine: ON" else "Audio Mode: NORMAL (Raw)")
+        }
+    }
+
+    fun updateSelectedAudioClip(transform: (AudioClipItem) -> AudioClipItem) {
+        val current = _activeProject.value ?: return
+        val selId = _selectedAudioClipId.value ?: return
+        val updatedClips = current.editState.audioClips.map { ac ->
+            if (ac.id == selId) transform(ac) else ac
+        }
+        updateEdit { it.copy(audioClips = updatedClips) }
+    }
+
     fun openVideoEditMenu() {
+        _selectedAudioClipId.value = null
         _activeAudioTool.value = null
         _activeVideoTool.value = null
         _dockLevel.value = DockLevel.VIDEO_TOOLS
@@ -180,6 +386,7 @@ class StudioViewModel @Inject constructor(
     }
 
     fun selectVideoTool(tool: VideoTool) {
+        _selectedAudioClipId.value = null
         _activeVideoTool.value = tool
         _activeAudioTool.value = null
         _dockLevel.value = DockLevel.TOOL_DETAIL
@@ -205,7 +412,9 @@ class StudioViewModel @Inject constructor(
                 true
             }
             DockLevel.VIDEO_TOOLS, DockLevel.AUDIO_TOOLS -> {
-                if (currentProject.mode == ProjectMode.AUDIO_ONLY) {
+                if (_selectedAudioClipId.value != null) {
+                    _selectedAudioClipId.value = null
+                } else if (currentProject.mode == ProjectMode.AUDIO_ONLY) {
                     _showExitDialog.value = true
                 } else {
                     _activeVideoTool.value = null
@@ -282,16 +491,6 @@ class StudioViewModel @Inject constructor(
         }
     }
 
-    fun toggleEnhanceEngine() {
-        val current = _activeProject.value ?: return
-        val nextEnabled = !current.editState.enhanceEngineEnabled
-        updateEdit { it.copy(enhanceEngineEnabled = nextEnabled) }
-        showBanner(
-            if (nextEnabled) "Studio Enhance Engine: ENABLED (DSP Active)"
-            else "Audio Mode: NORMAL (Raw Mic Bypass)"
-        )
-    }
-
     fun undo() {
         val current = _activeProject.value ?: return
         val history = _undoStack.value
@@ -336,21 +535,20 @@ class StudioViewModel @Inject constructor(
             stopDubRecording()
         }
         val next = !_isPlaying.value
-        if (next && _playheadRatio.value >= current.editState.trimEndRatio) {
-            _playheadRatio.value = current.editState.trimStartRatio
+        if (next && _playheadRatio.value >= 0.99f) {
+            _playheadRatio.value = 0f
             _seekTrigger.value += 1
         }
         _isPlaying.value = next
 
-        if (next && current.mediaUri == null) {
+        val hasRealMedia = current.effectiveVideoClips().any { !it.uriString.isNullOrBlank() }
+        if (next && !hasRealMedia) {
             viewModelScope.launch {
-                while (_isPlaying.value && _activeProject.value?.mediaUri == null) {
+                while (_isPlaying.value && _activeProject.value != null) {
                     delay(50L)
-                    val trimStart = _activeProject.value?.editState?.trimStartRatio ?: 0f
-                    val trimEnd = _activeProject.value?.editState?.trimEndRatio ?: 1f
                     val spd = _activeProject.value?.editState?.playbackSpeed ?: 1f
                     val cur = _playheadRatio.value + (0.004f * spd)
-                    _playheadRatio.value = if (cur >= trimEnd) trimStart else cur
+                    _playheadRatio.value = if (cur >= 1f) 0f else cur
                 }
             }
         }
@@ -365,6 +563,22 @@ class StudioViewModel @Inject constructor(
         _playheadRatio.value = ratio.coerceIn(0f, 1f)
     }
 
+    fun onClipDurationResolved(clipId: String, durationMs: Long) {
+        val current = _activeProject.value ?: return
+        if (durationMs <= 0L) return
+        val updatedClips = current.effectiveVideoClips().map { c ->
+            if (c.id == clipId && c.durationMs != durationMs) c.copy(durationMs = durationMs) else c
+        }
+        val newTotal = updatedClips.sumOf { c ->
+            val span = (c.trimEndRatio - c.trimStartRatio).coerceIn(0.05f, 1f)
+            (c.durationMs * span).toLong().coerceAtLeast(500L)
+        }
+        _activeProject.value = current.copy(
+            durationMs = newTotal,
+            editState = current.editState.copy(videoClips = updatedClips)
+        )
+    }
+
     fun onMediaDurationResolved(durationMs: Long) {
         val current = _activeProject.value ?: return
         if (durationMs > 0L && current.durationMs != durationMs) {
@@ -373,9 +587,8 @@ class StudioViewModel @Inject constructor(
     }
 
     fun onMediaPlaybackCompleted() {
-        val trimStart = _activeProject.value?.editState?.trimStartRatio ?: 0f
         _isPlaying.value = false
-        _playheadRatio.value = trimStart
+        _playheadRatio.value = 0f
         _seekTrigger.value += 1
     }
 
@@ -386,10 +599,13 @@ class StudioViewModel @Inject constructor(
         showBanner(message)
     }
 
+    private var recordingStartPlayheadMs: Long = 0L
+
     fun startDubRecording() {
         val current = _activeProject.value ?: return
         if (_isRecordingDub.value) return
 
+        recordingStartPlayheadMs = (_playheadRatio.value * current.effectiveTotalDurationMs()).toLong()
         val started = audioRecorder.startRecording(
             projectId = current.id,
             scope = viewModelScope,
@@ -416,19 +632,38 @@ class StudioViewModel @Inject constructor(
 
         viewModelScope.launch {
             val savedPath = audioRecorder.stopRecording()
+            val current = _activeProject.value ?: return@launch
             if (savedPath != null) {
+                val (wavDurMs, peaks) = MediaMetadataHelper.extractWavPeaks(savedPath)
+                val nextLane = (current.editState.audioClips.maxOfOrNull { it.laneIndex } ?: -1) + 1
+                val takeNum = current.editState.dubTakeCount + 1
+                val newDubClip = AudioClipItem(
+                    id = UUID.randomUUID().toString(),
+                    title = String.format("%02d • Voice Dub", takeNum),
+                    sourcePathOrUri = savedPath,
+                    isUri = false,
+                    startMs = recordingStartPlayheadMs,
+                    durationMs = wavDurMs,
+                    laneIndex = nextLane,
+                    enhanceEngineEnabled = current.editState.enhanceEngineEnabled,
+                    voicePreset = current.editState.voicePreset,
+                    noiseGate = current.editState.noiseGate,
+                    deReverb = current.editState.deReverb,
+                    eqBass = current.editState.eqBass,
+                    eqPresence = current.editState.eqPresence,
+                    compressorDrive = current.editState.compressorDrive,
+                    pitchSemitones = current.editState.pitchSemitones,
+                    waveformPeaks = peaks
+                )
                 updateEdit {
                     it.copy(
-                        dubTakeCount = it.dubTakeCount + 1,
-                        latestDubWavPath = savedPath
+                        dubTakeCount = takeNum,
+                        latestDubWavPath = savedPath,
+                        audioClips = it.audioClips + newDubClip
                     )
                 }
-                val modeTag = if (_activeProject.value?.editState?.enhanceEngineEnabled == true) {
-                    "Enhanced DSP"
-                } else {
-                    "Normal Raw"
-                }
-                showBanner("Dub take captured ($modeTag)")
+                _selectedAudioClipId.value = newDubClip.id
+                showBanner("Dub #${String.format("%02d", takeNum)} landed on Lane ${nextLane + 1}")
             } else {
                 showBanner("Recording too short — hold or speak longer")
             }
@@ -509,7 +744,6 @@ class StudioViewModel @Inject constructor(
                 _exportProgress.value = 1.0f
                 _exportResult.value = res
             } catch (_: CancellationException) {
-                // User cancelled export
             } catch (e: Exception) {
                 _exportError.value = e.message ?: "Hardware encoder could not finish this clip."
             }
