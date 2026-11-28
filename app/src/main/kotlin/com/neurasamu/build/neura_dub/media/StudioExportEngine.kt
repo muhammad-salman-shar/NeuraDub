@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.SurfaceTexture
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
@@ -44,6 +45,9 @@ import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -76,17 +80,16 @@ object StudioExportEngine {
         onProgress(0.04f, "Preparing audio mix & studio DSP...")
         currentCoroutineContext().ensureActive()
 
-        // Step 1: Build real mixed 44.1kHz mono PCM track (Source Audio + Normal/Enhanced Dub WAV)
+        // Step 1: Build mixed 44.1kHz mono PCM with Smart Speech-Triggered Auto-Ducking
         val mixedPcm = buildMixedPcmTrack(
             context = context,
             project = project,
             state = state,
-            onSubProgress = { p -> onProgress(0.04f + p * 0.24f, "Mixing original audio & dubbed voice...") }
+            onSubProgress = { p -> onProgress(0.04f + p * 0.24f, "Mixing BGM & smart-ducked voice...") }
         )
         currentCoroutineContext().ensureActive()
 
         if (settings.format.isAudioOutput) {
-            // Audio-only export: WAV (16-bit PCM) or M4A (Hardware AAC MediaCodec + MediaMuxer)
             if (settings.format == ExportFormat.VIDEO_TO_AUDIO_WAV || settings.format == ExportFormat.AUDIO_WAV) {
                 onProgress(0.55f, "Writing lossless 16-bit PCM WAV...")
                 writePcmToWavFile(tempOutFile, mixedPcm, SAMPLE_RATE)
@@ -120,7 +123,6 @@ object StudioExportEngine {
                 localCachePath = tempOutFile.absolutePath
             )
         } else {
-            // Real Hardware MP4 Video Export (OpenGL ES + MediaCodec H.264 + AAC + MediaMuxer)
             val (outWidth, outHeight) = computeAlignedDimensions(
                 aspectRatio = state.aspectRatio,
                 targetHeight = settings.resolutionHeight
@@ -148,7 +150,6 @@ object StudioExportEngine {
                     }
                 )
             } else {
-                // Quick-Start Studio Booth without gallery video: renders real OpenGL frames + dubbed audio into real MP4
                 renderStudioStageToMp4(
                     project = project,
                     state = state,
@@ -217,8 +218,8 @@ object StudioExportEngine {
     }
 
     /**
-     * Decodes source media audio (if present) using hardware MediaCodec and mixes it with
-     * the user's Normal or DSP-Enhanced voiceover WAV into a 44.1kHz mono ShortArray.
+     * Mixes original video/audio track with user's dubbed voice using Smart Speech-Triggered
+     * Auto-Ducking: ducks BGM smoothly only when voice is detected, restoring BGM during pauses.
      */
     private suspend fun buildMixedPcmTrack(
         context: Context,
@@ -231,7 +232,6 @@ object StudioExportEngine {
             .coerceIn(1f, 300f)
         val targetSamples = (totalDurationSec * SAMPLE_RATE).toInt().coerceAtLeast(SAMPLE_RATE)
 
-        // 1. Decode original audio track if a gallery video or audio file is loaded
         val basePcm: ShortArray? = if (!project.mediaUri.isNullOrBlank()) {
             try {
                 decodeUriAudioToMono44k(
@@ -251,7 +251,6 @@ object StudioExportEngine {
         }
         onSubProgress(0.65f)
 
-        // 2. Render & load dubbed voice WAV (Normal Raw or Studio Enhanced DSP)
         val dubPcm: ShortArray? = if (!state.latestDubWavPath.isNullOrBlank()) {
             try {
                 val processedWav = StudioDspEngine.renderProcessedWav(
@@ -279,13 +278,27 @@ object StudioExportEngine {
         ).coerceAtLeast(SAMPLE_RATE)
 
         val mixed = ShortArray(finalLen)
-        val hasDub = dubPcm != null && dubPcm.isNotEmpty()
-        val duckFactor = if (hasDub) state.autoDucking * 0.45f else 0f
-        val bgGain = (1f - (state.vocalSuppression * 0.75f + duckFactor)).coerceIn(0.04f, 1f)
+        val baseSuppression = (state.vocalSuppression * 0.65f).coerceIn(0f, 0.90f)
+        val duckStrength = state.autoDucking.coerceIn(0f, 1f)
+        var voiceEnv = 0f
 
         for (i in 0 until finalLen) {
+            val rawVoice = if (dubPcm != null && i < dubPcm.size) dubPcm[i].toFloat() else 0f
+            val absNorm = abs(rawVoice) / 32768f
+
+            // Fast attack (~1.5ms), smooth musical release (~55ms) for BGM swell between lines
+            voiceEnv = if (absNorm > voiceEnv) {
+                voiceEnv + 0.015f * (absNorm - voiceEnv)
+            } else {
+                voiceEnv + 0.0004f * (absNorm - voiceEnv)
+            }
+
+            val speechActivity = ((voiceEnv - 0.018f) * 9f).coerceIn(0f, 1f)
+            val dynamicDuck = speechActivity * duckStrength * 0.85f
+            val bgGain = ((1f - baseSuppression) * (1f - dynamicDuck)).coerceIn(0.04f, 1f)
+
             val bgSample = if (basePcm != null && i < basePcm.size) basePcm[i] * bgGain else 0f
-            val voiceSample = if (dubPcm != null && i < dubPcm.size) dubPcm[i] * 1.05f else 0f
+            val voiceSample = rawVoice * 1.05f
             val sum = (bgSample + voiceSample).roundToInt().coerceIn(-32767, 32767)
             mixed[i] = sum.toShort()
         }
@@ -390,7 +403,6 @@ object StudioExportEngine {
             val rawBytes = pcmOut.toByteArray()
             if (rawBytes.size < 4) return null
 
-            // Convert interleaved channels to mono
             val totalFrames = rawBytes.size / (2 * srcChannels)
             val monoSrc = ShortArray(totalFrames)
             for (f in 0 until totalFrames) {
@@ -404,7 +416,6 @@ object StudioExportEngine {
                 monoSrc[f] = (acc / srcChannels).toShort()
             }
 
-            // Resample to 44.1kHz adjusted for playbackSpeed
             val effectiveRate = srcSampleRate * playbackSpeed.coerceIn(0.25f, 4.0f)
             val ratio = effectiveRate / SAMPLE_RATE.toFloat()
             val outLen = (monoSrc.size / ratio).toInt().coerceAtLeast(1)
@@ -596,6 +607,7 @@ object StudioExportEngine {
 
     /**
      * Real Hardware OpenGL ES + MediaCodec H.264 + AAC Transcoder & Muxer for Gallery Videos.
+     * Burns in Rotation, Flip, Brightness/Contrast/Saturation, Captions, and PIP Overlay.
      */
     private fun transcodeGalleryVideoWithAudio(
         context: Context,
@@ -618,6 +630,7 @@ object StudioExportEngine {
         var eglHelper: EglInputSurfaceHelper? = null
         var decoderOutputSurface: Surface? = null
         var surfaceTexture: SurfaceTexture? = null
+        var oesRenderer: OesVideoGlRenderer? = null
 
         try {
             extractor.setDataSource(context, sourceUri, null)
@@ -660,16 +673,18 @@ object StudioExportEngine {
 
             eglHelper = EglInputSurfaceHelper(encoderInputSurface, outWidth, outHeight)
             eglHelper.makeCurrent()
-            val oesRenderer = OesVideoGlRenderer(state)
-            val st = SurfaceTexture(oesRenderer.textureId)
+            val renderer = OesVideoGlRenderer(state, outWidth, outHeight)
+            oesRenderer = renderer
+            val st = SurfaceTexture(renderer.textureId)
             surfaceTexture = st
 
-            val frameLock = Object()
+            val frameLock = ReentrantLock()
+            val frameCondition = frameLock.newCondition()
             var frameAvailable = false
             st.setOnFrameAvailableListener {
-                synchronized(frameLock) {
+                frameLock.withLock {
                     frameAvailable = true
-                    frameLock.notifyAll()
+                    frameCondition.signalAll()
                 }
             }
             decoderOutputSurface = Surface(st)
@@ -679,7 +694,6 @@ object StudioExportEngine {
             videoDecoder.configure(inVideoFormat, decoderOutputSurface, null, 0)
             videoDecoder.start()
 
-            // Configure hardware AAC audio encoder for the muxed MP4
             val outAudioFormat = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, SAMPLE_RATE, 1).apply {
                 setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
                 setInteger(MediaFormat.KEY_BIT_RATE, 192_000)
@@ -710,7 +724,6 @@ object StudioExportEngine {
             val minFrameStepUs = (1_000_000L / targetFps).coerceAtLeast(8_000L)
 
             while (!vidEncDone || !audEncDone) {
-                // 1. Feed video decoder
                 if (!decInputDone) {
                     val inIdx = videoDecoder.dequeueInputBuffer(TIMEOUT_US)
                     if (inIdx >= 0) {
@@ -729,28 +742,28 @@ object StudioExportEngine {
                     }
                 }
 
-                // 2. Drain video decoder -> Render via OpenGL ES -> Feed H.264 encoder surface
                 if (!decOutputDone) {
                     val outIdx = videoDecoder.dequeueOutputBuffer(decInfo, TIMEOUT_US)
                     if (outIdx >= 0) {
                         val isEos = (decInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
                         val shouldRender = decInfo.size > 0 && decInfo.presentationTimeUs >= startUs
-                        synchronized(frameLock) {
+                        frameLock.withLock {
                             frameAvailable = false
                         }
                         videoDecoder.releaseOutputBuffer(outIdx, shouldRender)
 
                         if (shouldRender) {
-                            synchronized(frameLock) {
-                                val deadline = System.currentTimeMillis() + 250L
-                                while (!frameAvailable && System.currentTimeMillis() < deadline) {
-                                    frameLock.wait(50L)
+                            frameLock.withLock {
+                                var spins = 0
+                                while (!frameAvailable && spins < 5) {
+                                    frameCondition.await(50L, TimeUnit.MILLISECONDS)
+                                    spins++
                                 }
                             }
                             st.updateTexImage()
                             val stMatrix = FloatArray(16)
                             st.getTransformMatrix(stMatrix)
-                            oesRenderer.drawFrame(stMatrix)
+                            renderer.drawFrame(stMatrix)
 
                             val scaledPtsUs = (((decInfo.presentationTimeUs - startUs).coerceAtLeast(0L)) / speed).toLong()
                             val finalPtsUs = if (lastVideoPtsUs < 0L) {
@@ -774,7 +787,6 @@ object StudioExportEngine {
                     }
                 }
 
-                // 3. Feed AAC audio encoder
                 if (!audInputDone) {
                     val inIdx = audioEncoder.dequeueInputBuffer(TIMEOUT_US)
                     if (inIdx >= 0) {
@@ -800,7 +812,6 @@ object StudioExportEngine {
                     }
                 }
 
-                // 4. Drain H.264 video encoder
                 if (!vidEncDone) {
                     val vIdx = videoEncoder.dequeueOutputBuffer(vidEncInfo, TIMEOUT_US)
                     if (vIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
@@ -827,7 +838,6 @@ object StudioExportEngine {
                     }
                 }
 
-                // 5. Drain AAC audio encoder
                 if (!audEncDone) {
                     val aIdx = audioEncoder.dequeueOutputBuffer(audEncInfo, TIMEOUT_US)
                     if (aIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
@@ -855,6 +865,10 @@ object StudioExportEngine {
                 }
             }
         } finally {
+            try {
+                oesRenderer?.release()
+            } catch (_: Exception) {
+            }
             try {
                 videoDecoder?.stop()
             } catch (_: Exception) {
@@ -908,10 +922,6 @@ object StudioExportEngine {
         }
     }
 
-    /**
-     * Renders real studio waveform + caption frames via Hardware H.264 MediaCodec + AAC MediaMuxer
-     * when exporting from Quick-Start Studio Booth without an external gallery video.
-     */
     private fun renderStudioStageToMp4(
         project: StudioProject,
         state: EditSnapshot,
@@ -1208,7 +1218,7 @@ object StudioExportEngine {
                 EGL14.EGL_BLUE_SIZE, 8,
                 EGL14.EGL_ALPHA_SIZE, 8,
                 EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
-                0x3142, 1, // EGL_RECORDABLE_ANDROID
+                0x3142, 1,
                 EGL14.EGL_NONE
             )
             val configs = arrayOfNulls<EGLConfig>(1)
@@ -1248,18 +1258,48 @@ object StudioExportEngine {
         }
     }
 
-    private class OesVideoGlRenderer(private val state: EditSnapshot) {
+    /**
+     * Hardware OpenGL ES Renderer with:
+     * 1) OES Video Shader (Rotation 0/90/180/270, Mirror Flip, Brightness, Contrast, Saturation)
+     * 2) Alpha-Blended 2D Overlay Texture (Burns in Urdu/English Captions & PIP Layer)
+     */
+    private class OesVideoGlRenderer(
+        private val state: EditSnapshot,
+        width: Int,
+        height: Int
+    ) {
         val textureId: Int
         private val programId: Int
         private val vertexBuffer: FloatBuffer
 
+        private var overlayTextureId: Int = 0
+        private var overlayProgramId: Int = 0
+        private var overlayVertexBuffer: FloatBuffer? = null
+
         init {
             val flipX = if (state.flipHorizontal) -1f else 1f
+            val rot = ((state.rotationDeg % 360) + 360) % 360
+
+            fun transformPos(rawX: Float, rawY: Float): Pair<Float, Float> {
+                val fx = rawX * flipX
+                return when (rot) {
+                    90 -> rawY to -fx
+                    180 -> -fx to -rawY
+                    270 -> -rawY to fx
+                    else -> fx to rawY
+                }
+            }
+
+            val p0 = transformPos(-1f, -1f)
+            val p1 = transformPos(1f, -1f)
+            val p2 = transformPos(-1f, 1f)
+            val p3 = transformPos(1f, 1f)
+
             val quad = floatArrayOf(
-                -1f * flipX, -1f, 0f, 0f,
-                 1f * flipX, -1f, 1f, 0f,
-                -1f * flipX,  1f, 0f, 1f,
-                 1f * flipX,  1f, 1f, 1f
+                p0.first, p0.second, 0f, 0f,
+                p1.first, p1.second, 1f, 0f,
+                p2.first, p2.second, 0f, 1f,
+                p3.first, p3.second, 1f, 1f
             )
             vertexBuffer = ByteBuffer.allocateDirect(quad.size * 4)
                 .order(ByteOrder.nativeOrder())
@@ -1304,6 +1344,109 @@ object StudioExportEngine {
             GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId)
             GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
             GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+
+            // Pre-render static Caption & PIP overlay texture once for zero per-frame allocation
+            if (state.captionText.isNotBlank() || state.pipEnabled) {
+                initOverlayTexture(width, height)
+            }
+        }
+
+        private fun initOverlayTexture(width: Int, height: Int) {
+            val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            canvas.drawColor(Color.TRANSPARENT)
+
+            if (state.pipEnabled) {
+                val pad = max(12f, width * 0.025f)
+                val pipW = width * 0.22f
+                val pipH = height * 0.16f
+                val rect = RectF(width - pad - pipW, pad, width - pad, pad + pipH)
+                val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(175, 25, 33, 46)
+                }
+                val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE
+                    strokeWidth = max(2f, width * 0.004f)
+                    color = Color.parseColor("#FFB300")
+                }
+                val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.parseColor("#FFB300")
+                    textSize = max(11f, pipH * 0.26f)
+                    textAlign = Paint.Align.CENTER
+                    isFakeBoldText = true
+                }
+                val corner = max(8f, width * 0.015f)
+                canvas.drawRoundRect(rect, corner, corner, bgPaint)
+                canvas.drawRoundRect(rect, corner, corner, strokePaint)
+                canvas.drawText("PIP STUDIO", rect.centerX(), rect.centerY() + labelPaint.textSize * 0.35f, labelPaint)
+            }
+
+            if (state.captionText.isNotBlank()) {
+                val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.WHITE
+                    textSize = max(16f, height * 0.048f)
+                    textAlign = Paint.Align.CENTER
+                    isFakeBoldText = true
+                }
+                val textWidth = textPaint.measureText(state.captionText).coerceAtMost(width * 0.88f)
+                val boxPadX = max(18f, width * 0.03f)
+                val boxPadY = max(10f, height * 0.018f)
+                val centerY = height * 0.89f
+                val rect = RectF(
+                    (width / 2f) - (textWidth / 2f) - boxPadX,
+                    centerY - textPaint.textSize - boxPadY * 0.6f,
+                    (width / 2f) + (textWidth / 2f) + boxPadX,
+                    centerY + boxPadY
+                )
+                val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(205, 10, 14, 20)
+                }
+                val corner = max(10f, height * 0.02f)
+                canvas.drawRoundRect(rect, corner, corner, pillPaint)
+                canvas.drawText(state.captionText, width / 2f, centerY, textPaint)
+            }
+
+            val overlayQuad = floatArrayOf(
+                -1f, -1f, 0f, 1f,
+                 1f, -1f, 1f, 1f,
+                -1f,  1f, 0f, 0f,
+                 1f,  1f, 1f, 0f
+            )
+            overlayVertexBuffer = ByteBuffer.allocateDirect(overlayQuad.size * 4)
+                .order(ByteOrder.nativeOrder())
+                .asFloatBuffer()
+                .apply {
+                    put(overlayQuad)
+                    position(0)
+                }
+
+            val ovVShader = """
+                attribute vec4 aPos;
+                attribute vec2 aTex;
+                varying vec2 vTex;
+                void main() {
+                    gl_Position = aPos;
+                    vTex = aTex;
+                }
+            """.trimIndent()
+            val ovFShader = """
+                precision mediump float;
+                varying vec2 vTex;
+                uniform sampler2D sTex;
+                void main() {
+                    gl_FragColor = texture2D(sTex, vTex);
+                }
+            """.trimIndent()
+            overlayProgramId = buildProgram(ovVShader, ovFShader)
+
+            val tex = IntArray(1)
+            GLES20.glGenTextures(1, tex, 0)
+            overlayTextureId = tex[0]
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, overlayTextureId)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+            bmp.recycle()
         }
 
         fun drawFrame(stMatrix: FloatArray) {
@@ -1334,6 +1477,39 @@ object StudioExportEngine {
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
             GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId)
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+
+            val ovBuf = overlayVertexBuffer
+            if (overlayTextureId != 0 && overlayProgramId != 0 && ovBuf != null) {
+                GLES20.glEnable(GLES20.GL_BLEND)
+                GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+                GLES20.glUseProgram(overlayProgramId)
+
+                val ovPos = GLES20.glGetAttribLocation(overlayProgramId, "aPos")
+                val ovTex = GLES20.glGetAttribLocation(overlayProgramId, "aTex")
+
+                ovBuf.position(0)
+                GLES20.glVertexAttribPointer(ovPos, 2, GLES20.GL_FLOAT, false, 16, ovBuf)
+                GLES20.glEnableVertexAttribArray(ovPos)
+
+                ovBuf.position(2)
+                GLES20.glVertexAttribPointer(ovTex, 2, GLES20.GL_FLOAT, false, 16, ovBuf)
+                GLES20.glEnableVertexAttribArray(ovTex)
+
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, overlayTextureId)
+                GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+                GLES20.glDisable(GLES20.GL_BLEND)
+            }
+        }
+
+        fun release() {
+            if (overlayTextureId != 0) {
+                GLES20.glDeleteTextures(1, intArrayOf(overlayTextureId), 0)
+                overlayTextureId = 0
+            }
+            if (textureId != 0) {
+                GLES20.glDeleteTextures(1, intArrayOf(textureId), 0)
+            }
         }
     }
 

@@ -32,6 +32,40 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.math.abs
+
+private fun extractSpeechEnvelope20Hz(wavPath: String?): FloatArray {
+    if (wavPath.isNullOrBlank()) return FloatArray(0)
+    val file = File(wavPath)
+    if (!file.exists() || file.length() <= 44L) return FloatArray(0)
+    return try {
+        val bytes = file.readBytes()
+        val sampleRate = ((bytes[24].toInt() and 0xFF) or
+            ((bytes[25].toInt() and 0xFF) shl 8) or
+            ((bytes[26].toInt() and 0xFF) shl 16) or
+            ((bytes[27].toInt() and 0xFF) shl 24)).takeIf { it in 8000..96000 } ?: 44100
+        val totalSamples = (bytes.size - 44) / 2
+        val windowSamples = (sampleRate / 20).coerceAtLeast(1) // 50ms buckets (20Hz)
+        val bucketCount = (totalSamples / windowSamples).coerceAtLeast(1)
+        FloatArray(bucketCount) { b ->
+            val start = b * windowSamples
+            val end = ((b + 1) * windowSamples).coerceAtMost(totalSamples)
+            var peak = 0f
+            var s = start
+            while (s < end) {
+                val idx = 44 + s * 2
+                val lo = bytes[idx].toInt() and 0xFF
+                val hi = bytes[idx + 1].toInt()
+                val v = abs(((hi shl 8) or lo).toShort().toFloat()) / 32768f
+                if (v > peak) peak = v
+                s += 4
+            }
+            ((peak - 0.02f) * 8f).coerceIn(0f, 1f)
+        }
+    } catch (_: Exception) {
+        FloatArray(0)
+    }
+}
 
 @Composable
 fun StudioVideoSurfacePlayer(
@@ -50,6 +84,7 @@ fun StudioVideoSurfacePlayer(
     var mediaPlayer by remember(mediaUri) { mutableStateOf<MediaPlayer?>(null) }
     var isPrepared by remember(mediaUri) { mutableStateOf(false) }
     var durationMs by remember(mediaUri) { mutableIntStateOf(0) }
+    var speechEnvelope by remember { mutableStateOf(FloatArray(0)) }
 
     val latestIsPlaying by rememberUpdatedState(isPlaying)
     val latestEditState by rememberUpdatedState(editState)
@@ -57,6 +92,12 @@ fun StudioVideoSurfacePlayer(
     val latestOnCompleted by rememberUpdatedState(onPlaybackCompleted)
     val latestOnError by rememberUpdatedState(onPlayerError)
     val latestOnDuration by rememberUpdatedState(onDurationResolved)
+
+    LaunchedEffect(editState.latestDubWavPath, editState.dubTakeCount) {
+        speechEnvelope = withContext(Dispatchers.IO) {
+            extractSpeechEnvelope20Hz(editState.latestDubWavPath)
+        }
+    }
 
     LaunchedEffect(isPlaying, isPrepared, mediaPlayer) {
         val mp = mediaPlayer ?: return@LaunchedEffect
@@ -94,8 +135,6 @@ fun StudioVideoSurfacePlayer(
     LaunchedEffect(
         editState.playbackSpeed,
         editState.vocalSuppression,
-        editState.autoDucking,
-        editState.latestDubWavPath,
         isPrepared,
         mediaPlayer
     ) {
@@ -111,22 +150,29 @@ fun StudioVideoSurfacePlayer(
         } catch (_: Exception) {
         }
         try {
-            val hasDub = !editState.latestDubWavPath.isNullOrBlank()
-            val duckFactor = if (hasDub) editState.autoDucking * 0.45f else 0f
-            val totalReduction = (editState.vocalSuppression * 0.75f + duckFactor).coerceIn(0f, 0.96f)
-            val vol = (1f - totalReduction).coerceIn(0.04f, 1f)
-            mp.setVolume(vol, vol)
+            val baseVol = (1f - (editState.vocalSuppression * 0.65f)).coerceIn(0.05f, 1f)
+            mp.setVolume(baseVol, baseVol)
         } catch (_: Exception) {
         }
     }
 
-    LaunchedEffect(isPlaying, isPrepared, mediaPlayer) {
+    // Drive smooth playhead & Smart Speech-Triggered Auto-Ducking during playback
+    LaunchedEffect(isPlaying, isPrepared, mediaPlayer, speechEnvelope) {
         while (isActive && isPlaying && isPrepared) {
             val mp = mediaPlayer ?: break
             try {
                 if (durationMs > 0) {
                     val pos = mp.currentPosition.coerceAtLeast(0)
                     val ratio = (pos.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+
+                    // Dynamic BGM ducking when user's dubbed voice is active at current timestamp
+                    val bucketIdx = pos / 50
+                    val speechAct = if (bucketIdx in speechEnvelope.indices) speechEnvelope[bucketIdx] else 0f
+                    val baseSuppression = (latestEditState.vocalSuppression * 0.65f).coerceIn(0f, 0.90f)
+                    val dynamicDuck = speechAct * latestEditState.autoDucking * 0.85f
+                    val vol = ((1f - baseSuppression) * (1f - dynamicDuck)).coerceIn(0.04f, 1f)
+                    mp.setVolume(vol, vol)
+
                     if (ratio >= latestEditState.trimEndRatio) {
                         val loopStartMs = (latestEditState.trimStartRatio * durationMs).toInt()
                         seekCompat(mp, loopStartMs)
@@ -189,7 +235,7 @@ fun StudioVideoSurfacePlayer(
                                     latestOnDuration(durationMs.toLong())
                                     isPrepared = true
                                     try {
-                                        val vol = (1f - (latestEditState.vocalSuppression * 0.8f)).coerceIn(0.05f, 1f)
+                                        val vol = (1f - (latestEditState.vocalSuppression * 0.65f)).coerceIn(0.05f, 1f)
                                         preparedMp.setVolume(vol, vol)
                                         val initialMs = (playheadRatio * durationMs).toInt()
                                         seekCompat(preparedMp, initialMs)
@@ -265,6 +311,7 @@ fun StudioAudioTrackPlayer(
     var mediaPlayer by remember(mediaUri) { mutableStateOf<MediaPlayer?>(null) }
     var isPrepared by remember(mediaUri) { mutableStateOf(false) }
     var durationMs by remember(mediaUri) { mutableIntStateOf(0) }
+    var speechEnvelope by remember { mutableStateOf(FloatArray(0)) }
 
     val latestIsPlaying by rememberUpdatedState(isPlaying)
     val latestEditState by rememberUpdatedState(editState)
@@ -272,6 +319,12 @@ fun StudioAudioTrackPlayer(
     val latestOnCompleted by rememberUpdatedState(onPlaybackCompleted)
     val latestOnError by rememberUpdatedState(onPlayerError)
     val latestOnDuration by rememberUpdatedState(onDurationResolved)
+
+    LaunchedEffect(editState.latestDubWavPath, editState.dubTakeCount) {
+        speechEnvelope = withContext(Dispatchers.IO) {
+            extractSpeechEnvelope20Hz(editState.latestDubWavPath)
+        }
+    }
 
     DisposableEffect(mediaUri) {
         val mp = MediaPlayer()
@@ -352,13 +405,21 @@ fun StudioAudioTrackPlayer(
         }
     }
 
-    LaunchedEffect(isPlaying, isPrepared, mediaPlayer) {
+    LaunchedEffect(isPlaying, isPrepared, mediaPlayer, speechEnvelope) {
         while (isActive && isPlaying && isPrepared) {
             val mp = mediaPlayer ?: break
             try {
                 if (durationMs > 0) {
                     val pos = mp.currentPosition.coerceAtLeast(0)
                     val ratio = (pos.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+
+                    val bucketIdx = pos / 50
+                    val speechAct = if (bucketIdx in speechEnvelope.indices) speechEnvelope[bucketIdx] else 0f
+                    val baseSuppression = (latestEditState.vocalSuppression * 0.65f).coerceIn(0f, 0.90f)
+                    val dynamicDuck = speechAct * latestEditState.autoDucking * 0.85f
+                    val vol = ((1f - baseSuppression) * (1f - dynamicDuck)).coerceIn(0.04f, 1f)
+                    mp.setVolume(vol, vol)
+
                     if (ratio >= latestEditState.trimEndRatio) {
                         val startMs = (latestEditState.trimStartRatio * durationMs).toInt()
                         mp.seekTo(startMs)
@@ -374,10 +435,6 @@ fun StudioAudioTrackPlayer(
     }
 }
 
-/**
- * Plays back the user's recorded Dub Voice WAV file (either Normal Raw or DSP Enhanced)
- * synchronized with the project playhead.
- */
 @Composable
 fun StudioDubVoicePlayer(
     dubWavPath: String,
@@ -396,7 +453,6 @@ fun StudioDubVoicePlayer(
     val latestIsPlaying by rememberUpdatedState(isPlaying && !isRecordingDub)
     val latestPlayheadRatio by rememberUpdatedState(playheadRatio)
 
-    // Render Normal vs Enhanced WAV in background whenever toggle or DSP sliders change
     LaunchedEffect(
         dubWavPath,
         editState.enhanceEngineEnabled,
@@ -465,7 +521,7 @@ fun StudioDubVoicePlayer(
             if (isPlaying && !isRecordingDub) {
                 val targetMs = (latestPlayheadRatio * projectDurationMs).toInt()
                 if (targetMs < mp.duration) {
-                    if (kotlin.math.abs(mp.currentPosition - targetMs) > 250) {
+                    if (abs(mp.currentPosition - targetMs) > 250) {
                         mp.seekTo(targetMs)
                     }
                     if (!mp.isPlaying) mp.start()
