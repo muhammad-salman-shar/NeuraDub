@@ -6,15 +6,20 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.neurasamu.build.neura_dub.audio.StudioAudioRecorder
 import com.neurasamu.build.neura_dub.data.DraftRepository
+import com.neurasamu.build.neura_dub.media.StudioExportEngine
 import com.neurasamu.build.neura_dub.model.AudioTool
 import com.neurasamu.build.neura_dub.model.DockLevel
 import com.neurasamu.build.neura_dub.model.EditSnapshot
+import com.neurasamu.build.neura_dub.model.ExportFormat
+import com.neurasamu.build.neura_dub.model.ExportResult
 import com.neurasamu.build.neura_dub.model.ExportSettings
 import com.neurasamu.build.neura_dub.model.ProjectMode
 import com.neurasamu.build.neura_dub.model.StudioProject
 import com.neurasamu.build.neura_dub.model.VideoTool
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -30,6 +35,7 @@ class StudioViewModel @Inject constructor(
 ) : ViewModel() {
 
     private val audioRecorder = StudioAudioRecorder(appContext)
+    private var activeExportJob: Job? = null
 
     val drafts: StateFlow<List<StudioProject>> = draftRepository.drafts
 
@@ -75,8 +81,21 @@ class StudioViewModel @Inject constructor(
     private val _exportSettings = MutableStateFlow(ExportSettings())
     val exportSettings: StateFlow<ExportSettings> = _exportSettings.asStateFlow()
 
-    private val _exportProgress = MutableStateFlow<Float?>(null)
-    val exportProgress: StateFlow<Float?> = _exportProgress.asStateFlow()
+    // Dedicated Export Screen State
+    private val _isExportScreenOpen = MutableStateFlow(false)
+    val isExportScreenOpen: StateFlow<Boolean> = _isExportScreenOpen.asStateFlow()
+
+    private val _exportProgress = MutableStateFlow(0f)
+    val exportProgress: StateFlow<Float> = _exportProgress.asStateFlow()
+
+    private val _exportStageMessage = MutableStateFlow("Initializing hardware studio...")
+    val exportStageMessage: StateFlow<String> = _exportStageMessage.asStateFlow()
+
+    private val _exportResult = MutableStateFlow<ExportResult?>(null)
+    val exportResult: StateFlow<ExportResult?> = _exportResult.asStateFlow()
+
+    private val _exportError = MutableStateFlow<String?>(null)
+    val exportError: StateFlow<String?> = _exportError.asStateFlow()
 
     private val _statusBanner = MutableStateFlow<String?>(null)
     val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
@@ -115,6 +134,7 @@ class StudioViewModel @Inject constructor(
     }
 
     private fun openProjectInternal(project: StudioProject, saveImmediately: Boolean) {
+        activeExportJob?.cancel()
         _activeProject.value = project
         _dockLevel.value = if (project.mode == ProjectMode.AUDIO_ONLY) DockLevel.AUDIO_TOOLS else DockLevel.ROOT
         _activeVideoTool.value = null
@@ -128,7 +148,12 @@ class StudioViewModel @Inject constructor(
         _liveMicAmplitude.value = 0f
         _showExitDialog.value = false
         _showExportSheet.value = false
-        _exportProgress.value = null
+        _isExportScreenOpen.value = false
+        _exportResult.value = null
+        _exportError.value = null
+        _exportSettings.value = _exportSettings.value.copy(
+            format = if (project.mode == ProjectMode.AUDIO_ONLY) ExportFormat.AUDIO_WAV else ExportFormat.MP4_VIDEO
+        )
         if (saveImmediately) {
             viewModelScope.launch {
                 draftRepository.saveOrUpdateDraft(project)
@@ -377,7 +402,6 @@ class StudioViewModel @Inject constructor(
         )
         if (started) {
             _isRecordingDub.value = true
-            // Also play video silently/ducked during dubbing for live lip-sync
             if (!_isPlaying.value) {
                 togglePlayback()
             }
@@ -418,13 +442,33 @@ class StudioViewModel @Inject constructor(
     fun openExportSheet() {
         if (_isRecordingDub.value) stopDubRecording()
         _isPlaying.value = false
+        val current = _activeProject.value
+        if (current != null) {
+            val defaultFmt = if (current.mode == ProjectMode.AUDIO_ONLY) {
+                if (_exportSettings.value.format == ExportFormat.AUDIO_M4A) ExportFormat.AUDIO_M4A else ExportFormat.AUDIO_WAV
+            } else {
+                if (_exportSettings.value.format in listOf(
+                        ExportFormat.MP4_VIDEO,
+                        ExportFormat.VIDEO_TO_AUDIO_WAV,
+                        ExportFormat.VIDEO_TO_AUDIO_M4A
+                    )
+                ) {
+                    _exportSettings.value.format
+                } else {
+                    ExportFormat.MP4_VIDEO
+                }
+            }
+            _exportSettings.value = _exportSettings.value.copy(format = defaultFmt)
+        }
         _showExportSheet.value = true
     }
 
     fun closeExportSheet() {
-        if (_exportProgress.value == null) {
-            _showExportSheet.value = false
-        }
+        _showExportSheet.value = false
+    }
+
+    fun setExportFormat(format: ExportFormat) {
+        _exportSettings.value = _exportSettings.value.copy(format = format)
     }
 
     fun setExportResolution(height: Int) {
@@ -440,17 +484,53 @@ class StudioViewModel @Inject constructor(
     }
 
     fun startExportRender() {
-        if (_exportProgress.value != null) return
-        viewModelScope.launch {
-            for (step in 1..20) {
-                _exportProgress.value = step / 20f
-                delay(75L)
+        val current = _activeProject.value ?: return
+        activeExportJob?.cancel()
+
+        _showExportSheet.value = false
+        _isExportScreenOpen.value = true
+        _exportProgress.value = 0.02f
+        _exportStageMessage.value = "Starting hardware export..."
+        _exportResult.value = null
+        _exportError.value = null
+
+        val chosenSettings = _exportSettings.value
+        activeExportJob = viewModelScope.launch {
+            try {
+                val res = StudioExportEngine.exportProject(
+                    context = appContext,
+                    project = current,
+                    settings = chosenSettings,
+                    onProgress = { pct, stage ->
+                        _exportProgress.value = pct
+                        _exportStageMessage.value = stage
+                    }
+                )
+                _exportProgress.value = 1.0f
+                _exportResult.value = res
+            } catch (_: CancellationException) {
+                // User cancelled export
+            } catch (e: Exception) {
+                _exportError.value = e.message ?: "Hardware encoder could not finish this clip."
             }
-            val cfg = _exportSettings.value
-            _exportProgress.value = null
-            _showExportSheet.value = false
-            showBanner("Master ready: ${cfg.resolutionHeight}p @ ${cfg.fps} FPS (Zero Watermark)")
         }
+    }
+
+    fun closeExportScreenToEditor() {
+        activeExportJob?.cancel()
+        activeExportJob = null
+        _isExportScreenOpen.value = false
+        _exportResult.value = null
+        _exportError.value = null
+    }
+
+    fun closeExportScreenToHome() {
+        activeExportJob?.cancel()
+        activeExportJob = null
+        _isExportScreenOpen.value = false
+        _exportResult.value = null
+        _exportError.value = null
+        _activeProject.value = null
     }
 
     private fun showBanner(message: String) {

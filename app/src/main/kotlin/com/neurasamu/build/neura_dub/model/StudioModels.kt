@@ -83,8 +83,64 @@ enum class AudioTool(val title: String, val subtitle: String) {
     AUTO_DUCKING("Auto-Ducking", "Keep BGM alive, duck dialogue")
 }
 
+enum class ExportFormat(
+    val title: String,
+    val subtitle: String,
+    val extension: String,
+    val mimeType: String,
+    val isAudioOutput: Boolean
+) {
+    MP4_VIDEO(
+        title = "MP4 Video",
+        subtitle = "Hardware H.264 + AAC Studio Master",
+        extension = "mp4",
+        mimeType = "video/mp4",
+        isAudioOutput = false
+    ),
+    VIDEO_TO_AUDIO_WAV(
+        title = "Video to Audio (WAV)",
+        subtitle = "Extract & mix lossless 44.1kHz PCM",
+        extension = "wav",
+        mimeType = "audio/wav",
+        isAudioOutput = true
+    ),
+    VIDEO_TO_AUDIO_M4A(
+        title = "Video to Audio (M4A)",
+        subtitle = "Extract & mix compressed AAC audio",
+        extension = "m4a",
+        mimeType = "audio/mp4",
+        isAudioOutput = true
+    ),
+    AUDIO_WAV(
+        title = "WAV Studio Master",
+        subtitle = "Uncompressed 16-bit PCM audio",
+        extension = "wav",
+        mimeType = "audio/wav",
+        isAudioOutput = true
+    ),
+    AUDIO_M4A(
+        title = "M4A AAC Audio",
+        subtitle = "Compact high-bitrate AAC audio",
+        extension = "m4a",
+        mimeType = "audio/mp4",
+        isAudioOutput = true
+    )
+}
+
 data class ExportSettings(
+    val format: ExportFormat = ExportFormat.MP4_VIDEO,
     val resolutionHeight: Int = 1080,
-    val fps: Int = 60,
-    val formatLabel: String = "MP4 • H.264 High Profile"
+    val fps: Int = 60
+)
+
+data class ExportResult(
+    val outputUriString: String,
+    val fileName: String,
+    val displayLocation: String,
+    val format: ExportFormat,
+    val resolutionLabel: String,
+    val fps: Int,
+    val fileSizeBytes: Long,
+    val durationMs: Long,
+    val localCachePath: String? = null
 )

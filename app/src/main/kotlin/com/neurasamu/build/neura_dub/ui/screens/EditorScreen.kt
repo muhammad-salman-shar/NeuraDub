@@ -41,7 +41,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -82,6 +81,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.neurasamu.build.neura_dub.model.AudioTool
 import com.neurasamu.build.neura_dub.model.DockLevel
 import com.neurasamu.build.neura_dub.model.EditSnapshot
+import com.neurasamu.build.neura_dub.model.ExportFormat
 import com.neurasamu.build.neura_dub.model.ExportSettings
 import com.neurasamu.build.neura_dub.model.ProjectMode
 import com.neurasamu.build.neura_dub.model.StudioProject
@@ -122,7 +122,6 @@ fun EditorScreen(
     showExitDialog: Boolean,
     showExportSheet: Boolean,
     exportSettings: ExportSettings,
-    exportProgress: Float?,
     statusBanner: String?,
     onTopLeftBackClick: () -> Unit,
     onDockBackClick: () -> Unit,
@@ -145,6 +144,7 @@ fun EditorScreen(
     onMicPermissionDenied: () -> Unit,
     onOpenExport: () -> Unit,
     onCloseExport: () -> Unit,
+    onSetExportFormat: (ExportFormat) -> Unit,
     onSetResolution: (Int) -> Unit,
     onSetFps: (Int) -> Unit,
     onStartExport: () -> Unit,
@@ -170,7 +170,6 @@ fun EditorScreen(
         onDockBackClick()
     }
 
-    // Headless real audio playback when in Audio-Only mode with a picked audio file
     if (project.mode == ProjectMode.AUDIO_ONLY && !project.mediaUri.isNullOrBlank()) {
         StudioAudioTrackPlayer(
             mediaUri = project.mediaUri,
@@ -185,7 +184,6 @@ fun EditorScreen(
         )
     }
 
-    // Synchronized Dubbed Voice Player (plays Normal Raw or Enhanced DSP WAV)
     if (!project.editState.latestDubWavPath.isNullOrBlank()) {
         StudioDubVoicePlayer(
             dubWavPath = project.editState.latestDubWavPath,
@@ -349,7 +347,7 @@ fun EditorScreen(
             ExportBottomSheetContent(
                 project = project,
                 settings = exportSettings,
-                exportProgress = exportProgress,
+                onSelectFormat = onSetExportFormat,
                 onSelectResolution = onSetResolution,
                 onSelectFps = onSetFps,
                 onStartExport = onStartExport
@@ -534,7 +532,6 @@ private fun StudioStagePreview(
             }
         }
 
-        // Top-Left Telemetry Pill
         Row(
             modifier = Modifier
                 .align(Alignment.TopStart)
@@ -1378,7 +1375,6 @@ private fun AudioToolDetailPanel(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        // Normal vs Enhance Audio Engine Enable/Disable Toggle in Audio Controls
         EnhanceEngineHeaderBar(
             enabled = state.enhanceEngineEnabled,
             onToggle = onToggleEnhanceEngine
@@ -1386,13 +1382,11 @@ private fun AudioToolDetailPanel(
 
         when (tool) {
             AudioTool.RECORD_DUB -> {
-                // Dual Recording Controls: TAP TO RECORD + HOLD TO RECORD
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // 1. TAP TO RECORD BUTTON
                     Button(
                         onClick = {
                             if (isRecordingDub) {
@@ -1427,7 +1421,6 @@ private fun AudioToolDetailPanel(
                         )
                     }
 
-                    // 2. HOLD TO RECORD TACTILE PAD
                     Box(
                         modifier = Modifier
                             .weight(1.15f)
@@ -1634,11 +1627,24 @@ private fun ChoiceChipPill(
 private fun ExportBottomSheetContent(
     project: StudioProject,
     settings: ExportSettings,
-    exportProgress: Float?,
+    onSelectFormat: (ExportFormat) -> Unit,
     onSelectResolution: (Int) -> Unit,
     onSelectFps: (Int) -> Unit,
     onStartExport: () -> Unit
 ) {
+    val availableFormats = if (project.mode == ProjectMode.VIDEO) {
+        listOf(
+            ExportFormat.MP4_VIDEO,
+            ExportFormat.VIDEO_TO_AUDIO_WAV,
+            ExportFormat.VIDEO_TO_AUDIO_M4A
+        )
+    } else {
+        listOf(
+            ExportFormat.AUDIO_WAV,
+            ExportFormat.AUDIO_M4A
+        )
+    }
+
     val resolutionPresets = listOf(
         "2K" to 1440,
         "1080p" to 1080,
@@ -1662,12 +1668,12 @@ private fun ExportBottomSheetContent(
         ) {
             Column {
                 Text(
-                    text = "Export Studio Master",
+                    text = "Export Format & Quality",
                     style = MaterialTheme.typography.titleLarge,
                     color = TextPrimary
                 )
                 Text(
-                    text = "Zero Watermark • Hardware Accelerated",
+                    text = "Real Hardware MediaCodec • Zero Watermark",
                     style = MaterialTheme.typography.labelSmall,
                     color = StudioGreen
                 )
@@ -1679,7 +1685,11 @@ private fun ExportBottomSheetContent(
                     .padding(horizontal = 10.dp, vertical = 5.dp)
             ) {
                 Text(
-                    text = "${if (settings.resolutionHeight >= 1440) "2K (1440p)" else "${settings.resolutionHeight}p"} • ${settings.fps} FPS",
+                    text = if (settings.format.isAudioOutput) {
+                        settings.format.extension.uppercase()
+                    } else {
+                        "${if (settings.resolutionHeight >= 1440) "2K" else "${settings.resolutionHeight}p"} • ${settings.fps} FPS"
+                    },
                     style = MaterialTheme.typography.labelMedium,
                     color = StudioCyan,
                     fontWeight = FontWeight.Bold
@@ -1689,151 +1699,166 @@ private fun ExportBottomSheetContent(
 
         HorizontalDivider(color = StudioBorder)
 
+        // FORMAT SELECTOR (MP4 Video, Video to Audio WAV/M4A, or Studio Audio WAV/M4A)
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "RESOLUTION (2K TO 120P)",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = TextSecondary
-                )
-                Text(
-                    text = "Custom: ${settings.resolutionHeight}p",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = StudioCyan
-                )
-            }
-
+            Text(
+                text = "OUTPUT FORMAT",
+                style = MaterialTheme.typography.labelSmall,
+                color = TextSecondary
+            )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                resolutionPresets.forEach { (label, heightVal) ->
+                availableFormats.forEach { fmt ->
                     ChoiceChipPill(
-                        label = label,
-                        selected = settings.resolutionHeight == heightVal,
-                        accent = StudioCyan,
-                        onClick = { onSelectResolution(heightVal) }
+                        label = fmt.title,
+                        selected = settings.format == fmt,
+                        accent = if (fmt.isAudioOutput) StudioAmber else StudioCyan,
+                        onClick = { onSelectFormat(fmt) }
                     )
                 }
             }
-
-            Slider(
-                value = settings.resolutionHeight.toFloat(),
-                onValueChange = { onSelectResolution(it.roundToInt()) },
-                valueRange = 120f..1440f,
-                colors = SliderDefaults.colors(
-                    thumbColor = StudioCyan,
-                    activeTrackColor = StudioCyan,
-                    inactiveTrackColor = StudioSurfaceHighest
-                )
+            Text(
+                text = settings.format.subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = TextMuted
             )
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "FRAME RATE (24 – 120 FPS)",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = TextSecondary
-                )
-                Text(
-                    text = "${settings.fps} FPS",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = StudioAmber
+        // Video Resolution & FPS controls only shown when exporting MP4 Video
+        if (!settings.format.isAudioOutput) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "RESOLUTION (2K TO 120P)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary
+                    )
+                    Text(
+                        text = "Custom: ${settings.resolutionHeight}p",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StudioCyan
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    resolutionPresets.forEach { (label, heightVal) ->
+                        ChoiceChipPill(
+                            label = label,
+                            selected = settings.resolutionHeight == heightVal,
+                            accent = StudioCyan,
+                            onClick = { onSelectResolution(heightVal) }
+                        )
+                    }
+                }
+
+                Slider(
+                    value = settings.resolutionHeight.toFloat(),
+                    onValueChange = { onSelectResolution(it.roundToInt()) },
+                    valueRange = 120f..1440f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = StudioCyan,
+                        activeTrackColor = StudioCyan,
+                        inactiveTrackColor = StudioSurfaceHighest
+                    )
                 )
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                fpsPresets.forEach { fpsVal ->
-                    Box(modifier = Modifier.weight(1f)) {
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { onSelectFps(fpsVal) },
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (settings.fps == fpsVal) StudioAmber.copy(alpha = 0.22f) else StudioSurfaceHighest,
-                            border = androidx.compose.foundation.BorderStroke(
-                                1.dp,
-                                if (settings.fps == fpsVal) StudioAmber else StudioBorder
-                            )
-                        ) {
-                            Box(
-                                modifier = Modifier.padding(vertical = 10.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = "$fpsVal FPS",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (settings.fps == fpsVal) StudioAmber else TextPrimary,
-                                    fontWeight = FontWeight.Bold
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "FRAME RATE (24 – 120 FPS)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary
+                    )
+                    Text(
+                        text = "${settings.fps} FPS",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StudioAmber
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    fpsPresets.forEach { fpsVal ->
+                        Box(modifier = Modifier.weight(1f)) {
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { onSelectFps(fpsVal) },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (settings.fps == fpsVal) StudioAmber.copy(alpha = 0.22f) else StudioSurfaceHighest,
+                                border = androidx.compose.foundation.BorderStroke(
+                                    1.dp,
+                                    if (settings.fps == fpsVal) StudioAmber else StudioBorder
                                 )
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(vertical = 10.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "$fpsVal FPS",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (settings.fps == fpsVal) StudioAmber else TextPrimary,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            Slider(
-                value = settings.fps.toFloat(),
-                onValueChange = { onSelectFps(it.roundToInt()) },
-                valueRange = 24f..120f,
-                colors = SliderDefaults.colors(
-                    thumbColor = StudioAmber,
-                    activeTrackColor = StudioAmber,
-                    inactiveTrackColor = StudioSurfaceHighest
+                Slider(
+                    value = settings.fps.toFloat(),
+                    onValueChange = { onSelectFps(it.roundToInt()) },
+                    valueRange = 24f..120f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = StudioAmber,
+                        activeTrackColor = StudioAmber,
+                        inactiveTrackColor = StudioSurfaceHighest
+                    )
                 )
-            )
+            }
         }
 
-        if (exportProgress != null) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = "Rendering Master (${(exportProgress * 100).roundToInt()}%)...",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = StudioCyan
-                )
-                LinearProgressIndicator(
-                    progress = { exportProgress },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(8.dp)
-                        .clip(CircleShape),
-                    color = StudioCyan,
-                    trackColor = StudioSurfaceHighest
-                )
-            }
-        } else {
-            Button(
-                onClick = onStartExport,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(50.dp),
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = StudioCyan)
-            ) {
-                Text(
-                    text = if (project.mode == ProjectMode.AUDIO_ONLY) {
-                        "Export Studio Audio (48kHz WAV)"
-                    } else {
-                        "Export ${if (settings.resolutionHeight >= 1440) "2K" else "${settings.resolutionHeight}p"} • ${settings.fps} FPS"
-                    },
-                    style = MaterialTheme.typography.titleMedium,
-                    color = StudioBg,
-                    fontWeight = FontWeight.ExtraBold
-                )
-            }
+        Button(
+            onClick = onStartExport,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(50.dp),
+            shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = if (settings.format.isAudioOutput) StudioAmber else StudioCyan
+            )
+        ) {
+            Text(
+                text = if (settings.format.isAudioOutput) {
+                    "Save ${settings.format.title}"
+                } else {
+                    "Export ${if (settings.resolutionHeight >= 1440) "2K" else "${settings.resolutionHeight}p"} • ${settings.fps} FPS MP4"
+                },
+                style = MaterialTheme.typography.titleMedium,
+                color = StudioBg,
+                fontWeight = FontWeight.ExtraBold
+            )
         }
 
         Spacer(modifier = Modifier.height(16.dp))
