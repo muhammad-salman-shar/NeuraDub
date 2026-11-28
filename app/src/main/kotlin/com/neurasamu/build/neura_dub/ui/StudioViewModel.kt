@@ -1,0 +1,352 @@
+package com.neurasamu.build.neura_dub.ui
+
+import android.net.Uri
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.neurasamu.build.neura_dub.data.DraftRepository
+import com.neurasamu.build.neura_dub.model.AudioTool
+import com.neurasamu.build.neura_dub.model.DockLevel
+import com.neurasamu.build.neura_dub.model.EditSnapshot
+import com.neurasamu.build.neura_dub.model.ExportSettings
+import com.neurasamu.build.neura_dub.model.ProjectMode
+import com.neurasamu.build.neura_dub.model.StudioProject
+import com.neurasamu.build.neura_dub.model.VideoTool
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import java.util.UUID
+import javax.inject.Inject
+
+@HiltViewModel
+class StudioViewModel @Inject constructor(
+    private val draftRepository: DraftRepository
+) : ViewModel() {
+
+    val drafts: StateFlow<List<StudioProject>> = draftRepository.drafts
+
+    private val _activeProject = MutableStateFlow<StudioProject?>(null)
+    val activeProject: StateFlow<StudioProject?> = _activeProject.asStateFlow()
+
+    private val _dockLevel = MutableStateFlow(DockLevel.ROOT)
+    val dockLevel: StateFlow<DockLevel> = _dockLevel.asStateFlow()
+
+    private val _activeVideoTool = MutableStateFlow<VideoTool?>(null)
+    val activeVideoTool: StateFlow<VideoTool?> = _activeVideoTool.asStateFlow()
+
+    private val _activeAudioTool = MutableStateFlow<AudioTool?>(null)
+    val activeAudioTool: StateFlow<AudioTool?> = _activeAudioTool.asStateFlow()
+
+    private val _undoStack = MutableStateFlow<List<EditSnapshot>>(emptyList())
+    val undoStack: StateFlow<List<EditSnapshot>> = _undoStack.asStateFlow()
+
+    private val _redoStack = MutableStateFlow<List<EditSnapshot>>(emptyList())
+    val redoStack: StateFlow<List<EditSnapshot>> = _redoStack.asStateFlow()
+
+    private val _playheadRatio = MutableStateFlow(0.18f)
+    val playheadRatio: StateFlow<Float> = _playheadRatio.asStateFlow()
+
+    private val _isPlaying = MutableStateFlow(false)
+    val isPlaying: StateFlow<Boolean> = _isPlaying.asStateFlow()
+
+    private val _isRecordingDub = MutableStateFlow(false)
+    val isRecordingDub: StateFlow<Boolean> = _isRecordingDub.asStateFlow()
+
+    private val _showExitDialog = MutableStateFlow(false)
+    val showExitDialog: StateFlow<Boolean> = _showExitDialog.asStateFlow()
+
+    private val _showExportSheet = MutableStateFlow(false)
+    val showExportSheet: StateFlow<Boolean> = _showExportSheet.asStateFlow()
+
+    private val _exportSettings = MutableStateFlow(ExportSettings())
+    val exportSettings: StateFlow<ExportSettings> = _exportSettings.asStateFlow()
+
+    private val _exportProgress = MutableStateFlow<Float?>(null)
+    val exportProgress: StateFlow<Float?> = _exportProgress.asStateFlow()
+
+    private val _statusBanner = MutableStateFlow<String?>(null)
+    val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
+
+    fun startNewProject(mode: ProjectMode, uri: Uri?, customTitle: String? = null) {
+        val label = customTitle ?: uri?.lastPathSegment?.substringAfterLast('/') ?: if (mode == ProjectMode.VIDEO) {
+            "Anime_Scene_Dub_${(100..999).random()}.mp4"
+        } else {
+            "Voiceover_Session_${(100..999).random()}.wav"
+        }
+        val project = StudioProject(
+            id = UUID.randomUUID().toString(),
+            title = label.substringBeforeLast('.').ifBlank { "SaMuDub Project" },
+            mode = mode,
+            mediaUri = uri?.toString(),
+            mediaLabel = label,
+            durationMs = if (mode == ProjectMode.VIDEO) 24_000L else 45_000L,
+            updatedAt = System.currentTimeMillis(),
+            isDraft = true,
+            editState = if (mode == ProjectMode.AUDIO_ONLY) {
+                EditSnapshot(aspectRatio = "AUDIO")
+            } else {
+                EditSnapshot()
+            }
+        )
+        openProjectInternal(project, saveImmediately = true)
+    }
+
+    fun openExistingDraft(project: StudioProject) {
+        openProjectInternal(project, saveImmediately = false)
+    }
+
+    private fun openProjectInternal(project: StudioProject, saveImmediately: Boolean) {
+        _activeProject.value = project
+        _dockLevel.value = if (project.mode == ProjectMode.AUDIO_ONLY) DockLevel.AUDIO_TOOLS else DockLevel.ROOT
+        _activeVideoTool.value = null
+        _activeAudioTool.value = null
+        _undoStack.value = emptyList()
+        _redoStack.value = emptyList()
+        _playheadRatio.value = 0f
+        _isPlaying.value = false
+        _isRecordingDub.value = false
+        _showExitDialog.value = false
+        _showExportSheet.value = false
+        _exportProgress.value = null
+        if (saveImmediately) {
+            viewModelScope.launch {
+                draftRepository.saveOrUpdateDraft(project)
+            }
+        }
+    }
+
+    fun deleteDraft(projectId: String) {
+        viewModelScope.launch {
+            draftRepository.deleteDraft(projectId)
+        }
+    }
+
+    fun openVideoEditMenu() {
+        _activeAudioTool.value = null
+        _activeVideoTool.value = null
+        _dockLevel.value = DockLevel.VIDEO_TOOLS
+    }
+
+    fun openAudioEditMenu() {
+        _activeVideoTool.value = null
+        _activeAudioTool.value = null
+        _dockLevel.value = DockLevel.AUDIO_TOOLS
+    }
+
+    fun selectVideoTool(tool: VideoTool) {
+        _activeVideoTool.value = tool
+        _activeAudioTool.value = null
+        _dockLevel.value = DockLevel.TOOL_DETAIL
+    }
+
+    fun selectAudioTool(tool: AudioTool) {
+        _activeAudioTool.value = tool
+        _activeVideoTool.value = null
+        _dockLevel.value = DockLevel.TOOL_DETAIL
+    }
+
+    /**
+     * Navigates one step backward inside the bottom editing dock.
+     * Returns true if handled internally, or false if already at root (triggering exit draft dialog).
+     */
+    fun navigateDockBack(): Boolean {
+        val currentProject = _activeProject.value ?: return false
+        return when (_dockLevel.value) {
+            DockLevel.TOOL_DETAIL -> {
+                if (_activeVideoTool.value != null) {
+                    _activeVideoTool.value = null
+                    _dockLevel.value = DockLevel.VIDEO_TOOLS
+                } else {
+                    _activeAudioTool.value = null
+                    _dockLevel.value = DockLevel.AUDIO_TOOLS
+                }
+                true
+            }
+            DockLevel.VIDEO_TOOLS, DockLevel.AUDIO_TOOLS -> {
+                if (currentProject.mode == ProjectMode.AUDIO_ONLY) {
+                    // Audio-only mode starts directly in Audio Tools, so back asks to Draft/Discard
+                    _showExitDialog.value = true
+                } else {
+                    _activeVideoTool.value = null
+                    _activeAudioTool.value = null
+                    _dockLevel.value = DockLevel.ROOT
+                }
+                true
+            }
+            DockLevel.ROOT -> {
+                _showExitDialog.value = true
+                true
+            }
+        }
+    }
+
+    fun requestTopLeftExit() {
+        _isPlaying.value = false
+        _isRecordingDub.value = false
+        _showExitDialog.value = true
+    }
+
+    fun dismissExitDialog() {
+        _showExitDialog.value = false
+    }
+
+    fun saveDraftAndCloseEditor() {
+        val current = _activeProject.value ?: return
+        viewModelScope.launch {
+            draftRepository.saveOrUpdateDraft(current)
+            _showExitDialog.value = false
+            _activeProject.value = null
+            showBanner("Saved to Drafts")
+        }
+    }
+
+    fun discardAndCloseEditor() {
+        val current = _activeProject.value ?: return
+        viewModelScope.launch {
+            draftRepository.deleteDraft(current.id)
+            _showExitDialog.value = false
+            _activeProject.value = null
+            showBanner("Draft discarded")
+        }
+    }
+
+    fun autoSaveOnBackground() {
+        val current = _activeProject.value ?: return
+        viewModelScope.launch {
+            draftRepository.saveOrUpdateDraft(current)
+        }
+    }
+
+    fun updateEdit(transform: (EditSnapshot) -> EditSnapshot) {
+        val current = _activeProject.value ?: return
+        val oldSnapshot = current.editState
+        val newSnapshot = transform(oldSnapshot)
+        if (oldSnapshot == newSnapshot) return
+
+        _undoStack.value = (_undoStack.value + oldSnapshot).takeLast(40)
+        _redoStack.value = emptyList()
+
+        val updated = current.copy(
+            editState = newSnapshot,
+            updatedAt = System.currentTimeMillis()
+        )
+        _activeProject.value = updated
+        viewModelScope.launch {
+            draftRepository.saveOrUpdateDraft(updated)
+        }
+    }
+
+    fun undo() {
+        val current = _activeProject.value ?: return
+        val history = _undoStack.value
+        if (history.isEmpty()) return
+
+        val previous = history.last()
+        _undoStack.value = history.dropLast(1)
+        _redoStack.value = (_redoStack.value + current.editState).takeLast(40)
+
+        val updated = current.copy(
+            editState = previous,
+            updatedAt = System.currentTimeMillis()
+        )
+        _activeProject.value = updated
+        viewModelScope.launch {
+            draftRepository.saveOrUpdateDraft(updated)
+        }
+    }
+
+    fun redo() {
+        val current = _activeProject.value ?: return
+        val future = _redoStack.value
+        if (future.isEmpty()) return
+
+        val next = future.last()
+        _redoStack.value = future.dropLast(1)
+        _undoStack.value = (_undoStack.value + current.editState).takeLast(40)
+
+        val updated = current.copy(
+            editState = next,
+            updatedAt = System.currentTimeMillis()
+        )
+        _activeProject.value = updated
+        viewModelScope.launch {
+            draftRepository.saveOrUpdateDraft(updated)
+        }
+    }
+
+    fun togglePlayback() {
+        val next = !_isPlaying.value
+        _isPlaying.value = next
+        if (next) {
+            viewModelScope.launch {
+                while (_isPlaying.value && _activeProject.value != null) {
+                    delay(50L)
+                    val cur = _playheadRatio.value + 0.004f
+                    _playheadRatio.value = if (cur >= 1f) 0f else cur
+                }
+            }
+        }
+    }
+
+    fun scrubTo(ratio: Float) {
+        _playheadRatio.value = ratio.coerceIn(0f, 1f)
+    }
+
+    fun toggleRecordDub() {
+        val next = !_isRecordingDub.value
+        _isRecordingDub.value = next
+        if (!next) {
+            updateEdit { it.copy(dubTakeCount = it.dubTakeCount + 1) }
+            showBanner("Voice dub take captured & synced")
+        }
+    }
+
+    fun openExportSheet() {
+        _isPlaying.value = false
+        _showExportSheet.value = true
+    }
+
+    fun closeExportSheet() {
+        if (_exportProgress.value == null) {
+            _showExportSheet.value = false
+        }
+    }
+
+    fun setExportResolution(height: Int) {
+        _exportSettings.value = _exportSettings.value.copy(
+            resolutionHeight = height.coerceIn(120, 1440)
+        )
+    }
+
+    fun setExportFps(fps: Int) {
+        _exportSettings.value = _exportSettings.value.copy(
+            fps = fps.coerceIn(24, 120)
+        )
+    }
+
+    fun startExportRender() {
+        if (_exportProgress.value != null) return
+        viewModelScope.launch {
+            for (step in 1..20) {
+                _exportProgress.value = step / 20f
+                delay(75L)
+            }
+            val cfg = _exportSettings.value
+            _exportProgress.value = null
+            _showExportSheet.value = false
+            showBanner("Master ready: ${cfg.resolutionHeight}p @ ${cfg.fps} FPS (Zero Watermark)")
+        }
+    }
+
+    private fun showBanner(message: String) {
+        viewModelScope.launch {
+            _statusBanner.value = message
+            delay(2800L)
+            if (_statusBanner.value == message) {
+                _statusBanner.value = null
+            }
+        }
+    }
+}
