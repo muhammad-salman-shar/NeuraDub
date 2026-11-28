@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -37,7 +36,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -58,7 +56,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -79,7 +76,9 @@ import com.neurasamu.build.neura_dub.model.ExportSettings
 import com.neurasamu.build.neura_dub.model.ProjectMode
 import com.neurasamu.build.neura_dub.model.StudioProject
 import com.neurasamu.build.neura_dub.model.VideoTool
+import com.neurasamu.build.neura_dub.ui.components.StudioAudioTrackPlayer
 import com.neurasamu.build.neura_dub.ui.components.StudioIcons
+import com.neurasamu.build.neura_dub.ui.components.StudioVideoSurfacePlayer
 import com.neurasamu.build.neura_dub.ui.theme.StudioAmber
 import com.neurasamu.build.neura_dub.ui.theme.StudioBg
 import com.neurasamu.build.neura_dub.ui.theme.StudioBorder
@@ -89,7 +88,6 @@ import com.neurasamu.build.neura_dub.ui.theme.StudioRose
 import com.neurasamu.build.neura_dub.ui.theme.StudioSurface
 import com.neurasamu.build.neura_dub.ui.theme.StudioSurfaceElevated
 import com.neurasamu.build.neura_dub.ui.theme.StudioSurfaceHighest
-import com.neurasamu.build.neura_dub.ui.theme.StudioViolet
 import com.neurasamu.build.neura_dub.ui.theme.TextMuted
 import com.neurasamu.build.neura_dub.ui.theme.TextPrimary
 import com.neurasamu.build.neura_dub.ui.theme.TextSecondary
@@ -106,6 +104,7 @@ fun EditorScreen(
     canUndo: Boolean,
     canRedo: Boolean,
     playheadRatio: Float,
+    seekTrigger: Int,
     isPlaying: Boolean,
     isRecordingDub: Boolean,
     showExitDialog: Boolean,
@@ -124,6 +123,10 @@ fun EditorScreen(
     onRedo: () -> Unit,
     onTogglePlay: () -> Unit,
     onScrub: (Float) -> Unit,
+    onMediaPlayheadTick: (Float) -> Unit,
+    onMediaDurationResolved: (Long) -> Unit,
+    onMediaPlaybackCompleted: () -> Unit,
+    onMediaPlayerError: (String) -> Unit,
     onToggleRecordDub: () -> Unit,
     onOpenExport: () -> Unit,
     onCloseExport: () -> Unit,
@@ -152,6 +155,21 @@ fun EditorScreen(
     // Intercept system back button to navigate step-by-step back through editing menus
     BackHandler {
         onDockBackClick()
+    }
+
+    // Headless real audio playback when in Audio-Only mode with a picked audio file
+    if (project.mode == ProjectMode.AUDIO_ONLY && !project.mediaUri.isNullOrBlank()) {
+        StudioAudioTrackPlayer(
+            mediaUri = project.mediaUri,
+            editState = project.editState,
+            isPlaying = isPlaying,
+            playheadRatio = playheadRatio,
+            seekTrigger = seekTrigger,
+            onDurationResolved = onMediaDurationResolved,
+            onPlayheadTick = onMediaPlayheadTick,
+            onPlaybackCompleted = onMediaPlaybackCompleted,
+            onPlayerError = onMediaPlayerError
+        )
     }
 
     Column(
@@ -186,7 +204,7 @@ fun EditorScreen(
             }
         }
 
-        // 2. CENTER LIVE STAGE (Video / Audio Studio Preview + Waveform Timeline)
+        // 2. CENTER LIVE STAGE (Real Hardware Video Player or Audio Studio Stage)
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -197,7 +215,13 @@ fun EditorScreen(
             StudioStagePreview(
                 project = project,
                 playheadRatio = playheadRatio,
-                isRecordingDub = isRecordingDub
+                seekTrigger = seekTrigger,
+                isPlaying = isPlaying,
+                isRecordingDub = isRecordingDub,
+                onDurationResolved = onMediaDurationResolved,
+                onPlayheadTick = onMediaPlayheadTick,
+                onPlaybackCompleted = onMediaPlaybackCompleted,
+                onPlayerError = onMediaPlayerError
             )
         }
 
@@ -225,7 +249,7 @@ fun EditorScreen(
             onRedo = onRedo
         )
 
-        // 5. DYNAMIC BOTTOM EDITING DOCK (Video Edit / Audio Edit -> Sub-Tools -> Active Tool Controls)
+        // 5. DYNAMIC BOTTOM EDITING DOCK
         BottomStudioDock(
             project = project,
             dockLevel = dockLevel,
@@ -324,7 +348,6 @@ private fun EditorTopBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        // Top-Left Back Arrow (Draft / Discard)
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.weight(1f)
@@ -367,7 +390,11 @@ private fun EditorTopBar(
                     )
                     Spacer(modifier = Modifier.width(5.dp))
                     Text(
-                        text = "Auto-Draft Active • ${project.editState.voicePreset}",
+                        text = if (!project.mediaUri.isNullOrBlank()) {
+                            "Live Media • ${project.editState.voicePreset}"
+                        } else {
+                            "Auto-Draft Active • ${project.editState.voicePreset}"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = TextSecondary,
                         maxLines = 1,
@@ -379,7 +406,6 @@ private fun EditorTopBar(
 
         Spacer(modifier = Modifier.width(8.dp))
 
-        // Top-Right Export Button
         Button(
             onClick = onExportClick,
             shape = RoundedCornerShape(12.dp),
@@ -407,10 +433,17 @@ private fun EditorTopBar(
 private fun StudioStagePreview(
     project: StudioProject,
     playheadRatio: Float,
-    isRecordingDub: Boolean
+    seekTrigger: Int,
+    isPlaying: Boolean,
+    isRecordingDub: Boolean,
+    onDurationResolved: (Long) -> Unit,
+    onPlayheadTick: (Float) -> Unit,
+    onPlaybackCompleted: () -> Unit,
+    onPlayerError: (String) -> Unit
 ) {
     val state = project.editState
     val isAudioOnly = project.mode == ProjectMode.AUDIO_ONLY
+    val hasRealVideo = !isAudioOnly && !project.mediaUri.isNullOrBlank()
 
     val ratioFloat = when (state.aspectRatio) {
         "9:16" -> 9f / 16f
@@ -447,16 +480,32 @@ private fun StudioStagePreview(
                 shape = RoundedCornerShape(18.dp)
             )
     ) {
-        // Subtle brightness visual feedback layer
-        if (brightnessOverlay != 0f) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        if (brightnessOverlay > 0f) Color.White.copy(alpha = brightnessOverlay * 0.35f)
-                        else Color.Black.copy(alpha = -brightnessOverlay * 0.55f)
-                    )
+        // Real Hardware Video Playback Layer
+        if (hasRealVideo && project.mediaUri != null) {
+            StudioVideoSurfacePlayer(
+                mediaUri = project.mediaUri,
+                editState = state,
+                isPlaying = isPlaying,
+                playheadRatio = playheadRatio,
+                seekTrigger = seekTrigger,
+                onDurationResolved = onDurationResolved,
+                onPlayheadTick = onPlayheadTick,
+                onPlaybackCompleted = onPlaybackCompleted,
+                onPlayerError = onPlayerError,
+                modifier = Modifier.fillMaxSize()
             )
+        } else {
+            // Fallback Brightness Overlay for Sandbox / Audio Stage
+            if (brightnessOverlay != 0f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            if (brightnessOverlay > 0f) Color.White.copy(alpha = brightnessOverlay * 0.35f)
+                            else Color.Black.copy(alpha = -brightnessOverlay * 0.55f)
+                        )
+                )
+            }
         }
 
         // Top-Left Live Telemetry Pill inside Preview
@@ -465,12 +514,16 @@ private fun StudioStagePreview(
                 .align(Alignment.TopStart)
                 .padding(10.dp)
                 .clip(RoundedCornerShape(8.dp))
-                .background(Color.Black.copy(alpha = 0.6f))
+                .background(Color.Black.copy(alpha = 0.65f))
                 .padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = if (isAudioOnly) "AUDIO STUDIO • 48kHz DSP" else "${state.aspectRatio} • ${state.playbackSpeed}x",
+                text = if (isAudioOnly) {
+                    "AUDIO STUDIO • 48kHz DSP"
+                } else {
+                    "${state.aspectRatio} • ${state.playbackSpeed}x${if (hasRealVideo) " • HW" else ""}"
+                },
                 style = MaterialTheme.typography.labelSmall,
                 color = StudioCyan
             )
@@ -482,9 +535,9 @@ private fun StudioStagePreview(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(10.dp)
-                    .size(width = 64.dp, height = 42.dp)
+                    .size(width = 68.dp, height = 44.dp)
                     .clip(RoundedCornerShape(8.dp))
-                    .background(StudioAmber.copy(alpha = 0.22f))
+                    .background(StudioAmber.copy(alpha = 0.25f))
                     .border(1.dp, StudioAmber, RoundedCornerShape(8.dp)),
                 contentAlignment = Alignment.Center
             ) {
@@ -497,34 +550,52 @@ private fun StudioStagePreview(
             }
         }
 
-        // Center Live Waveform & Media Info
-        Column(
-            modifier = Modifier
-                .align(Alignment.Center)
-                .padding(horizontal = 16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            LiveStudioWaveform(
-                playheadRatio = playheadRatio,
-                isRecording = isRecordingDub,
-                bassBoost = state.eqBass,
+        // Waveform & Media Label (Full center for Audio/Sandbox; compact bottom strip for Real Video)
+        if (!hasRealVideo) {
+            Column(
                 modifier = Modifier
-                    .fillMaxWidth(0.85f)
-                    .height(64.dp)
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = if (isRecordingDub) "● RECORDING DUB TAKE..." else project.mediaLabel,
-                style = MaterialTheme.typography.labelMedium,
-                color = if (isRecordingDub) StudioRose else TextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = "DSP: ${state.voicePreset} • Gate ${(state.noiseGate * 100).roundToInt()}% • Duck ${(state.autoDucking * 100).roundToInt()}%",
-                style = MaterialTheme.typography.labelSmall,
-                color = TextSecondary
-            )
+                    .align(Alignment.Center)
+                    .padding(horizontal = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                LiveStudioWaveform(
+                    playheadRatio = playheadRatio,
+                    isRecording = isRecordingDub,
+                    bassBoost = state.eqBass,
+                    modifier = Modifier
+                        .fillMaxWidth(0.85f)
+                        .height(64.dp)
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = if (isRecordingDub) "● RECORDING DUB TAKE..." else project.mediaLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (isRecordingDub) StudioRose else TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "DSP: ${state.voicePreset} • Gate ${(state.noiseGate * 100).roundToInt()}% • Duck ${(state.autoDucking * 100).roundToInt()}%",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextSecondary
+                )
+            }
+        } else if (isRecordingDub) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 10.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(StudioRose.copy(alpha = 0.9f))
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = "● LIVE DUBBING",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold
+                )
+            }
         }
 
         // Live Caption Preview at Bottom of Frame
@@ -534,7 +605,7 @@ private fun StudioStagePreview(
                     .align(Alignment.BottomCenter)
                     .padding(bottom = 12.dp, start = 14.dp, end = 14.dp)
                     .clip(RoundedCornerShape(8.dp))
-                    .background(Color.Black.copy(alpha = 0.78f))
+                    .background(Color.Black.copy(alpha = 0.8f))
                     .padding(horizontal = 12.dp, vertical = 5.dp)
             ) {
                 Text(
@@ -608,7 +679,6 @@ private fun TimelineScrubberPanel(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            // Play / Pause Button
             Surface(
                 modifier = Modifier
                     .size(34.dp)
@@ -629,7 +699,6 @@ private fun TimelineScrubberPanel(
 
             Spacer(modifier = Modifier.width(10.dp))
 
-            // Frame-Accurate Scrubber
             Slider(
                 value = playheadRatio,
                 onValueChange = onScrub,
@@ -650,7 +719,6 @@ private fun TimelineScrubberPanel(
             )
         }
 
-        // Dual Track Visual Pills (Original Track + Dub Voice Track)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -727,7 +795,6 @@ private fun UndoRedoActionBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        // Left: Smart Back Button when inside Video/Audio sub-menus
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (showDockBack) {
                 Surface(
@@ -767,7 +834,6 @@ private fun UndoRedoActionBar(
             )
         }
 
-        // Right: Undo & Redo Buttons right above bottom options
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Surface(
                 modifier = Modifier
@@ -859,7 +925,6 @@ private fun BottomStudioDock(
         ) { (level, vTool, aTool) ->
             when (level) {
                 DockLevel.ROOT -> {
-                    // Two Primary Bottom Options: Video Edit & Audio Edit
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1129,11 +1194,11 @@ private fun VideoToolDetailPanel(
                     onValueChange = { v -> onUpdateEdit { it.copy(brightness = v) } }
                 )
                 StudioSliderRow(
-                    label = "GPU Sharpness & Clarity (${(state.sharpness * 100).roundToInt()}%)",
-                    value = state.sharpness,
-                    range = 0f..1f,
+                    label = "Contrast (${(state.contrast * 100).roundToInt()}%) • Saturation (${(state.saturation * 100).roundToInt()}%)",
+                    value = state.contrast,
+                    range = 0.5f..1.8f,
                     accent = StudioCyan,
-                    onValueChange = { v -> onUpdateEdit { it.copy(sharpness = v, clarity = v) } }
+                    onValueChange = { v -> onUpdateEdit { it.copy(contrast = v, saturation = v) } }
                 )
             }
 
@@ -1448,7 +1513,6 @@ private fun ExportBottomSheetContent(
 
         HorizontalDivider(color = StudioBorder)
 
-        // RESOLUTION SECTION (2K down to 120p + Custom Slider)
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1494,7 +1558,6 @@ private fun ExportBottomSheetContent(
             )
         }
 
-        // FRAME RATE SECTION (24, 30, 60, 120 One-Tap + Custom Slider 24-120 FPS)
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),

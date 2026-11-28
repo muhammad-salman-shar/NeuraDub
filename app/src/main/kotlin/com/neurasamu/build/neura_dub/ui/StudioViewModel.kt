@@ -45,8 +45,11 @@ class StudioViewModel @Inject constructor(
     private val _redoStack = MutableStateFlow<List<EditSnapshot>>(emptyList())
     val redoStack: StateFlow<List<EditSnapshot>> = _redoStack.asStateFlow()
 
-    private val _playheadRatio = MutableStateFlow(0.18f)
+    private val _playheadRatio = MutableStateFlow(0f)
     val playheadRatio: StateFlow<Float> = _playheadRatio.asStateFlow()
+
+    private val _seekTrigger = MutableStateFlow(0)
+    val seekTrigger: StateFlow<Int> = _seekTrigger.asStateFlow()
 
     private val _isPlaying = MutableStateFlow(false)
     val isPlaying: StateFlow<Boolean> = _isPlaying.asStateFlow()
@@ -69,7 +72,12 @@ class StudioViewModel @Inject constructor(
     private val _statusBanner = MutableStateFlow<String?>(null)
     val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
 
-    fun startNewProject(mode: ProjectMode, uri: Uri?, customTitle: String? = null) {
+    fun startNewProject(
+        mode: ProjectMode,
+        uri: Uri?,
+        customTitle: String? = null,
+        resolvedDurationMs: Long? = null
+    ) {
         val label = customTitle ?: uri?.lastPathSegment?.substringAfterLast('/') ?: if (mode == ProjectMode.VIDEO) {
             "Anime_Scene_Dub_${(100..999).random()}.mp4"
         } else {
@@ -81,7 +89,7 @@ class StudioViewModel @Inject constructor(
             mode = mode,
             mediaUri = uri?.toString(),
             mediaLabel = label,
-            durationMs = if (mode == ProjectMode.VIDEO) 24_000L else 45_000L,
+            durationMs = resolvedDurationMs ?: if (mode == ProjectMode.VIDEO) 24_000L else 45_000L,
             updatedAt = System.currentTimeMillis(),
             isDraft = true,
             editState = if (mode == ProjectMode.AUDIO_ONLY) {
@@ -105,6 +113,7 @@ class StudioViewModel @Inject constructor(
         _undoStack.value = emptyList()
         _redoStack.value = emptyList()
         _playheadRatio.value = 0f
+        _seekTrigger.value = 0
         _isPlaying.value = false
         _isRecordingDub.value = false
         _showExitDialog.value = false
@@ -147,10 +156,6 @@ class StudioViewModel @Inject constructor(
         _dockLevel.value = DockLevel.TOOL_DETAIL
     }
 
-    /**
-     * Navigates one step backward inside the bottom editing dock.
-     * Returns true if handled internally, or false if already at root (triggering exit draft dialog).
-     */
     fun navigateDockBack(): Boolean {
         val currentProject = _activeProject.value ?: return false
         return when (_dockLevel.value) {
@@ -166,7 +171,6 @@ class StudioViewModel @Inject constructor(
             }
             DockLevel.VIDEO_TOOLS, DockLevel.AUDIO_TOOLS -> {
                 if (currentProject.mode == ProjectMode.AUDIO_ONLY) {
-                    // Audio-only mode starts directly in Audio Tools, so back asks to Draft/Discard
                     _showExitDialog.value = true
                 } else {
                     _activeVideoTool.value = null
@@ -277,14 +281,24 @@ class StudioViewModel @Inject constructor(
     }
 
     fun togglePlayback() {
+        val current = _activeProject.value ?: return
         val next = !_isPlaying.value
+        if (next && _playheadRatio.value >= current.editState.trimEndRatio) {
+            _playheadRatio.value = current.editState.trimStartRatio
+            _seekTrigger.value += 1
+        }
         _isPlaying.value = next
-        if (next) {
+
+        // Run simulation timer ONLY when no real gallery mediaUri is attached
+        if (next && current.mediaUri == null) {
             viewModelScope.launch {
-                while (_isPlaying.value && _activeProject.value != null) {
+                while (_isPlaying.value && _activeProject.value?.mediaUri == null) {
                     delay(50L)
-                    val cur = _playheadRatio.value + 0.004f
-                    _playheadRatio.value = if (cur >= 1f) 0f else cur
+                    val trimStart = _activeProject.value?.editState?.trimStartRatio ?: 0f
+                    val trimEnd = _activeProject.value?.editState?.trimEndRatio ?: 1f
+                    val spd = _activeProject.value?.editState?.playbackSpeed ?: 1f
+                    val cur = _playheadRatio.value + (0.004f * spd)
+                    _playheadRatio.value = if (cur >= trimEnd) trimStart else cur
                 }
             }
         }
@@ -292,6 +306,32 @@ class StudioViewModel @Inject constructor(
 
     fun scrubTo(ratio: Float) {
         _playheadRatio.value = ratio.coerceIn(0f, 1f)
+        _seekTrigger.value += 1
+    }
+
+    fun onMediaPlayheadTick(ratio: Float) {
+        _playheadRatio.value = ratio.coerceIn(0f, 1f)
+    }
+
+    fun onMediaDurationResolved(durationMs: Long) {
+        val current = _activeProject.value ?: return
+        if (durationMs > 0L && current.durationMs != durationMs) {
+            _activeProject.value = current.copy(durationMs = durationMs)
+        }
+    }
+
+    fun onMediaPlaybackCompleted() {
+        val trimStart = _activeProject.value?.editState?.trimStartRatio ?: 0f
+        _isPlaying.value = false
+        _playheadRatio.value = trimStart
+        _seekTrigger.value += 1
+    }
+
+    fun onMediaPlayerError(message: String) {
+        val current = _activeProject.value ?: return
+        _isPlaying.value = false
+        _activeProject.value = current.copy(mediaUri = null)
+        showBanner(message)
     }
 
     fun toggleRecordDub() {

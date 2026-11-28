@@ -36,10 +36,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.neurasamu.build.neura_dub.data.MediaMetadataHelper
 import com.neurasamu.build.neura_dub.model.ProjectMode
 import com.neurasamu.build.neura_dub.model.StudioProject
 import com.neurasamu.build.neura_dub.ui.components.StudioIcons
@@ -64,15 +66,24 @@ import java.util.Locale
 fun HomeScreen(
     drafts: List<StudioProject>,
     statusBanner: String?,
-    onStartProject: (ProjectMode, Uri?, String?) -> Unit,
+    onStartProject: (ProjectMode, Uri?, String?, Long?) -> Unit,
     onOpenDraft: (StudioProject) -> Unit,
     onDeleteDraft: (String) -> Unit
 ) {
+    val context = LocalContext.current
+
     val videoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) {
-            onStartProject(ProjectMode.VIDEO, uri, null)
+            MediaMetadataHelper.takePersistableReadPermission(context, uri)
+            val (name, durationMs) = MediaMetadataHelper.extractMediaInfo(
+                context = context,
+                uri = uri,
+                fallbackName = "Video_Dub_Clip.mp4",
+                fallbackDurationMs = 20_000L
+            )
+            onStartProject(ProjectMode.VIDEO, uri, name, durationMs)
         }
     }
 
@@ -80,7 +91,14 @@ fun HomeScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) {
-            onStartProject(ProjectMode.AUDIO_ONLY, uri, null)
+            MediaMetadataHelper.takePersistableReadPermission(context, uri)
+            val (name, durationMs) = MediaMetadataHelper.extractMediaInfo(
+                context = context,
+                uri = uri,
+                fallbackName = "Audio_Track.wav",
+                fallbackDurationMs = 30_000L
+            )
+            onStartProject(ProjectMode.AUDIO_ONLY, uri, name, durationMs)
         }
     }
 
@@ -223,7 +241,7 @@ fun HomeScreen(
                 }
             }
 
-            // Quick Instant Studio Sandbox Row (for immediate testing without gallery file)
+            // Quick Instant Studio Sandbox Row
             item {
                 Surface(
                     modifier = Modifier
@@ -233,7 +251,8 @@ fun HomeScreen(
                             onStartProject(
                                 ProjectMode.VIDEO,
                                 null,
-                                "Anime_Demo_Scene_01.mp4"
+                                "Anime_Demo_Scene_01.mp4",
+                                24_000L
                             )
                         },
                     shape = RoundedCornerShape(14.dp),
@@ -284,7 +303,8 @@ fun HomeScreen(
                                 onStartProject(
                                     ProjectMode.AUDIO_ONLY,
                                     null,
-                                    "Fresh_Voice_Booth.wav"
+                                    "Fresh_Voice_Booth.wav",
+                                    45_000L
                                 )
                             }
                         ) {

@@ -19,6 +19,7 @@ fun SaMuDubAppRoot(
     val undoStack by viewModel.undoStack.collectAsState()
     val redoStack by viewModel.redoStack.collectAsState()
     val playheadRatio by viewModel.playheadRatio.collectAsState()
+    val seekTrigger by viewModel.seekTrigger.collectAsState()
     val isPlaying by viewModel.isPlaying.collectAsState()
     val isRecordingDub by viewModel.isRecordingDub.collectAsState()
     val showExitDialog by viewModel.showExitDialog.collectAsState()
@@ -45,6 +46,7 @@ fun SaMuDubAppRoot(
             canUndo = undoStack.isNotEmpty(),
             canRedo = redoStack.isNotEmpty(),
             playheadRatio = playheadRatio,
+            seekTrigger = seekTrigger,
             isPlaying = isPlaying,
             isRecordingDub = isRecordingDub,
             showExitDialog = showExitDialog,
@@ -63,6 +65,10 @@ fun SaMuDubAppRoot(
             onRedo = viewModel::redo,
             onTogglePlay = viewModel::togglePlayback,
             onScrub = viewModel::scrubTo,
+            onMediaPlayheadTick = viewModel::onMediaPlayheadTick,
+            onMediaDurationResolved = viewModel::onMediaDurationResolved,
+            onMediaPlaybackCompleted = viewModel::onMediaPlaybackCompleted,
+            onMediaPlayerError = viewModel::onMediaPlayerError,
             onToggleRecordDub = viewModel::toggleRecordDub,
             onOpenExport = viewModel::openExportSheet,
             onCloseExport = viewModel::closeExportSheet,
