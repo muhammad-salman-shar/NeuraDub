@@ -1,8 +1,10 @@
 package com.neurasamu.build.neura_dub.ui
 
+import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.neurasamu.build.neura_dub.audio.StudioAudioRecorder
 import com.neurasamu.build.neura_dub.data.DraftRepository
 import com.neurasamu.build.neura_dub.model.AudioTool
 import com.neurasamu.build.neura_dub.model.DockLevel
@@ -12,6 +14,7 @@ import com.neurasamu.build.neura_dub.model.ProjectMode
 import com.neurasamu.build.neura_dub.model.StudioProject
 import com.neurasamu.build.neura_dub.model.VideoTool
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -22,8 +25,11 @@ import javax.inject.Inject
 
 @HiltViewModel
 class StudioViewModel @Inject constructor(
+    @ApplicationContext private val appContext: Context,
     private val draftRepository: DraftRepository
 ) : ViewModel() {
+
+    private val audioRecorder = StudioAudioRecorder(appContext)
 
     val drafts: StateFlow<List<StudioProject>> = draftRepository.drafts
 
@@ -56,6 +62,9 @@ class StudioViewModel @Inject constructor(
 
     private val _isRecordingDub = MutableStateFlow(false)
     val isRecordingDub: StateFlow<Boolean> = _isRecordingDub.asStateFlow()
+
+    private val _liveMicAmplitude = MutableStateFlow(0f)
+    val liveMicAmplitude: StateFlow<Float> = _liveMicAmplitude.asStateFlow()
 
     private val _showExitDialog = MutableStateFlow(false)
     val showExitDialog: StateFlow<Boolean> = _showExitDialog.asStateFlow()
@@ -116,6 +125,7 @@ class StudioViewModel @Inject constructor(
         _seekTrigger.value = 0
         _isPlaying.value = false
         _isRecordingDub.value = false
+        _liveMicAmplitude.value = 0f
         _showExitDialog.value = false
         _showExportSheet.value = false
         _exportProgress.value = null
@@ -187,8 +197,10 @@ class StudioViewModel @Inject constructor(
     }
 
     fun requestTopLeftExit() {
+        if (_isRecordingDub.value) {
+            stopDubRecording()
+        }
         _isPlaying.value = false
-        _isRecordingDub.value = false
         _showExitDialog.value = true
     }
 
@@ -217,6 +229,9 @@ class StudioViewModel @Inject constructor(
     }
 
     fun autoSaveOnBackground() {
+        if (_isRecordingDub.value) {
+            stopDubRecording()
+        }
         val current = _activeProject.value ?: return
         viewModelScope.launch {
             draftRepository.saveOrUpdateDraft(current)
@@ -240,6 +255,16 @@ class StudioViewModel @Inject constructor(
         viewModelScope.launch {
             draftRepository.saveOrUpdateDraft(updated)
         }
+    }
+
+    fun toggleEnhanceEngine() {
+        val current = _activeProject.value ?: return
+        val nextEnabled = !current.editState.enhanceEngineEnabled
+        updateEdit { it.copy(enhanceEngineEnabled = nextEnabled) }
+        showBanner(
+            if (nextEnabled) "Studio Enhance Engine: ENABLED (DSP Active)"
+            else "Audio Mode: NORMAL (Raw Mic Bypass)"
+        )
     }
 
     fun undo() {
@@ -282,6 +307,9 @@ class StudioViewModel @Inject constructor(
 
     fun togglePlayback() {
         val current = _activeProject.value ?: return
+        if (_isRecordingDub.value) {
+            stopDubRecording()
+        }
         val next = !_isPlaying.value
         if (next && _playheadRatio.value >= current.editState.trimEndRatio) {
             _playheadRatio.value = current.editState.trimStartRatio
@@ -289,7 +317,6 @@ class StudioViewModel @Inject constructor(
         }
         _isPlaying.value = next
 
-        // Run simulation timer ONLY when no real gallery mediaUri is attached
         if (next && current.mediaUri == null) {
             viewModelScope.launch {
                 while (_isPlaying.value && _activeProject.value?.mediaUri == null) {
@@ -334,16 +361,62 @@ class StudioViewModel @Inject constructor(
         showBanner(message)
     }
 
-    fun toggleRecordDub() {
-        val next = !_isRecordingDub.value
-        _isRecordingDub.value = next
-        if (!next) {
-            updateEdit { it.copy(dubTakeCount = it.dubTakeCount + 1) }
-            showBanner("Voice dub take captured & synced")
+    fun startDubRecording() {
+        val current = _activeProject.value ?: return
+        if (_isRecordingDub.value) return
+
+        val started = audioRecorder.startRecording(
+            projectId = current.id,
+            scope = viewModelScope,
+            onAmplitude = { amp -> _liveMicAmplitude.value = amp },
+            onError = { msg ->
+                _isRecordingDub.value = false
+                _liveMicAmplitude.value = 0f
+                showBanner(msg)
+            }
+        )
+        if (started) {
+            _isRecordingDub.value = true
+            // Also play video silently/ducked during dubbing for live lip-sync
+            if (!_isPlaying.value) {
+                togglePlayback()
+            }
         }
     }
 
+    fun stopDubRecording() {
+        if (!_isRecordingDub.value) return
+        _isRecordingDub.value = false
+        _isPlaying.value = false
+        _liveMicAmplitude.value = 0f
+
+        viewModelScope.launch {
+            val savedPath = audioRecorder.stopRecording()
+            if (savedPath != null) {
+                updateEdit {
+                    it.copy(
+                        dubTakeCount = it.dubTakeCount + 1,
+                        latestDubWavPath = savedPath
+                    )
+                }
+                val modeTag = if (_activeProject.value?.editState?.enhanceEngineEnabled == true) {
+                    "Enhanced DSP"
+                } else {
+                    "Normal Raw"
+                }
+                showBanner("Dub take captured ($modeTag)")
+            } else {
+                showBanner("Recording too short — hold or speak longer")
+            }
+        }
+    }
+
+    fun onMicPermissionDenied() {
+        showBanner("Microphone permission required to record voice dubs")
+    }
+
     fun openExportSheet() {
+        if (_isRecordingDub.value) stopDubRecording()
         _isPlaying.value = false
         _showExportSheet.value = true
     }

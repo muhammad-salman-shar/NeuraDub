@@ -26,6 +26,8 @@ data class EditSnapshot(
     val captionText: String = "",
 
     // Studio Voice & DSP Controls
+    val enhanceEngineEnabled: Boolean = true,
+    val latestDubWavPath: String? = null,
     val voicePreset: String = "Studio Clean",
     val noiseGate: Float = 0.35f,
     val deReverb: Float = 0.25f,
@@ -39,7 +41,7 @@ data class EditSnapshot(
     val formantShift: Float = 0f,
     val autoDucking: Float = 0.65f,
     val vocalSuppression: Float = 0.50f,
-    val dubTakeCount: Int = 1
+    val dubTakeCount: Int = 0
 )
 
 @Serializable
@@ -73,7 +75,7 @@ enum class VideoTool(val title: String, val subtitle: String) {
 }
 
 enum class AudioTool(val title: String, val subtitle: String) {
-    RECORD_DUB("Record Dub", "Hold-to-record lip-sync booth"),
+    RECORD_DUB("Record Dub", "Tap or hold lip-sync booth"),
     NOISE_REVERB("Noise & Reverb", "Fan cut & room de-reverb"),
     FIVE_BAND_EQ("5-Band EQ", "Bass, presence & vocal crispness"),
     COMPRESSOR("Compressor", "Broadcast limiter & punch"),

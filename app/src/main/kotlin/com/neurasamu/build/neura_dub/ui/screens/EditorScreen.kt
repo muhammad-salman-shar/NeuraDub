@@ -1,6 +1,10 @@
 package com.neurasamu.build.neura_dub.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -9,6 +13,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -44,6 +49,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -62,10 +69,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -77,6 +87,7 @@ import com.neurasamu.build.neura_dub.model.ProjectMode
 import com.neurasamu.build.neura_dub.model.StudioProject
 import com.neurasamu.build.neura_dub.model.VideoTool
 import com.neurasamu.build.neura_dub.ui.components.StudioAudioTrackPlayer
+import com.neurasamu.build.neura_dub.ui.components.StudioDubVoicePlayer
 import com.neurasamu.build.neura_dub.ui.components.StudioIcons
 import com.neurasamu.build.neura_dub.ui.components.StudioVideoSurfacePlayer
 import com.neurasamu.build.neura_dub.ui.theme.StudioAmber
@@ -107,6 +118,7 @@ fun EditorScreen(
     seekTrigger: Int,
     isPlaying: Boolean,
     isRecordingDub: Boolean,
+    liveMicAmplitude: Float,
     showExitDialog: Boolean,
     showExportSheet: Boolean,
     exportSettings: ExportSettings,
@@ -119,6 +131,7 @@ fun EditorScreen(
     onSelectVideoTool: (VideoTool) -> Unit,
     onSelectAudioTool: (AudioTool) -> Unit,
     onUpdateEdit: ((EditSnapshot) -> EditSnapshot) -> Unit,
+    onToggleEnhanceEngine: () -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onTogglePlay: () -> Unit,
@@ -127,7 +140,9 @@ fun EditorScreen(
     onMediaDurationResolved: (Long) -> Unit,
     onMediaPlaybackCompleted: () -> Unit,
     onMediaPlayerError: (String) -> Unit,
-    onToggleRecordDub: () -> Unit,
+    onStartDubRecording: () -> Unit,
+    onStopDubRecording: () -> Unit,
+    onMicPermissionDenied: () -> Unit,
     onOpenExport: () -> Unit,
     onCloseExport: () -> Unit,
     onSetResolution: (Int) -> Unit,
@@ -138,7 +153,6 @@ fun EditorScreen(
     onDiscardAndExit: () -> Unit,
     onAutoSaveBackground: () -> Unit
 ) {
-    // Auto-save draft whenever app goes to background or closes
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -152,7 +166,6 @@ fun EditorScreen(
         }
     }
 
-    // Intercept system back button to navigate step-by-step back through editing menus
     BackHandler {
         onDockBackClick()
     }
@@ -172,6 +185,19 @@ fun EditorScreen(
         )
     }
 
+    // Synchronized Dubbed Voice Player (plays Normal Raw or Enhanced DSP WAV)
+    if (!project.editState.latestDubWavPath.isNullOrBlank()) {
+        StudioDubVoicePlayer(
+            dubWavPath = project.editState.latestDubWavPath,
+            editState = project.editState,
+            projectDurationMs = project.durationMs,
+            isPlaying = isPlaying,
+            isRecordingDub = isRecordingDub,
+            playheadRatio = playheadRatio,
+            seekTrigger = seekTrigger
+        )
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -179,7 +205,6 @@ fun EditorScreen(
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        // 1. TOP STUDIO HEADER (Top-Left Back -> Draft/Discard | Top-Right Export)
         EditorTopBar(
             project = project,
             onBackClick = onTopLeftBackClick,
@@ -204,7 +229,6 @@ fun EditorScreen(
             }
         }
 
-        // 2. CENTER LIVE STAGE (Real Hardware Video Player or Audio Studio Stage)
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -218,6 +242,7 @@ fun EditorScreen(
                 seekTrigger = seekTrigger,
                 isPlaying = isPlaying,
                 isRecordingDub = isRecordingDub,
+                liveMicAmplitude = liveMicAmplitude,
                 onDurationResolved = onMediaDurationResolved,
                 onPlayheadTick = onMediaPlayheadTick,
                 onPlaybackCompleted = onMediaPlaybackCompleted,
@@ -225,7 +250,6 @@ fun EditorScreen(
             )
         }
 
-        // 3. DUAL-TRACK TIMELINE & TRANSPORT SCRUBBER
         TimelineScrubberPanel(
             project = project,
             playheadRatio = playheadRatio,
@@ -236,7 +260,6 @@ fun EditorScreen(
 
         Spacer(modifier = Modifier.height(6.dp))
 
-        // 4. UNDO / REDO & CONTEXTUAL BACK BAR (Above Bottom Controls)
         UndoRedoActionBar(
             project = project,
             dockLevel = dockLevel,
@@ -249,7 +272,6 @@ fun EditorScreen(
             onRedo = onRedo
         )
 
-        // 5. DYNAMIC BOTTOM EDITING DOCK
         BottomStudioDock(
             project = project,
             dockLevel = dockLevel,
@@ -261,11 +283,13 @@ fun EditorScreen(
             onSelectVideoTool = onSelectVideoTool,
             onSelectAudioTool = onSelectAudioTool,
             onUpdateEdit = onUpdateEdit,
-            onToggleRecordDub = onToggleRecordDub
+            onToggleEnhanceEngine = onToggleEnhanceEngine,
+            onStartDubRecording = onStartDubRecording,
+            onStopDubRecording = onStopDubRecording,
+            onMicPermissionDenied = onMicPermissionDenied
         )
     }
 
-    // EXIT / DRAFT / DISCARD DIALOG
     if (showExitDialog) {
         AlertDialog(
             onDismissRequest = onDismissExitDialog,
@@ -305,7 +329,6 @@ fun EditorScreen(
         )
     }
 
-    // EXPORT FORMAT, RESOLUTION (120p - 2K) & FPS (24 - 120) SHEET
     if (showExportSheet) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
@@ -341,6 +364,12 @@ private fun EditorTopBar(
     onBackClick: () -> Unit,
     onExportClick: () -> Unit
 ) {
+    val engineTag = if (project.editState.enhanceEngineEnabled) {
+        "Enhance DSP: ON"
+    } else {
+        "Normal Audio"
+    }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -386,15 +415,13 @@ private fun EditorTopBar(
                         modifier = Modifier
                             .size(6.dp)
                             .clip(CircleShape)
-                            .background(StudioGreen)
+                            .background(
+                                if (project.editState.enhanceEngineEnabled) StudioAmber else StudioGreen
+                            )
                     )
                     Spacer(modifier = Modifier.width(5.dp))
                     Text(
-                        text = if (!project.mediaUri.isNullOrBlank()) {
-                            "Live Media • ${project.editState.voicePreset}"
-                        } else {
-                            "Auto-Draft Active • ${project.editState.voicePreset}"
-                        },
+                        text = "$engineTag • ${project.editState.voicePreset}",
                         style = MaterialTheme.typography.labelSmall,
                         color = TextSecondary,
                         maxLines = 1,
@@ -436,6 +463,7 @@ private fun StudioStagePreview(
     seekTrigger: Int,
     isPlaying: Boolean,
     isRecordingDub: Boolean,
+    liveMicAmplitude: Float,
     onDurationResolved: (Long) -> Unit,
     onPlayheadTick: (Float) -> Unit,
     onPlaybackCompleted: () -> Unit,
@@ -480,7 +508,6 @@ private fun StudioStagePreview(
                 shape = RoundedCornerShape(18.dp)
             )
     ) {
-        // Real Hardware Video Playback Layer
         if (hasRealVideo && project.mediaUri != null) {
             StudioVideoSurfacePlayer(
                 mediaUri = project.mediaUri,
@@ -495,7 +522,6 @@ private fun StudioStagePreview(
                 modifier = Modifier.fillMaxSize()
             )
         } else {
-            // Fallback Brightness Overlay for Sandbox / Audio Stage
             if (brightnessOverlay != 0f) {
                 Box(
                     modifier = Modifier
@@ -508,7 +534,7 @@ private fun StudioStagePreview(
             }
         }
 
-        // Top-Left Live Telemetry Pill inside Preview
+        // Top-Left Telemetry Pill
         Row(
             modifier = Modifier
                 .align(Alignment.TopStart)
@@ -520,16 +546,15 @@ private fun StudioStagePreview(
         ) {
             Text(
                 text = if (isAudioOnly) {
-                    "AUDIO STUDIO • 48kHz DSP"
+                    if (state.enhanceEngineEnabled) "AUDIO BOOTH • ENHANCE ON" else "AUDIO BOOTH • NORMAL RAW"
                 } else {
-                    "${state.aspectRatio} • ${state.playbackSpeed}x${if (hasRealVideo) " • HW" else ""}"
+                    "${state.aspectRatio} • ${state.playbackSpeed}x • ${if (state.enhanceEngineEnabled) "DSP ON" else "NORMAL"}"
                 },
                 style = MaterialTheme.typography.labelSmall,
-                color = StudioCyan
+                color = if (state.enhanceEngineEnabled) StudioCyan else TextPrimary
             )
         }
 
-        // PIP Badge if enabled
         if (state.pipEnabled && !isAudioOnly) {
             Box(
                 modifier = Modifier
@@ -550,7 +575,6 @@ private fun StudioStagePreview(
             }
         }
 
-        // Waveform & Media Label (Full center for Audio/Sandbox; compact bottom strip for Real Video)
         if (!hasRealVideo) {
             Column(
                 modifier = Modifier
@@ -561,36 +585,42 @@ private fun StudioStagePreview(
                 LiveStudioWaveform(
                     playheadRatio = playheadRatio,
                     isRecording = isRecordingDub,
-                    bassBoost = state.eqBass,
+                    liveMicAmplitude = liveMicAmplitude,
+                    bassBoost = if (state.enhanceEngineEnabled) state.eqBass else 0f,
                     modifier = Modifier
                         .fillMaxWidth(0.85f)
                         .height(64.dp)
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = if (isRecordingDub) "● RECORDING DUB TAKE..." else project.mediaLabel,
+                    text = if (isRecordingDub) "● RECORDING LIVE VOICE..." else project.mediaLabel,
                     style = MaterialTheme.typography.labelMedium,
                     color = if (isRecordingDub) StudioRose else TextPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "DSP: ${state.voicePreset} • Gate ${(state.noiseGate * 100).roundToInt()}% • Duck ${(state.autoDucking * 100).roundToInt()}%",
+                    text = if (state.enhanceEngineEnabled) {
+                        "Enhance Engine: ON • ${state.voicePreset} • Gate ${(state.noiseGate * 100).roundToInt()}%"
+                    } else {
+                        "Enhance Engine: OFF (Normal Raw Voice)"
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = TextSecondary
                 )
             }
         } else if (isRecordingDub) {
-            Box(
+            Column(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = 10.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(StudioRose.copy(alpha = 0.9f))
-                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(StudioRose.copy(alpha = 0.92f))
+                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    text = "● LIVE DUBBING",
+                    text = "● LIVE DUBBING (${(liveMicAmplitude * 100).roundToInt()}%)",
                     style = MaterialTheme.typography.labelSmall,
                     color = Color.White,
                     fontWeight = FontWeight.Bold
@@ -598,7 +628,6 @@ private fun StudioStagePreview(
             }
         }
 
-        // Live Caption Preview at Bottom of Frame
         if (state.captionText.isNotBlank()) {
             Box(
                 modifier = Modifier
@@ -622,6 +651,7 @@ private fun StudioStagePreview(
 private fun LiveStudioWaveform(
     playheadRatio: Float,
     isRecording: Boolean,
+    liveMicAmplitude: Float,
     bassBoost: Float,
     modifier: Modifier = Modifier
 ) {
@@ -630,12 +660,13 @@ private fun LiveStudioWaveform(
         val gap = size.width / barCount
         val centerY = size.height / 2f
         val gainScale = (1f + (bassBoost / 24f)).coerceIn(0.6f, 1.5f)
+        val micBoost = if (isRecording) (0.35f + liveMicAmplitude * 1.4f) else 1f
 
         for (i in 0 until barCount) {
             val norm = i.toFloat() / barCount
             val wave = kotlin.math.abs(sin((norm * 14f) + (playheadRatio * 18f)))
-            val barHeight = (size.height * 0.16f + size.height * 0.68f * wave * gainScale)
-                .coerceAtMost(size.height * 0.92f)
+            val barHeight = (size.height * 0.14f + size.height * 0.66f * wave * gainScale * micBoost)
+                .coerceAtMost(size.height * 0.94f)
             val x = i * gap + gap * 0.5f
             val isPassed = norm <= playheadRatio
             val color = when {
@@ -750,11 +781,17 @@ private fun TimelineScrubberPanel(
                     .padding(horizontal = 8.dp),
                 contentAlignment = Alignment.CenterStart
             ) {
+                val dubLabel = if (project.editState.dubTakeCount > 0) {
+                    "DUB • ${project.editState.dubTakeCount} Take (${if (project.editState.enhanceEngineEnabled) "Enhanced" else "Normal"})"
+                } else {
+                    "DUB • Ready to Record"
+                }
                 Text(
-                    text = "DUB • ${project.editState.dubTakeCount} Take(s) Active",
+                    text = dubLabel,
                     style = MaterialTheme.typography.labelSmall,
                     color = StudioAmber,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -910,7 +947,10 @@ private fun BottomStudioDock(
     onSelectVideoTool: (VideoTool) -> Unit,
     onSelectAudioTool: (AudioTool) -> Unit,
     onUpdateEdit: ((EditSnapshot) -> EditSnapshot) -> Unit,
-    onToggleRecordDub: () -> Unit
+    onToggleEnhanceEngine: () -> Unit,
+    onStartDubRecording: () -> Unit,
+    onStopDubRecording: () -> Unit,
+    onMicPermissionDenied: () -> Unit
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -942,7 +982,7 @@ private fun BottomStudioDock(
                         RootDockButton(
                             modifier = Modifier.weight(1f),
                             title = "Audio Edit",
-                            subtitle = "Dub Mic, EQ, Noise Gate & Pitch",
+                            subtitle = "Tap/Hold Dub, Normal & Enhance DSP",
                             icon = StudioIcons.MicStudio,
                             accent = StudioAmber,
                             onClick = onOpenAudioEdit
@@ -1006,7 +1046,10 @@ private fun BottomStudioDock(
                                 state = project.editState,
                                 isRecordingDub = isRecordingDub,
                                 onUpdateEdit = onUpdateEdit,
-                                onToggleRecordDub = onToggleRecordDub
+                                onToggleEnhanceEngine = onToggleEnhanceEngine,
+                                onStartDubRecording = onStartDubRecording,
+                                onStopDubRecording = onStopDubRecording,
+                                onMicPermissionDenied = onMicPermissionDenied
                             )
                         }
                     }
@@ -1254,44 +1297,176 @@ private fun VideoToolDetailPanel(
 }
 
 @Composable
+private fun EnhanceEngineHeaderBar(
+    enabled: Boolean,
+    onToggle: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(StudioSurfaceElevated)
+            .border(
+                1.dp,
+                if (enabled) StudioAmber.copy(alpha = 0.5f) else StudioBorder,
+                RoundedCornerShape(12.dp)
+            )
+            .clickable(onClick = onToggle)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = if (enabled) "Enhance Audio Engine: ON" else "Normal Audio Mode (DSP OFF)",
+                style = MaterialTheme.typography.labelMedium,
+                color = if (enabled) StudioAmber else TextPrimary,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = if (enabled) "Studio Noise Gate, 5-Band EQ & Limiter active" else "Raw unedited microphone voice",
+                style = MaterialTheme.typography.labelSmall,
+                color = TextSecondary
+            )
+        }
+        Switch(
+            checked = enabled,
+            onCheckedChange = { onToggle() },
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = StudioBg,
+                checkedTrackColor = StudioAmber,
+                uncheckedThumbColor = TextSecondary,
+                uncheckedTrackColor = StudioSurfaceHighest
+            )
+        )
+    }
+}
+
+@Composable
 private fun AudioToolDetailPanel(
     tool: AudioTool,
     state: EditSnapshot,
     isRecordingDub: Boolean,
     onUpdateEdit: ((EditSnapshot) -> EditSnapshot) -> Unit,
-    onToggleRecordDub: () -> Unit
+    onToggleEnhanceEngine: () -> Unit,
+    onStartDubRecording: () -> Unit,
+    onStopDubRecording: () -> Unit,
+    onMicPermissionDenied: () -> Unit
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val context = LocalContext.current
+    var pendingTapStart by remember { mutableStateOf(false) }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            if (pendingTapStart) {
+                pendingTapStart = false
+                onStartDubRecording()
+            }
+        } else {
+            pendingTapStart = false
+            onMicPermissionDenied()
+        }
+    }
+
+    fun hasMicPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        // Normal vs Enhance Audio Engine Enable/Disable Toggle in Audio Controls
+        EnhanceEngineHeaderBar(
+            enabled = state.enhanceEngineEnabled,
+            onToggle = onToggleEnhanceEngine
+        )
+
         when (tool) {
             AudioTool.RECORD_DUB -> {
+                // Dual Recording Controls: TAP TO RECORD + HOLD TO RECORD
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (isRecordingDub) "Live Mic Capturing..." else "Lip-Sync Voice Booth",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = if (isRecordingDub) StudioRose else TextPrimary
-                        )
-                        Text(
-                            text = "Preset: ${state.voicePreset} • Takes: ${state.dubTakeCount}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = TextSecondary
-                        )
-                    }
+                    // 1. TAP TO RECORD BUTTON
                     Button(
-                        onClick = onToggleRecordDub,
+                        onClick = {
+                            if (isRecordingDub) {
+                                onStopDubRecording()
+                            } else if (hasMicPermission()) {
+                                onStartDubRecording()
+                            } else {
+                                pendingTapStart = true
+                                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            }
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp),
+                        shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = if (isRecordingDub) StudioRose else StudioAmber
+                            containerColor = if (isRecordingDub) StudioRose else StudioSurfaceHighest
                         )
                     ) {
+                        Icon(
+                            imageVector = StudioIcons.MicStudio,
+                            contentDescription = "Tap Record",
+                            tint = if (isRecordingDub) Color.White else StudioAmber,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (isRecordingDub) "Stop & Sync" else "Record Dub",
-                            color = StudioBg,
+                            text = if (isRecordingDub) "Stop Tap" else "Tap Record",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (isRecordingDub) Color.White else TextPrimary,
                             fontWeight = FontWeight.Bold
                         )
+                    }
+
+                    // 2. HOLD TO RECORD TACTILE PAD
+                    Box(
+                        modifier = Modifier
+                            .weight(1.15f)
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (isRecordingDub) StudioRose else StudioAmber)
+                            .pointerInput(Unit) {
+                                detectTapGestures(
+                                    onPress = {
+                                        if (!hasMicPermission()) {
+                                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                            return@detectTapGestures
+                                        }
+                                        onStartDubRecording()
+                                        try {
+                                            tryAwaitRelease()
+                                        } finally {
+                                            onStopDubRecording()
+                                        }
+                                    }
+                                )
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = StudioIcons.Waveform,
+                                contentDescription = "Hold to Dub",
+                                tint = if (isRecordingDub) Color.White else StudioBg,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (isRecordingDub) "Release to Sync" else "Hold to Dub",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (isRecordingDub) Color.White else StudioBg,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
                     }
                 }
             }
@@ -1302,14 +1477,14 @@ private fun AudioToolDetailPanel(
                     value = state.noiseGate,
                     range = 0f..1f,
                     accent = StudioAmber,
-                    onValueChange = { v -> onUpdateEdit { it.copy(noiseGate = v) } }
+                    onValueChange = { v -> onUpdateEdit { it.copy(noiseGate = v, enhanceEngineEnabled = true) } }
                 )
                 StudioSliderRow(
                     label = "Room De-Reverb (${(state.deReverb * 100).roundToInt()}%)",
                     value = state.deReverb,
                     range = 0f..1f,
                     accent = StudioAmber,
-                    onValueChange = { v -> onUpdateEdit { it.copy(deReverb = v) } }
+                    onValueChange = { v -> onUpdateEdit { it.copy(deReverb = v, enhanceEngineEnabled = true) } }
                 )
             }
 
@@ -1319,14 +1494,14 @@ private fun AudioToolDetailPanel(
                     value = state.eqBass,
                     range = -12f..12f,
                     accent = StudioAmber,
-                    onValueChange = { v -> onUpdateEdit { it.copy(eqBass = v) } }
+                    onValueChange = { v -> onUpdateEdit { it.copy(eqBass = v, enhanceEngineEnabled = true) } }
                 )
                 StudioSliderRow(
                     label = "Vocal Presence & Air (${state.eqPresence.roundToInt()} dB)",
                     value = state.eqPresence,
                     range = -12f..12f,
                     accent = StudioAmber,
-                    onValueChange = { v -> onUpdateEdit { it.copy(eqPresence = v, eqAir = v) } }
+                    onValueChange = { v -> onUpdateEdit { it.copy(eqPresence = v, eqAir = v, enhanceEngineEnabled = true) } }
                 )
             }
 
@@ -1336,7 +1511,7 @@ private fun AudioToolDetailPanel(
                     value = state.compressorDrive,
                     range = 0f..1f,
                     accent = StudioAmber,
-                    onValueChange = { v -> onUpdateEdit { it.copy(compressorDrive = v) } }
+                    onValueChange = { v -> onUpdateEdit { it.copy(compressorDrive = v, enhanceEngineEnabled = true) } }
                 )
             }
 
@@ -1349,8 +1524,8 @@ private fun AudioToolDetailPanel(
                 ) {
                     listOf(
                         "Studio Clean" to (0f to 0f),
-                        "Anime Hero" to (2f to 0.2f),
-                        "Deep Villain" to (-4f to -0.45f),
+                        "Anime Hero" to (2.5f to 0.2f),
+                        "Deep Villain" to (-4.5f to -0.45f),
                         "Narrator Pro" to (-1.5f to -0.15f)
                     ).forEach { (preset, pf) ->
                         ChoiceChipPill(
@@ -1360,6 +1535,7 @@ private fun AudioToolDetailPanel(
                             onClick = {
                                 onUpdateEdit {
                                     it.copy(
+                                        enhanceEngineEnabled = true,
                                         voicePreset = preset,
                                         pitchSemitones = pf.first,
                                         formantShift = pf.second
@@ -1374,7 +1550,7 @@ private fun AudioToolDetailPanel(
                     value = state.pitchSemitones,
                     range = -12f..12f,
                     accent = StudioAmber,
-                    onValueChange = { v -> onUpdateEdit { it.copy(pitchSemitones = v, voicePreset = "Custom") } }
+                    onValueChange = { v -> onUpdateEdit { it.copy(pitchSemitones = v, voicePreset = "Custom", enhanceEngineEnabled = true) } }
                 )
             }
 

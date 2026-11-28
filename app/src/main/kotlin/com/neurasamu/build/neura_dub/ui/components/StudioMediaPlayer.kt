@@ -25,9 +25,13 @@ import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
+import com.neurasamu.build.neura_dub.audio.StudioDspEngine
 import com.neurasamu.build.neura_dub.model.EditSnapshot
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
+import java.io.File
 
 @Composable
 fun StudioVideoSurfacePlayer(
@@ -54,7 +58,6 @@ fun StudioVideoSurfacePlayer(
     val latestOnError by rememberUpdatedState(onPlayerError)
     val latestOnDuration by rememberUpdatedState(onDurationResolved)
 
-    // Sync play / pause state
     LaunchedEffect(isPlaying, isPrepared, mediaPlayer) {
         val mp = mediaPlayer ?: return@LaunchedEffect
         if (!isPrepared) return@LaunchedEffect
@@ -77,7 +80,6 @@ fun StudioVideoSurfacePlayer(
         }
     }
 
-    // Sync user scrubber seeks (including frame-accurate preview while paused)
     LaunchedEffect(seekTrigger, isPrepared, mediaPlayer) {
         if (seekTrigger == 0) return@LaunchedEffect
         val mp = mediaPlayer ?: return@LaunchedEffect
@@ -89,10 +91,11 @@ fun StudioVideoSurfacePlayer(
         }
     }
 
-    // Sync playback speed & original track audio ducking/suppression
     LaunchedEffect(
         editState.playbackSpeed,
         editState.vocalSuppression,
+        editState.autoDucking,
+        editState.latestDubWavPath,
         isPrepared,
         mediaPlayer
     ) {
@@ -108,13 +111,15 @@ fun StudioVideoSurfacePlayer(
         } catch (_: Exception) {
         }
         try {
-            val vol = (1f - (editState.vocalSuppression * 0.8f)).coerceIn(0.05f, 1f)
+            val hasDub = !editState.latestDubWavPath.isNullOrBlank()
+            val duckFactor = if (hasDub) editState.autoDucking * 0.45f else 0f
+            val totalReduction = (editState.vocalSuppression * 0.75f + duckFactor).coerceIn(0f, 0.96f)
+            val vol = (1f - totalReduction).coerceIn(0.04f, 1f)
             mp.setVolume(vol, vol)
         } catch (_: Exception) {
         }
     }
 
-    // Drive smooth playhead progress & enforce trim loop bounds
     LaunchedEffect(isPlaying, isPrepared, mediaPlayer) {
         while (isActive && isPlaying && isPrepared) {
             val mp = mediaPlayer ?: break
@@ -136,7 +141,6 @@ fun StudioVideoSurfacePlayer(
         }
     }
 
-    // Build GPU ColorMatrix for Brightness, Contrast, and Saturation
     val gpuModifier = modifier.graphicsLayer {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val cm = ColorMatrix()
@@ -204,14 +208,14 @@ fun StudioVideoSurfacePlayer(
                                     true
                                 }
                                 mp.prepareAsync()
-                            } catch (e: Exception) {
+                            } catch (_: Exception) {
                                 isPrepared = false
                                 latestOnError("Gallery file access expired — using preview stage")
                             }
                         }
 
                         override fun onSurfaceTextureSizeChanged(
-                            surface: SurfaceTexture,
+                            surfaceTexture: SurfaceTexture,
                             width: Int,
                             height: Int
                         ) {
@@ -366,6 +370,125 @@ fun StudioAudioTrackPlayer(
             } catch (_: Exception) {
             }
             delay(45L)
+        }
+    }
+}
+
+/**
+ * Plays back the user's recorded Dub Voice WAV file (either Normal Raw or DSP Enhanced)
+ * synchronized with the project playhead.
+ */
+@Composable
+fun StudioDubVoicePlayer(
+    dubWavPath: String,
+    editState: EditSnapshot,
+    projectDurationMs: Long,
+    isPlaying: Boolean,
+    isRecordingDub: Boolean,
+    playheadRatio: Float,
+    seekTrigger: Int
+) {
+    val context = LocalContext.current
+    var renderedFile by remember { mutableStateOf<File?>(null) }
+    var dubPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+    var isPrepared by remember { mutableStateOf(false) }
+
+    val latestIsPlaying by rememberUpdatedState(isPlaying && !isRecordingDub)
+    val latestPlayheadRatio by rememberUpdatedState(playheadRatio)
+
+    // Render Normal vs Enhanced WAV in background whenever toggle or DSP sliders change
+    LaunchedEffect(
+        dubWavPath,
+        editState.enhanceEngineEnabled,
+        editState.noiseGate,
+        editState.deReverb,
+        editState.eqBass,
+        editState.eqPresence,
+        editState.compressorDrive,
+        editState.pitchSemitones
+    ) {
+        val file = withContext(Dispatchers.IO) {
+            StudioDspEngine.renderProcessedWav(context, dubWavPath, editState)
+        }
+        renderedFile = file
+    }
+
+    val activePath = renderedFile?.absolutePath ?: dubWavPath
+
+    DisposableEffect(activePath) {
+        val f = File(activePath)
+        if (!f.exists() || f.length() <= 44L) {
+            onDispose { }
+        } else {
+            val mp = MediaPlayer()
+            dubPlayer = mp
+            try {
+                mp.setDataSource(activePath)
+                mp.setOnPreparedListener { preparedMp ->
+                    isPrepared = true
+                    val targetMs = (latestPlayheadRatio * projectDurationMs).toInt()
+                    if (targetMs in 0 until preparedMp.duration) {
+                        preparedMp.seekTo(targetMs)
+                    }
+                    if (latestIsPlaying && targetMs < preparedMp.duration) {
+                        preparedMp.start()
+                    }
+                }
+                mp.setOnErrorListener { _, _, _ ->
+                    isPrepared = false
+                    true
+                }
+                mp.prepareAsync()
+            } catch (_: Exception) {
+                isPrepared = false
+            }
+
+            onDispose {
+                isPrepared = false
+                try {
+                    mp.stop()
+                } catch (_: Exception) {
+                }
+                try {
+                    mp.release()
+                } catch (_: Exception) {
+                }
+                dubPlayer = null
+            }
+        }
+    }
+
+    LaunchedEffect(isPlaying, isRecordingDub, isPrepared, dubPlayer) {
+        val mp = dubPlayer ?: return@LaunchedEffect
+        if (!isPrepared) return@LaunchedEffect
+        try {
+            if (isPlaying && !isRecordingDub) {
+                val targetMs = (latestPlayheadRatio * projectDurationMs).toInt()
+                if (targetMs < mp.duration) {
+                    if (kotlin.math.abs(mp.currentPosition - targetMs) > 250) {
+                        mp.seekTo(targetMs)
+                    }
+                    if (!mp.isPlaying) mp.start()
+                }
+            } else {
+                if (mp.isPlaying) mp.pause()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    LaunchedEffect(seekTrigger, isPrepared, dubPlayer) {
+        if (seekTrigger == 0) return@LaunchedEffect
+        val mp = dubPlayer ?: return@LaunchedEffect
+        if (!isPrepared) return@LaunchedEffect
+        try {
+            val targetMs = (playheadRatio * projectDurationMs).toInt()
+            if (targetMs in 0 until mp.duration) {
+                mp.seekTo(targetMs)
+            } else if (mp.isPlaying) {
+                mp.pause()
+            }
+        } catch (_: Exception) {
         }
     }
 }

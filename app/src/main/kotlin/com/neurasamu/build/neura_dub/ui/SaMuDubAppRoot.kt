@@ -22,6 +22,7 @@ fun SaMuDubAppRoot(
     val seekTrigger by viewModel.seekTrigger.collectAsState()
     val isPlaying by viewModel.isPlaying.collectAsState()
     val isRecordingDub by viewModel.isRecordingDub.collectAsState()
+    val liveMicAmplitude by viewModel.liveMicAmplitude.collectAsState()
     val showExitDialog by viewModel.showExitDialog.collectAsState()
     val showExportSheet by viewModel.showExportSheet.collectAsState()
     val exportSettings by viewModel.exportSettings.collectAsState()
@@ -49,6 +50,7 @@ fun SaMuDubAppRoot(
             seekTrigger = seekTrigger,
             isPlaying = isPlaying,
             isRecordingDub = isRecordingDub,
+            liveMicAmplitude = liveMicAmplitude,
             showExitDialog = showExitDialog,
             showExportSheet = showExportSheet,
             exportSettings = exportSettings,
@@ -61,6 +63,7 @@ fun SaMuDubAppRoot(
             onSelectVideoTool = viewModel::selectVideoTool,
             onSelectAudioTool = viewModel::selectAudioTool,
             onUpdateEdit = viewModel::updateEdit,
+            onToggleEnhanceEngine = viewModel::toggleEnhanceEngine,
             onUndo = viewModel::undo,
             onRedo = viewModel::redo,
             onTogglePlay = viewModel::togglePlayback,
@@ -69,7 +72,9 @@ fun SaMuDubAppRoot(
             onMediaDurationResolved = viewModel::onMediaDurationResolved,
             onMediaPlaybackCompleted = viewModel::onMediaPlaybackCompleted,
             onMediaPlayerError = viewModel::onMediaPlayerError,
-            onToggleRecordDub = viewModel::toggleRecordDub,
+            onStartDubRecording = viewModel::startDubRecording,
+            onStopDubRecording = viewModel::stopDubRecording,
+            onMicPermissionDenied = viewModel::onMicPermissionDenied,
             onOpenExport = viewModel::openExportSheet,
             onCloseExport = viewModel::closeExportSheet,
             onSetResolution = viewModel::setExportResolution,
