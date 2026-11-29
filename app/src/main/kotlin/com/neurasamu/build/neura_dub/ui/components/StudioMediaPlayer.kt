@@ -511,10 +511,6 @@ fun StudioAudioTrackPlayer(
     }
 }
 
-/**
- * Plays each stacked AudioClipItem using FileInputStream FD for 100% reliable local WAV playback,
- * plus 0..200% volume & Mute support.
- */
 @Composable
 fun StudioStackedAudioClipPlayer(
     clip: AudioClipItem,
@@ -641,7 +637,6 @@ fun StudioStackedAudioClipPlayer(
         applyPlayerGainAndBoost(mp, loudnessEnhancer, effVol)
     }
 
-    // Monitor playback start/pause and sync position without resetting MediaPlayer on every tick
     LaunchedEffect(isPlaying, isRecordingDub, isPrepared, clipPlayer) {
         val mp = clipPlayer ?: return@LaunchedEffect
         if (!isPrepared) return@LaunchedEffect

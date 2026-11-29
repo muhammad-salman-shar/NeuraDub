@@ -705,7 +705,6 @@ class StudioViewModel @Inject constructor(
                     )
                 }
                 _selectedAudioClipId.value = newDubClip.id
-                // Reset playhead to start of this recorded clip so user can immediately press Play & hear it!
                 val totalDur = current.effectiveTotalDurationMs().coerceAtLeast(1L)
                 _playheadRatio.value = (recordingStartPlayheadMs.toFloat() / totalDur.toFloat()).coerceIn(0f, 1f)
                 _seekTrigger.value += 1

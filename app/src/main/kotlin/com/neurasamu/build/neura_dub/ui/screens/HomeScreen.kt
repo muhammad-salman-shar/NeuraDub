@@ -111,7 +111,6 @@ fun HomeScreen(
             .background(StudioBg)
             .statusBarsPadding()
     ) {
-        // Top Studio Header
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -243,7 +242,6 @@ fun HomeScreen(
                 }
             }
 
-            // Quick Instant Studio Sandbox Row
             item {
                 Surface(
                     modifier = Modifier
@@ -318,7 +316,6 @@ fun HomeScreen(
                 }
             }
 
-            // Auto-Saved Drafts Header
             item {
                 Spacer(modifier = Modifier.height(4.dp))
                 Row(

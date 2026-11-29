@@ -121,6 +121,7 @@ import com.neurasamu.build.neura_dub.ui.theme.TextPrimary
 import com.neurasamu.build.neura_dub.ui.theme.TextSecondary
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -187,7 +188,6 @@ fun EditorScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    // In-App Media Browser Window inside Editor (for '+' join video or '+ Add Audio')
     var editorMediaPickerMode by remember { mutableStateOf<ProjectMode?>(null) }
 
     DisposableEffect(lifecycleOwner) {
@@ -286,7 +286,6 @@ fun EditorScreen(
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        // 1. TOP STUDIO HEADER
         EditorTopBar(
             project = project,
             selectedAudioClip = selectedAudioClip,
@@ -312,7 +311,6 @@ fun EditorScreen(
             }
         }
 
-        // 2. CENTER LIVE STAGE PREVIEW
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -335,7 +333,6 @@ fun EditorScreen(
             )
         }
 
-        // 3. INSHOT-STYLE TRANSPORT ROW
         InShotTransportBar(
             dockLevel = dockLevel,
             project = project,
@@ -351,7 +348,6 @@ fun EditorScreen(
             onTogglePlay = onTogglePlay
         )
 
-        // 4. CONTEXTUAL TOOLS RIBBON
         StudioToolsRibbon(
             dockLevel = dockLevel,
             activeVideoTool = activeVideoTool,
@@ -376,7 +372,6 @@ fun EditorScreen(
             onMicPermissionDenied = onMicPermissionDenied
         )
 
-        // 5. INSHOT-STYLE BOTTOM TIMELINE
         InShotBottomTimeline(
             project = project,
             totalDurationMs = totalProjectDurMs,
@@ -753,7 +748,7 @@ private fun LiveStudioWaveform(
 
         for (i in 0 until barCount) {
             val norm = i.toFloat() / barCount
-            val wave = kotlin.math.abs(sin((norm * 14f) + (playheadRatio * 18f)))
+            val wave = abs(sin((norm * 14f) + (playheadRatio * 18f)))
             val barHeight = (size.height * 0.14f + size.height * 0.66f * wave * gainScale * micBoost)
                 .coerceAtMost(size.height * 0.94f)
             val x = i * gap + gap * 0.5f
@@ -1075,7 +1070,6 @@ private fun StudioToolsRibbon(
                             }
                         }
                     } else {
-                        // General Audio Section Bar with prominent '+ Add Audio', 'Record Dub', 'Volume', 'Auto-Ducking'
                         LazyRow(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1219,7 +1213,6 @@ private fun InShotBottomTimeline(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                // 1. STACKED AUDIO LANES (Shown ONLY inside Audio section!)
                 if (showAudioLanes) {
                     if (distinctLanes.isEmpty()) {
                         Box(
@@ -1340,7 +1333,6 @@ private fun InShotBottomTimeline(
                     }
                 }
 
-                // 2. PERSISTENT VIDEO FILMSTRIP TIMELINE WITH '+' BUTTON AT THE START
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1411,7 +1403,6 @@ private fun InShotBottomTimeline(
                             )
                         }
 
-                        // Selectable Clip Segments & Volume Badge on Video Filmstrip
                         val clips = project.effectiveVideoClips()
                         Row(modifier = Modifier.fillMaxSize()) {
                             clips.forEach { vClip ->
@@ -1451,7 +1442,6 @@ private fun InShotBottomTimeline(
                     }
                 }
 
-                // 3. TIME RULER TICKS BELOW FILMSTRIP
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1471,7 +1461,6 @@ private fun InShotBottomTimeline(
                 }
             }
 
-            // VERTICAL WHITE PLAYHEAD NEEDLE
             val playheadX = trackStartPaddingDp + (trackAvailableWidthDp * playheadRatio.coerceIn(0f, 1f))
             Box(
                 modifier = Modifier
@@ -1582,9 +1571,6 @@ private fun ToolOptionTile(
     }
 }
 
-/**
- * Reusable Clip Volume (0%..200%) & Mute Control Panel for both Video Clips and Audio Clips.
- */
 @Composable
 private fun ClipVolumeMuteControl(
     clipTitle: String,
@@ -1629,9 +1615,7 @@ private fun ClipVolumeMuteControl(
 
         Slider(
             value = if (isMuted) 0f else volume.coerceIn(0f, 2f),
-            onValueChange = { newVal ->
-                onVolumeChange(newVal)
-            },
+            onValueChange = { newVal -> onVolumeChange(newVal) },
             valueRange = 0f..2.0f,
             modifier = Modifier.height(28.dp),
             colors = SliderDefaults.colors(
@@ -1654,7 +1638,7 @@ private fun ClipVolumeMuteControl(
             ).forEach { (label, presetVal) ->
                 ChoiceChipPill(
                     label = label,
-                    selected = if (presetVal == 0f) isMuted else (!isMuted && kotlin.math.abs(volume - presetVal) < 0.05f),
+                    selected = if (presetVal == 0f) isMuted else (!isMuted && abs(volume - presetVal) < 0.05f),
                     accent = if (presetVal == 0f) StudioRose else accent,
                     onClick = {
                         if (presetVal == 0f) {
