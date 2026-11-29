@@ -575,12 +575,22 @@ private fun VideoFilmstripClipBox(
                     },
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = StudioIcons.ChevronRight,
-                    contentDescription = "Trim Out",
-                    tint = Color(0xFF1E1E1E),
-                    modifier = Modifier.size(13.dp)
-                )
+                Canvas(modifier = Modifier.size(8.dp, 14.dp)) {
+                    val path = androidx.compose.ui.graphics.Path().apply {
+                        moveTo(size.width * 0.25f, size.height * 0.15f)
+                        lineTo(size.width * 0.80f, size.height * 0.50f)
+                        lineTo(size.width * 0.25f, size.height * 0.85f)
+                    }
+                    drawPath(
+                        path = path,
+                        color = Color(0xFF1E1E1E),
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(
+                            width = 2.2.dp.toPx(),
+                            cap = StrokeCap.Round,
+                            join = androidx.compose.ui.graphics.StrokeJoin.Round
+                        )
+                    )
+                }
             }
         }
     }
