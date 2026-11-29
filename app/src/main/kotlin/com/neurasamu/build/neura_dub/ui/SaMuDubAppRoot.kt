@@ -18,11 +18,14 @@ fun SaMuDubAppRoot(
     val activeVideoTool by viewModel.activeVideoTool.collectAsState()
     val activeAudioTool by viewModel.activeAudioTool.collectAsState()
     val selectedVideoClipId by viewModel.selectedVideoClipId.collectAsState()
+    val isVideoClipSelected by viewModel.isVideoClipSelected.collectAsState()
     val selectedAudioClipId by viewModel.selectedAudioClipId.collectAsState()
+    val activeClipIndex by viewModel.activeClipIndex.collectAsState()
     val undoStack by viewModel.undoStack.collectAsState()
     val redoStack by viewModel.redoStack.collectAsState()
     val seekTrigger by viewModel.seekTrigger.collectAsState()
     val isPlaying by viewModel.isPlaying.collectAsState()
+    val isFullscreenPreview by viewModel.isFullscreenPreview.collectAsState()
     val isRecordingDub by viewModel.isRecordingDub.collectAsState()
     val liveMicAmplitude by viewModel.liveMicAmplitude.collectAsState()
     val showExitDialog by viewModel.showExitDialog.collectAsState()
@@ -68,12 +71,16 @@ fun SaMuDubAppRoot(
                 activeVideoTool = activeVideoTool,
                 activeAudioTool = activeAudioTool,
                 selectedVideoClipId = selectedVideoClipId,
+                isVideoClipSelected = isVideoClipSelected,
                 selectedAudioClipId = selectedAudioClipId,
+                activeClipIndex = activeClipIndex,
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty(),
-                playheadRatioState = viewModel.playheadRatio,
+                currentTimeMsState = viewModel.currentTimeMs,
+                playbackController = viewModel.playbackController,
                 seekTrigger = seekTrigger,
                 isPlaying = isPlaying,
+                isFullscreenPreview = isFullscreenPreview,
                 isRecordingDub = isRecordingDub,
                 liveMicAmplitude = liveMicAmplitude,
                 showExitDialog = showExitDialog,
@@ -82,7 +89,11 @@ fun SaMuDubAppRoot(
                 statusBanner = statusBanner,
                 onTopLeftBackClick = viewModel::requestTopLeftExit,
                 onDockBackClick = { viewModel.navigateDockBack() },
-                onSelectVideoClip = viewModel::selectVideoClip,
+                onTapVideoClip = viewModel::tapVideoClip,
+                onDeselectAllClips = viewModel::deselectAllClips,
+                onCommitTrimSnapshot = viewModel::commitTrimSnapshot,
+                onLiveTrimVideoClip = viewModel::liveTrimVideoClip,
+                onToggleMuteActiveVideoClip = viewModel::toggleMuteActiveVideoClip,
                 onAppendVideoClip = { uri, title, dur ->
                     viewModel.appendVideoClip(uri, title, dur)
                 },
@@ -106,9 +117,12 @@ fun SaMuDubAppRoot(
                 onUndo = viewModel::undo,
                 onRedo = viewModel::redo,
                 onTogglePlay = viewModel::togglePlayback,
-                onScrub = viewModel::scrubTo,
+                onToggleFullscreen = viewModel::toggleFullscreenPreview,
+                onPausePlayback = viewModel::pausePlayback,
+                onUserScrubTimeMs = viewModel::userScrubToTimeMs,
+                onAdvanceToClipIndex = viewModel::onAdvanceToClipIndex,
+                onFrameTimeUpdate = viewModel::onFrameTimeUpdate,
                 onClipMetadataResolved = viewModel::onClipMetadataResolved,
-                onMediaPlayheadTick = viewModel::onMediaPlayheadTick,
                 onMediaDurationResolved = viewModel::onMediaDurationResolved,
                 onMediaPlaybackCompleted = viewModel::onMediaPlaybackCompleted,
                 onMediaPlayerError = viewModel::onMediaPlayerError,

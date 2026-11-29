@@ -17,12 +17,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
@@ -44,6 +46,133 @@ import java.io.File
 import java.io.FileInputStream
 import kotlin.math.abs
 
+/**
+ * Direct hardware playback bridge that reads MediaPlayer position at 60fps/120fps
+ * without triggering Compose recomposition on the video surface, and coalesces
+ * rapid scrub/trim seeks so Android MediaPlayer never stutters or lags.
+ */
+@Stable
+class VideoPlaybackController {
+    @Volatile
+    private var activePlayer: MediaPlayer? = null
+
+    @Volatile
+    private var prepared: Boolean = false
+
+    @Volatile
+    private var activeClipStartGlobalMs: Long = 0L
+
+    @Volatile
+    private var activeClipTrimStartMs: Int = 0
+
+    @Volatile
+    private var activeClipTrimEndMs: Int = Int.MAX_VALUE
+
+    @Volatile
+    private var seekInFlight: Boolean = false
+
+    @Volatile
+    private var pendingSeekLocalMs: Int = -1
+
+    fun attach(
+        mp: MediaPlayer,
+        isReady: Boolean,
+        clipStartGlobalMs: Long,
+        trimStartMs: Int,
+        trimEndMs: Int
+    ) {
+        activePlayer = mp
+        prepared = isReady
+        activeClipStartGlobalMs = clipStartGlobalMs
+        activeClipTrimStartMs = trimStartMs
+        activeClipTrimEndMs = trimEndMs
+        if (isReady) {
+            mp.setOnSeekCompleteListener { player ->
+                val nextTarget = pendingSeekLocalMs
+                if (nextTarget >= 0) {
+                    pendingSeekLocalMs = -1
+                    issueSeekInternal(player, nextTarget)
+                } else {
+                    seekInFlight = false
+                }
+            }
+        }
+    }
+
+    fun updateClipWindow(clipStartGlobalMs: Long, trimStartMs: Int, trimEndMs: Int) {
+        activeClipStartGlobalMs = clipStartGlobalMs
+        activeClipTrimStartMs = trimStartMs
+        activeClipTrimEndMs = trimEndMs
+    }
+
+    fun detach(mp: MediaPlayer) {
+        if (activePlayer === mp) {
+            activePlayer = null
+            prepared = false
+            seekInFlight = false
+            pendingSeekLocalMs = -1
+        }
+    }
+
+    fun currentGlobalPositionMs(): Long? {
+        val mp = activePlayer ?: return null
+        if (!prepared) return null
+        return try {
+            val localPos = mp.currentPosition.coerceAtLeast(0)
+            val elapsedInTrim = (localPos - activeClipTrimStartMs).coerceAtLeast(0)
+            activeClipStartGlobalMs + elapsedInTrim
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun currentLocalPositionMs(): Int {
+        val mp = activePlayer ?: return 0
+        if (!prepared) return 0
+        return try {
+            mp.currentPosition.coerceAtLeast(0)
+        } catch (_: Exception) {
+            0
+        }
+    }
+
+    fun isActivelyPlaying(): Boolean {
+        val mp = activePlayer ?: return false
+        if (!prepared) return false
+        return try {
+            mp.isPlaying
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun seekLocalMsCoalesced(targetLocalMs: Int) {
+        val mp = activePlayer ?: return
+        if (!prepared) return
+        val safeTarget = targetLocalMs.coerceAtLeast(0)
+        if (seekInFlight) {
+            pendingSeekLocalMs = safeTarget
+            return
+        }
+        seekInFlight = true
+        pendingSeekLocalMs = -1
+        issueSeekInternal(mp, safeTarget)
+    }
+
+    private fun issueSeekInternal(mp: MediaPlayer, targetMs: Int) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                mp.seekTo(targetMs.toLong(), MediaPlayer.SEEK_CLOSEST)
+            } else {
+                mp.seekTo(targetMs)
+            }
+        } catch (_: Exception) {
+            seekInFlight = false
+            pendingSeekLocalMs = -1
+        }
+    }
+}
+
 private data class ResolvedClipPosition(
     val clipIndex: Int,
     val clip: VideoClipItem,
@@ -52,37 +181,29 @@ private data class ResolvedClipPosition(
     val localMediaPositionMs: Int
 )
 
-private fun resolveGlobalPlayheadToClip(
+fun resolveGlobalTimeMsToClip(
     clips: List<VideoClipItem>,
-    totalProjectDurationMs: Long,
-    playheadRatio: Float
-): ResolvedClipPosition {
+    globalTimeMs: Long
+): Triple<Int, VideoClipItem, Int> {
     val safeClips = clips.ifEmpty {
-        listOf(VideoClipItem("default", null, "Clip", totalProjectDurationMs.coerceAtLeast(1000L)))
+        listOf(VideoClipItem("default", null, "Clip", 10_000L))
     }
-    val globalMs = (playheadRatio.coerceIn(0f, 1f) * totalProjectDurationMs).toLong()
     var accMs = 0L
     for (idx in safeClips.indices) {
         val c = safeClips[idx]
-        val span = (c.trimEndRatio - c.trimStartRatio).coerceIn(0.05f, 1f)
-        val effDur = (c.durationMs * span).toLong().coerceAtLeast(500L)
-        if (globalMs < accMs + effDur || idx == safeClips.lastIndex) {
-            val offsetInClip = (globalMs - accMs).coerceIn(0L, effDur)
+        val span = (c.trimEndRatio - c.trimStartRatio).coerceIn(0.01f, 1f)
+        val effDur = (c.durationMs * span).toLong().coerceAtLeast(100L)
+        if (globalTimeMs < accMs + effDur || idx == safeClips.lastIndex) {
+            val offsetInClip = (globalTimeMs - accMs).coerceIn(0L, effDur)
             val localMs = ((c.trimStartRatio * c.durationMs).toLong() + offsetInClip)
                 .toInt()
                 .coerceAtLeast(0)
-            return ResolvedClipPosition(
-                clipIndex = idx,
-                clip = c,
-                clipStartGlobalMs = accMs,
-                clipEffectiveDurationMs = effDur,
-                localMediaPositionMs = localMs
-            )
+            return Triple(idx, c, localMs)
         }
         accMs += effDur
     }
     val last = safeClips.last()
-    return ResolvedClipPosition(safeClips.lastIndex, last, 0L, last.durationMs, 0)
+    return Triple(safeClips.lastIndex, last, 0)
 }
 
 private fun applyPlayerGainAndBoost(
@@ -110,27 +231,43 @@ private fun applyPlayerGainAndBoost(
     }
 }
 
+/**
+ * 60fps Hardware Video Player:
+ * Never receives per-frame playheadRatio as a parameter so Compose NEVER recomposes
+ * the video texture during playback.
+ */
 @Composable
 fun StudioVideoSurfacePlayer(
     clips: List<VideoClipItem>,
+    activeClipIndex: Int,
     totalProjectDurationMs: Long,
     canvasAspectRatio: Float,
     editState: EditSnapshot,
     isPlaying: Boolean,
-    playheadRatio: Float,
-    seekTrigger: Int,
+    playbackController: VideoPlaybackController,
+    getCurrentGlobalTimeMs: () -> Long,
     onClipMetadataResolved: (String, Long, Int, Int) -> Unit,
     onCanvasGestureTransform: (Float, Float, Float) -> Unit,
-    onPlayheadTick: (Float) -> Unit,
+    onAdvanceToClipIndex: (Int) -> Unit,
+    onFrameTimeUpdate: (Long) -> Unit,
     onPlaybackCompleted: () -> Unit,
     onPlayerError: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
-    val resolvedPos = resolveGlobalPlayheadToClip(clips, totalProjectDurationMs, playheadRatio)
-    val activeClip = resolvedPos.clip
+    val safeIndex = activeClipIndex.coerceIn(0, (clips.size - 1).coerceAtLeast(0))
+    val activeClip = clips.getOrNull(safeIndex) ?: clips.firstOrNull() ?: return
     val activeUri = activeClip.uriString
+
+    var clipStartGlobalMs = 0L
+    for (i in 0 until safeIndex) {
+        val c = clips[i]
+        val sp = (c.trimEndRatio - c.trimStartRatio).coerceIn(0.01f, 1f)
+        clipStartGlobalMs += (c.durationMs * sp).toLong().coerceAtLeast(100L)
+    }
+    val trimStartMs = (activeClip.trimStartRatio * activeClip.durationMs).toInt().coerceAtLeast(0)
+    val trimEndMs = (activeClip.trimEndRatio * activeClip.durationMs).toInt().coerceAtLeast(trimStartMs + 100)
 
     var mediaPlayer by remember(activeUri) { mutableStateOf<MediaPlayer?>(null) }
     var loudnessEnhancer by remember(activeUri) { mutableStateOf<LoudnessEnhancer?>(null) }
@@ -142,13 +279,21 @@ fun StudioVideoSurfacePlayer(
     val latestIsPlaying by rememberUpdatedState(isPlaying)
     val latestEditState by rememberUpdatedState(editState)
     val latestClips by rememberUpdatedState(clips)
-    val latestTotalDur by rememberUpdatedState(totalProjectDurationMs)
-    val latestPlayhead by rememberUpdatedState(playheadRatio)
-    val latestOnTick by rememberUpdatedState(onPlayheadTick)
+    val latestSafeIndex by rememberUpdatedState(safeIndex)
+    val latestClipStartMs by rememberUpdatedState(clipStartGlobalMs)
+    val latestTrimStartMs by rememberUpdatedState(trimStartMs)
+    val latestTrimEndMs by rememberUpdatedState(trimEndMs)
     val latestOnCompleted by rememberUpdatedState(onPlaybackCompleted)
+    val latestOnAdvance by rememberUpdatedState(onAdvanceToClipIndex)
+    val latestOnFrameTime by rememberUpdatedState(onFrameTimeUpdate)
     val latestOnError by rememberUpdatedState(onPlayerError)
     val latestOnMeta by rememberUpdatedState(onClipMetadataResolved)
     val latestOnTransform by rememberUpdatedState(onCanvasGestureTransform)
+
+    LaunchedEffect(isPrepared, clipStartGlobalMs, trimStartMs, trimEndMs) {
+        val mp = mediaPlayer ?: return@LaunchedEffect
+        playbackController.updateClipWindow(clipStartGlobalMs, trimStartMs, trimEndMs)
+    }
 
     DisposableEffect(activeUri, surfaceReady) {
         val surface = surfaceReady
@@ -176,12 +321,26 @@ fun StudioVideoSurfacePlayer(
                     }
                     loudnessEnhancer = enh
                     isPrepared = true
+
+                    val effTrimStart = (activeClip.trimStartRatio * realDur).toInt().coerceAtLeast(0)
+                    val effTrimEnd = (activeClip.trimEndRatio * realDur).toInt().coerceAtLeast(effTrimStart + 100)
+                    playbackController.attach(
+                        mp = preparedMp,
+                        isReady = true,
+                        clipStartGlobalMs = latestClipStartMs,
+                        trimStartMs = effTrimStart,
+                        trimEndMs = effTrimEnd
+                    )
+
                     try {
-                        val curMap = resolveGlobalPlayheadToClip(latestClips, latestTotalDur, latestPlayhead)
-                        val clipVol = if (curMap.clip.isMuted) 0f else curMap.clip.volume
+                        val clipVol = if (activeClip.isMuted) 0f else activeClip.volume
                         val baseVol = clipVol * (1f - (latestEditState.vocalSuppression * 0.65f)).coerceIn(0.05f, 1f)
                         applyPlayerGainAndBoost(preparedMp, enh, baseVol)
-                        seekCompat(preparedMp, curMap.localMediaPositionMs)
+
+                        val initialGlobalMs = getCurrentGlobalTimeMs()
+                        val initialLocalMs = (effTrimStart + (initialGlobalMs - latestClipStartMs).toInt())
+                            .coerceIn(effTrimStart, effTrimEnd)
+                        playbackController.seekLocalMsCoalesced(initialLocalMs)
                         if (latestIsPlaying) {
                             preparedMp.start()
                         }
@@ -189,28 +348,26 @@ fun StudioVideoSurfacePlayer(
                     }
                 }
                 mp.setOnCompletionListener {
-                    val cur = resolveGlobalPlayheadToClip(latestClips, latestTotalDur, latestPlayhead)
-                    if (cur.clipIndex < latestClips.lastIndex) {
-                        val nextClipStartRatio = ((cur.clipStartGlobalMs + cur.clipEffectiveDurationMs + 10L).toFloat() /
-                            latestTotalDur.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
-                        latestOnTick(nextClipStartRatio)
+                    if (latestSafeIndex < latestClips.lastIndex) {
+                        latestOnAdvance(latestSafeIndex + 1)
                     } else {
                         latestOnCompleted()
                     }
                 }
                 mp.setOnErrorListener { _, _, _ ->
                     isPrepared = false
-                    latestOnError("Video clip could not be decoded — using preview stage")
+                    latestOnError("Video clip could not be decoded")
                     true
                 }
                 mp.prepareAsync()
             } catch (_: Exception) {
                 isPrepared = false
-                latestOnError("Gallery file access expired — using preview stage")
+                latestOnError("Video access unavailable")
             }
 
             onDispose {
                 isPrepared = false
+                playbackController.detach(mp)
                 try {
                     loudnessEnhancer?.release()
                 } catch (_: Exception) {
@@ -236,21 +393,14 @@ fun StudioVideoSurfacePlayer(
         if (!isPrepared) return@LaunchedEffect
         try {
             if (isPlaying) {
+                val curLocal = mp.currentPosition
+                if (curLocal >= latestTrimEndMs - 40 || curLocal < latestTrimStartMs) {
+                    mp.seekTo(latestTrimStartMs)
+                }
                 if (!mp.isPlaying) mp.start()
             } else {
                 if (mp.isPlaying) mp.pause()
             }
-        } catch (_: Exception) {
-        }
-    }
-
-    LaunchedEffect(seekTrigger, isPrepared, mediaPlayer) {
-        if (seekTrigger == 0) return@LaunchedEffect
-        val mp = mediaPlayer ?: return@LaunchedEffect
-        if (!isPrepared) return@LaunchedEffect
-        try {
-            val posInfo = resolveGlobalPlayheadToClip(latestClips, latestTotalDur, playheadRatio)
-            seekCompat(mp, posInfo.localMediaPositionMs)
         } catch (_: Exception) {
         }
     }
@@ -279,47 +429,48 @@ fun StudioVideoSurfacePlayer(
         applyPlayerGainAndBoost(mp, loudnessEnhancer, baseVol)
     }
 
+    // 60fps/120fps Display-Synced Frame Loop (Choreographer withFrameNanos)
     LaunchedEffect(isPlaying, isPrepared, mediaPlayer) {
-        while (isActive && isPlaying && isPrepared) {
-            val mp = mediaPlayer ?: break
-            try {
-                val curMapping = resolveGlobalPlayheadToClip(latestClips, latestTotalDur, latestPlayhead)
-                val localPos = mp.currentPosition.coerceAtLeast(0)
-                val trimStartMs = (curMapping.clip.trimStartRatio * curMapping.clip.durationMs).toInt()
-                val trimEndMs = (curMapping.clip.trimEndRatio * curMapping.clip.durationMs).toInt()
+        if (!isPlaying || !isPrepared) return@LaunchedEffect
+        val mp = mediaPlayer ?: return@LaunchedEffect
+        var lastDuckCheckMs = 0L
 
-                if (localPos >= trimEndMs - 50) {
-                    if (curMapping.clipIndex < latestClips.lastIndex) {
-                        val nextRatio = ((curMapping.clipStartGlobalMs + curMapping.clipEffectiveDurationMs + 15L).toFloat() /
-                            latestTotalDur.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
-                        latestOnTick(nextRatio)
+        while (isActive && latestIsPlaying && isPrepared) {
+            withFrameNanos { frameTimeNanos ->
+                try {
+                    val localPos = mp.currentPosition.coerceAtLeast(0)
+                    if (localPos >= latestTrimEndMs - 25) {
+                        if (latestSafeIndex < latestClips.lastIndex) {
+                            latestOnAdvance(latestSafeIndex + 1)
+                        } else {
+                            mp.pause()
+                            latestOnFrameTime(latestClipStartMs + (latestTrimEndMs - latestTrimStartMs).coerceAtLeast(0))
+                            latestOnCompleted()
+                        }
                     } else {
-                        latestOnCompleted()
+                        val elapsedInTrim = (localPos - latestTrimStartMs).coerceAtLeast(0)
+                        val globalPosMs = latestClipStartMs + elapsedInTrim
+                        latestOnFrameTime(globalPosMs)
+
+                        val nowMs = frameTimeNanos / 1_000_000L
+                        if (nowMs - lastDuckCheckMs >= 60L) {
+                            lastDuckCheckMs = nowMs
+                            val activeSpeech = latestEditState.audioClips.any { ac ->
+                                !ac.isMuted && globalPosMs in ac.startMs..(ac.startMs + ac.durationMs)
+                            }
+                            val clipVol = if (activeClip.isMuted) 0f else activeClip.volume
+                            val baseSuppression = (latestEditState.vocalSuppression * 0.65f).coerceIn(0f, 0.90f)
+                            val dynamicDuck = if (activeSpeech) latestEditState.autoDucking * 0.72f else 0f
+                            val effGain = clipVol * (1f - baseSuppression) * (1f - dynamicDuck)
+                            applyPlayerGainAndBoost(mp, loudnessEnhancer, effGain)
+                        }
                     }
-                } else {
-                    val elapsedInClip = (localPos - trimStartMs).coerceAtLeast(0)
-                    val globalPosMs = curMapping.clipStartGlobalMs + elapsedInClip
-                    val globalRatio = (globalPosMs.toFloat() / latestTotalDur.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
-
-                    val activeSpeech = latestEditState.audioClips.any { ac ->
-                        !ac.isMuted && globalPosMs in ac.startMs..(ac.startMs + ac.durationMs)
-                    }
-
-                    val clipVol = if (curMapping.clip.isMuted) 0f else curMapping.clip.volume
-                    val baseSuppression = (latestEditState.vocalSuppression * 0.65f).coerceIn(0f, 0.90f)
-                    val dynamicDuck = if (activeSpeech) latestEditState.autoDucking * 0.72f else 0f
-                    val effGain = clipVol * (1f - baseSuppression) * (1f - dynamicDuck)
-                    applyPlayerGainAndBoost(mp, loudnessEnhancer, effGain)
-
-                    latestOnTick(globalRatio)
+                } catch (_: Exception) {
                 }
-            } catch (_: Exception) {
             }
-            delay(45L)
         }
     }
 
-    // Pure Black Canvas Viewport with Pinch-to-Zoom & Touch-to-Pan (Left/Right/Up/Down)
     BoxWithConstraints(
         modifier = modifier
             .background(Color.Black)
@@ -331,7 +482,6 @@ fun StudioVideoSurfacePlayer(
         val videoRatio = (nativeVideoWidth.toFloat() / nativeVideoHeight.toFloat()).coerceIn(0.25f, 4.0f)
         val safeCanvasRatio = canvasAspectRatio.coerceIn(0.25f, 4.0f)
 
-        // Center-Crop scale factors so video NEVER stretches when canvas aspect ratio changes!
         val fillScaleX = if (videoRatio > safeCanvasRatio) (videoRatio / safeCanvasRatio) else 1.0f
         val fillScaleY = if (videoRatio < safeCanvasRatio) (safeCanvasRatio / videoRatio) else 1.0f
         val userZoom = editState.canvasZoom.coerceIn(0.25f, 4.0f)
@@ -424,10 +574,10 @@ fun StudioAudioTrackPlayer(
     isBaseMuted: Boolean,
     editState: EditSnapshot,
     isPlaying: Boolean,
-    playheadRatio: Float,
     seekTrigger: Int,
+    getCurrentGlobalTimeMs: () -> Long,
     onDurationResolved: (Long) -> Unit,
-    onPlayheadTick: (Float) -> Unit,
+    onFrameTimeUpdate: (Long) -> Unit,
     onPlaybackCompleted: () -> Unit,
     onPlayerError: (String) -> Unit
 ) {
@@ -439,7 +589,7 @@ fun StudioAudioTrackPlayer(
 
     val latestIsPlaying by rememberUpdatedState(isPlaying)
     val latestEditState by rememberUpdatedState(editState)
-    val latestOnTick by rememberUpdatedState(onPlayheadTick)
+    val latestOnFrameTime by rememberUpdatedState(onFrameTimeUpdate)
     val latestOnCompleted by rememberUpdatedState(onPlaybackCompleted)
     val latestOnError by rememberUpdatedState(onPlayerError)
     val latestOnDuration by rememberUpdatedState(onDurationResolved)
@@ -460,6 +610,8 @@ fun StudioAudioTrackPlayer(
                 loudnessEnhancer = enh
                 isPrepared = true
                 applyPlayerGainAndBoost(preparedMp, enh, if (isBaseMuted) 0f else baseVolume)
+                val initialMs = getCurrentGlobalTimeMs().toInt().coerceIn(0, durationMs)
+                preparedMp.seekTo(initialMs)
                 if (latestIsPlaying) {
                     preparedMp.start()
                 }
@@ -521,7 +673,7 @@ fun StudioAudioTrackPlayer(
         val mp = mediaPlayer ?: return@LaunchedEffect
         if (!isPrepared || durationMs <= 0) return@LaunchedEffect
         try {
-            val targetMs = (playheadRatio.coerceIn(0f, 1f) * durationMs).toInt()
+            val targetMs = getCurrentGlobalTimeMs().toInt().coerceIn(0, durationMs)
             mp.seekTo(targetMs)
         } catch (_: Exception) {
         }
@@ -542,23 +694,18 @@ fun StudioAudioTrackPlayer(
     }
 
     LaunchedEffect(isPlaying, isPrepared, mediaPlayer) {
-        while (isActive && isPlaying && isPrepared) {
-            val mp = mediaPlayer ?: break
-            try {
-                if (durationMs > 0) {
-                    val pos = mp.currentPosition.coerceAtLeast(0)
-                    val ratio = (pos.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-                    if (ratio >= latestEditState.trimEndRatio) {
-                        val startMs = (latestEditState.trimStartRatio * durationMs).toInt()
-                        mp.seekTo(startMs)
-                        latestOnTick(latestEditState.trimStartRatio)
-                    } else {
-                        latestOnTick(ratio)
+        if (!isPlaying || !isPrepared) return@LaunchedEffect
+        val mp = mediaPlayer ?: return@LaunchedEffect
+        while (isActive && latestIsPlaying && isPrepared) {
+            withFrameNanos {
+                try {
+                    if (durationMs > 0) {
+                        val pos = mp.currentPosition.coerceAtLeast(0).toLong()
+                        latestOnFrameTime(pos)
                     }
+                } catch (_: Exception) {
                 }
-            } catch (_: Exception) {
             }
-            delay(45L)
         }
     }
 }
@@ -567,11 +714,10 @@ fun StudioAudioTrackPlayer(
 fun StudioStackedAudioClipPlayer(
     clip: AudioClipItem,
     baseEditState: EditSnapshot,
-    projectDurationMs: Long,
     isPlaying: Boolean,
     isRecordingDub: Boolean,
-    playheadRatio: Float,
-    seekTrigger: Int
+    seekTrigger: Int,
+    getCurrentGlobalTimeMs: () -> Long
 ) {
     val context = LocalContext.current
     var resolvedFilePath by remember { mutableStateOf<String?>(null) }
@@ -580,9 +726,7 @@ fun StudioStackedAudioClipPlayer(
     var isPrepared by remember { mutableStateOf(false) }
 
     val latestIsPlaying by rememberUpdatedState(isPlaying && !isRecordingDub)
-    val latestPlayheadRatio by rememberUpdatedState(playheadRatio)
     val latestClip by rememberUpdatedState(clip)
-    val latestProjectDur by rememberUpdatedState(projectDurationMs)
 
     LaunchedEffect(
         clip.id,
@@ -645,7 +789,7 @@ fun StudioStackedAudioClipPlayer(
                 val effVol = if (latestClip.isMuted) 0f else latestClip.volume
                 applyPlayerGainAndBoost(preparedMp, enh, effVol)
 
-                val globalMs = (latestPlayheadRatio * latestProjectDur).toLong()
+                val globalMs = getCurrentGlobalTimeMs()
                 val localMs = (globalMs - latestClip.startMs).toInt()
                 if (localMs in 0 until preparedMp.duration) {
                     preparedMp.seekTo(localMs)
@@ -702,7 +846,7 @@ fun StudioStackedAudioClipPlayer(
 
         while (isActive && latestIsPlaying && isPrepared) {
             try {
-                val globalMs = (latestPlayheadRatio * latestProjectDur).toLong()
+                val globalMs = getCurrentGlobalTimeMs()
                 val localMs = (globalMs - latestClip.startMs).toInt()
                 val clipWindowEnd = minOf(mp.duration, latestClip.durationMs.toInt())
                 if (localMs in 0 until clipWindowEnd) {
@@ -717,7 +861,7 @@ fun StudioStackedAudioClipPlayer(
                 }
             } catch (_: Exception) {
             }
-            delay(60L)
+            delay(50L)
         }
     }
 
@@ -726,7 +870,7 @@ fun StudioStackedAudioClipPlayer(
         val mp = clipPlayer ?: return@LaunchedEffect
         if (!isPrepared) return@LaunchedEffect
         try {
-            val globalMs = (playheadRatio * projectDurationMs).toLong()
+            val globalMs = getCurrentGlobalTimeMs()
             val localMs = (globalMs - clip.startMs).toInt()
             if (localMs in 0 until mp.duration) {
                 mp.seekTo(localMs)
@@ -735,13 +879,5 @@ fun StudioStackedAudioClipPlayer(
             }
         } catch (_: Exception) {
         }
-    }
-}
-
-private fun seekCompat(mp: MediaPlayer, targetMs: Int) {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        mp.seekTo(targetMs.toLong(), MediaPlayer.SEEK_CLOSEST)
-    } else {
-        mp.seekTo(targetMs)
     }
 }

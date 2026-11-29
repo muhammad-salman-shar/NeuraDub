@@ -19,6 +19,8 @@ import com.neurasamu.build.neura_dub.model.ProjectMode
 import com.neurasamu.build.neura_dub.model.StudioProject
 import com.neurasamu.build.neura_dub.model.VideoClipItem
 import com.neurasamu.build.neura_dub.model.VideoTool
+import com.neurasamu.build.neura_dub.ui.components.VideoPlaybackController
+import com.neurasamu.build.neura_dub.ui.components.resolveGlobalTimeMsToClip
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
@@ -38,6 +40,8 @@ class StudioViewModel @Inject constructor(
 ) : ViewModel() {
 
     private val audioRecorder = StudioAudioRecorder(appContext)
+    val playbackController = VideoPlaybackController()
+
     private var activeExportJob: Job? = null
     private var debouncedDraftSaveJob: Job? = null
     private var lastGestureUndoMs: Long = 0L
@@ -59,8 +63,17 @@ class StudioViewModel @Inject constructor(
     private val _selectedVideoClipId = MutableStateFlow<String?>(null)
     val selectedVideoClipId: StateFlow<String?> = _selectedVideoClipId.asStateFlow()
 
+    private val _isVideoClipSelected = MutableStateFlow(false)
+    val isVideoClipSelected: StateFlow<Boolean> = _isVideoClipSelected.asStateFlow()
+
     private val _selectedAudioClipId = MutableStateFlow<String?>(null)
     val selectedAudioClipId: StateFlow<String?> = _selectedAudioClipId.asStateFlow()
+
+    private val _activeClipIndex = MutableStateFlow(0)
+    val activeClipIndex: StateFlow<Int> = _activeClipIndex.asStateFlow()
+
+    private val _currentTimeMs = MutableStateFlow(0L)
+    val currentTimeMs: StateFlow<Long> = _currentTimeMs.asStateFlow()
 
     private val _undoStack = MutableStateFlow<List<EditSnapshot>>(emptyList())
     val undoStack: StateFlow<List<EditSnapshot>> = _undoStack.asStateFlow()
@@ -68,14 +81,14 @@ class StudioViewModel @Inject constructor(
     private val _redoStack = MutableStateFlow<List<EditSnapshot>>(emptyList())
     val redoStack: StateFlow<List<EditSnapshot>> = _redoStack.asStateFlow()
 
-    private val _playheadRatio = MutableStateFlow(0f)
-    val playheadRatio: StateFlow<Float> = _playheadRatio.asStateFlow()
-
     private val _seekTrigger = MutableStateFlow(0)
     val seekTrigger: StateFlow<Int> = _seekTrigger.asStateFlow()
 
     private val _isPlaying = MutableStateFlow(false)
     val isPlaying: StateFlow<Boolean> = _isPlaying.asStateFlow()
+
+    private val _isFullscreenPreview = MutableStateFlow(false)
+    val isFullscreenPreview: StateFlow<Boolean> = _isFullscreenPreview.asStateFlow()
 
     private val _isRecordingDub = MutableStateFlow(false)
     val isRecordingDub: StateFlow<Boolean> = _isRecordingDub.asStateFlow()
@@ -176,7 +189,6 @@ class StudioViewModel @Inject constructor(
             openRecordBoothImmediately = openRecordBoothImmediately
         )
 
-        // Refine exact rotated video dimensions asynchronously so Fit matches true display aspect ratio
         if (mode == ProjectMode.VIDEO && uri != null) {
             viewModelScope.launch {
                 val meta = MediaMetadataHelper.extractVideoMetadata(appContext, uri, label, initialDur)
@@ -198,7 +210,11 @@ class StudioViewModel @Inject constructor(
         debouncedDraftSaveJob?.cancel()
         _activeProject.value = project
         _selectedVideoClipId.value = project.effectiveVideoClips().firstOrNull()?.id
+        _isVideoClipSelected.value = false
         _selectedAudioClipId.value = project.editState.audioClips.lastOrNull()?.id
+        _activeClipIndex.value = 0
+        _currentTimeMs.value = 0L
+        _isFullscreenPreview.value = false
 
         if (openRecordBoothImmediately) {
             _dockLevel.value = DockLevel.TOOL_DETAIL
@@ -212,7 +228,6 @@ class StudioViewModel @Inject constructor(
 
         _undoStack.value = emptyList()
         _redoStack.value = emptyList()
-        _playheadRatio.value = 0f
         _seekTrigger.value = 0
         _isPlaying.value = false
         _isRecordingDub.value = false
@@ -241,12 +256,105 @@ class StudioViewModel @Inject constructor(
     private fun scheduleDebouncedDraftSave(updated: StudioProject) {
         debouncedDraftSaveJob?.cancel()
         debouncedDraftSaveJob = viewModelScope.launch {
-            delay(500L)
+            delay(600L)
             draftRepository.saveOrUpdateDraft(updated)
         }
     }
 
-    // Canvas Aspect Ratio, Zoom & Touch-Pan Actions
+    // InShot Center-Timeline Scrubbing, Clip Tap Selection & Live Trim
+    fun userScrubToTimeMs(targetMs: Long) {
+        val current = _activeProject.value ?: return
+        val totalDur = current.effectiveTotalDurationMs()
+        val safeMs = targetMs.coerceIn(0L, totalDur)
+        _currentTimeMs.value = safeMs
+
+        val clips = current.effectiveVideoClips()
+        val (clipIdx, _, localMs) = resolveGlobalTimeMsToClip(clips, safeMs)
+        if (_activeClipIndex.value != clipIdx) {
+            _activeClipIndex.value = clipIdx
+        }
+        playbackController.seekLocalMsCoalesced(localMs)
+        _seekTrigger.value += 1
+    }
+
+    fun pausePlayback() {
+        if (_isPlaying.value) {
+            _isPlaying.value = false
+        }
+    }
+
+    fun toggleFullscreenPreview() {
+        _isFullscreenPreview.value = !_isFullscreenPreview.value
+    }
+
+    fun tapVideoClip(clipId: String) {
+        _selectedVideoClipId.value = clipId
+        _isVideoClipSelected.value = true
+        _selectedAudioClipId.value = null
+    }
+
+    fun deselectAllClips() {
+        _isVideoClipSelected.value = false
+        _selectedAudioClipId.value = null
+    }
+
+    fun commitTrimSnapshot() {
+        val current = _activeProject.value ?: return
+        _undoStack.value = (_undoStack.value + current.editState).takeLast(40)
+        _redoStack.value = emptyList()
+    }
+
+    fun liveTrimVideoClip(
+        clipId: String,
+        newStartRatio: Float,
+        newEndRatio: Float,
+        edgeLocalMs: Long
+    ) {
+        val current = _activeProject.value ?: return
+        val clips = current.effectiveVideoClips()
+        val updatedClips = clips.map { c ->
+            if (c.id == clipId) {
+                c.copy(
+                    trimStartRatio = newStartRatio.coerceIn(0f, 0.99f),
+                    trimEndRatio = newEndRatio.coerceIn(0.01f, 1f)
+                )
+            } else {
+                c
+            }
+        }
+        val newTotalDur = updatedClips.sumOf { c ->
+            val span = (c.trimEndRatio - c.trimStartRatio).coerceIn(0.01f, 1f)
+            (c.durationMs * span).toLong().coerceAtLeast(100L)
+        }.coerceAtLeast(100L)
+
+        val updatedProject = current.copy(
+            durationMs = newTotalDur,
+            editState = current.editState.copy(videoClips = updatedClips),
+            updatedAt = System.currentTimeMillis()
+        )
+        _activeProject.value = updatedProject
+        if (_currentTimeMs.value > newTotalDur) {
+            _currentTimeMs.value = newTotalDur
+        }
+        playbackController.seekLocalMsCoalesced(edgeLocalMs.toInt())
+        scheduleDebouncedDraftSave(updatedProject)
+    }
+
+    fun toggleMuteActiveVideoClip() {
+        val current = _activeProject.value ?: return
+        val clips = current.effectiveVideoClips()
+        val targetId = _selectedVideoClipId.value ?: clips.firstOrNull()?.id ?: return
+        val target = clips.find { it.id == targetId } ?: return
+        val nextMute = !target.isMuted
+        updateSelectedVideoClip {
+            it.copy(
+                isMuted = nextMute,
+                volume = if (!nextMute && it.volume <= 0.01f) 1.0f else it.volume
+            )
+        }
+        showBanner(if (nextMute) "Clip Muted" else "Clip Unmuted (${(target.volume * 100).toInt()}%)")
+    }
+
     fun selectCanvasPreset(presetId: String, aspectRatioLabel: String) {
         updateEdit {
             it.copy(
@@ -301,10 +409,6 @@ class StudioViewModel @Inject constructor(
         }
     }
 
-    fun selectVideoClip(clipId: String) {
-        _selectedVideoClipId.value = clipId
-    }
-
     fun updateSelectedVideoClip(transform: (VideoClipItem) -> VideoClipItem) {
         val current = _activeProject.value ?: return
         val clips = current.effectiveVideoClips()
@@ -345,16 +449,17 @@ class StudioViewModel @Inject constructor(
         val existing = current.effectiveVideoClips()
         val updatedList = existing + newClip
         val newTotalDur = updatedList.sumOf { c ->
-            val span = (c.trimEndRatio - c.trimStartRatio).coerceIn(0.05f, 1f)
-            (c.durationMs * span).toLong().coerceAtLeast(500L)
+            val span = (c.trimEndRatio - c.trimStartRatio).coerceIn(0.01f, 1f)
+            (c.durationMs * span).toLong().coerceAtLeast(100L)
         }
         updateEdit { it.copy(videoClips = updatedList) }
         _selectedVideoClipId.value = newClip.id
+        _isVideoClipSelected.value = true
         _activeProject.value = _activeProject.value?.copy(
             durationMs = newTotalDur,
             mediaUri = current.mediaUri ?: uri.toString()
         )
-        showBanner("Joined clip: $name (${String.format("%.1fs", durMs / 1000f)})")
+        showBanner("Joined clip: $name")
     }
 
     fun addAudioFileToTimeline(uri: Uri, titleOverride: String? = null, durationOverrideMs: Long? = null) {
@@ -371,7 +476,7 @@ class StudioViewModel @Inject constructor(
             )
         }
         val totalDur = current.effectiveTotalDurationMs()
-        val startMs = (_playheadRatio.value * totalDur).toLong().coerceIn(0L, totalDur)
+        val startMs = _currentTimeMs.value.coerceIn(0L, totalDur)
         val nextLane = (current.editState.audioClips.maxOfOrNull { it.laneIndex } ?: -1) + 1
         val newAudioClip = AudioClipItem(
             id = UUID.randomUUID().toString(),
@@ -386,6 +491,7 @@ class StudioViewModel @Inject constructor(
         )
         updateEdit { it.copy(audioClips = it.audioClips + newAudioClip) }
         _selectedAudioClipId.value = newAudioClip.id
+        _isVideoClipSelected.value = false
         showBanner("Audio added on Lane ${nextLane + 1}")
     }
 
@@ -407,6 +513,7 @@ class StudioViewModel @Inject constructor(
             }
         } else {
             _selectedAudioClipId.value = clipId
+            _isVideoClipSelected.value = false
         }
     }
 
@@ -417,7 +524,7 @@ class StudioViewModel @Inject constructor(
         if (deltaMs == 0L) return
         val updatedClips = current.editState.audioClips.map { ac ->
             if (ac.id == clipId) {
-                val maxStart = (totalDur - 500L).coerceAtLeast(0L)
+                val maxStart = (totalDur - 200L).coerceAtLeast(0L)
                 ac.copy(startMs = (ac.startMs + deltaMs).coerceIn(0L, maxStart))
             } else {
                 ac
@@ -435,11 +542,10 @@ class StudioViewModel @Inject constructor(
         val current = _activeProject.value ?: return
         val selId = _selectedAudioClipId.value ?: return
         val target = current.editState.audioClips.find { it.id == selId } ?: return
-        val totalDur = current.effectiveTotalDurationMs()
-        val playheadMs = (_playheadRatio.value * totalDur).toLong()
+        val playheadMs = _currentTimeMs.value
 
         val relOffset = playheadMs - target.startMs
-        if (relOffset <= 300L || relOffset >= target.durationMs - 300L) {
+        if (relOffset <= 200L || relOffset >= target.durationMs - 200L) {
             showBanner("Move playhead inside the selected audio clip to split")
             return
         }
@@ -511,6 +617,7 @@ class StudioViewModel @Inject constructor(
     }
 
     fun openAudioEditMenu() {
+        _isVideoClipSelected.value = false
         _activeVideoTool.value = null
         _activeAudioTool.value = null
         _dockLevel.value = DockLevel.AUDIO_TOOLS
@@ -534,6 +641,10 @@ class StudioViewModel @Inject constructor(
 
     fun navigateDockBack(): Boolean {
         val currentProject = _activeProject.value ?: return false
+        if (_isFullscreenPreview.value) {
+            _isFullscreenPreview.value = false
+            return true
+        }
         return when (_dockLevel.value) {
             DockLevel.TOOL_DETAIL -> {
                 if (_activeVideoTool.value != null) {
@@ -546,8 +657,9 @@ class StudioViewModel @Inject constructor(
                 true
             }
             DockLevel.VIDEO_TOOLS, DockLevel.AUDIO_TOOLS -> {
-                if (_selectedAudioClipId.value != null) {
+                if (_selectedAudioClipId.value != null || _isVideoClipSelected.value) {
                     _selectedAudioClipId.value = null
+                    _isVideoClipSelected.value = false
                 } else if (currentProject.mode == ProjectMode.AUDIO_ONLY) {
                     _showExitDialog.value = true
                 } else {
@@ -558,7 +670,11 @@ class StudioViewModel @Inject constructor(
                 true
             }
             DockLevel.ROOT -> {
-                _showExitDialog.value = true
+                if (_isVideoClipSelected.value) {
+                    _isVideoClipSelected.value = false
+                } else {
+                    _showExitDialog.value = true
+                }
                 true
             }
         }
@@ -670,8 +786,11 @@ class StudioViewModel @Inject constructor(
             stopDubRecording()
         }
         val next = !_isPlaying.value
-        if (next && _playheadRatio.value >= 0.99f) {
-            _playheadRatio.value = 0f
+        val totalDur = current.effectiveTotalDurationMs()
+        if (next && _currentTimeMs.value >= totalDur - 60L) {
+            _currentTimeMs.value = 0L
+            _activeClipIndex.value = 0
+            playbackController.seekLocalMsCoalesced(0)
             _seekTrigger.value += 1
         }
         _isPlaying.value = next
@@ -680,22 +799,30 @@ class StudioViewModel @Inject constructor(
         if (next && !hasRealMedia) {
             viewModelScope.launch {
                 while (_isPlaying.value && _activeProject.value != null) {
-                    delay(50L)
+                    delay(16L)
                     val spd = _activeProject.value?.editState?.playbackSpeed ?: 1f
-                    val cur = _playheadRatio.value + (0.004f * spd)
-                    _playheadRatio.value = if (cur >= 1f) 0f else cur
+                    val nextMs = _currentTimeMs.value + (16L * spd).toLong()
+                    if (nextMs >= totalDur) {
+                        _currentTimeMs.value = totalDur
+                        _isPlaying.value = false
+                    } else {
+                        _currentTimeMs.value = nextMs
+                    }
                 }
             }
         }
     }
 
-    fun scrubTo(ratio: Float) {
-        _playheadRatio.value = ratio.coerceIn(0f, 1f)
-        _seekTrigger.value += 1
+    fun onFrameTimeUpdate(globalTimeMs: Long) {
+        _currentTimeMs.value = globalTimeMs.coerceAtLeast(0L)
     }
 
-    fun onMediaPlayheadTick(ratio: Float) {
-        _playheadRatio.value = ratio.coerceIn(0f, 1f)
+    fun onAdvanceToClipIndex(nextIndex: Int) {
+        val current = _activeProject.value ?: return
+        val clips = current.effectiveVideoClips()
+        if (nextIndex in clips.indices) {
+            _activeClipIndex.value = nextIndex
+        }
     }
 
     fun onClipMetadataResolved(clipId: String, durationMs: Long, width: Int, height: Int) {
@@ -712,8 +839,8 @@ class StudioViewModel @Inject constructor(
             }
         }
         val newTotal = updatedClips.sumOf { c ->
-            val span = (c.trimEndRatio - c.trimStartRatio).coerceIn(0.05f, 1f)
-            (c.durationMs * span).toLong().coerceAtLeast(500L)
+            val span = (c.trimEndRatio - c.trimStartRatio).coerceIn(0.01f, 1f)
+            (c.durationMs * span).toLong().coerceAtLeast(100L)
         }
         _activeProject.value = current.copy(
             durationMs = newTotal,
@@ -730,8 +857,6 @@ class StudioViewModel @Inject constructor(
 
     fun onMediaPlaybackCompleted() {
         _isPlaying.value = false
-        _playheadRatio.value = 0f
-        _seekTrigger.value += 1
     }
 
     fun onMediaPlayerError(message: String) {
@@ -747,7 +872,7 @@ class StudioViewModel @Inject constructor(
         val current = _activeProject.value ?: return
         if (_isRecordingDub.value) return
 
-        recordingStartPlayheadMs = (_playheadRatio.value * current.effectiveTotalDurationMs()).toLong()
+        recordingStartPlayheadMs = _currentTimeMs.value
         val started = audioRecorder.startRecording(
             projectId = current.id,
             scope = viewModelScope,
@@ -805,10 +930,8 @@ class StudioViewModel @Inject constructor(
                     )
                 }
                 _selectedAudioClipId.value = newDubClip.id
-                val totalDur = current.effectiveTotalDurationMs().coerceAtLeast(1L)
-                _playheadRatio.value = (recordingStartPlayheadMs.toFloat() / totalDur.toFloat()).coerceIn(0f, 1f)
-                _seekTrigger.value += 1
-                showBanner("Recorded Dub #${String.format("%02d", takeNum)} (${String.format("%.1fs", wavDurMs / 1000f)}) — Press Play!")
+                userScrubToTimeMs(recordingStartPlayheadMs)
+                showBanner("Recorded Dub #${String.format("%02d", takeNum)} (${String.format("%.1fs", wavDurMs / 1000f)})")
             } else {
                 showBanner("Recording too short — hold or speak longer")
             }
@@ -915,7 +1038,7 @@ class StudioViewModel @Inject constructor(
     private fun showBanner(message: String) {
         viewModelScope.launch {
             _statusBanner.value = message
-            delay(3200L)
+            delay(2800L)
             if (_statusBanner.value == message) {
                 _statusBanner.value = null
             }
