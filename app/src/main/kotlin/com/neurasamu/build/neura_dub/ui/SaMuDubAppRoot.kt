@@ -21,7 +21,6 @@ fun SaMuDubAppRoot(
     val selectedAudioClipId by viewModel.selectedAudioClipId.collectAsState()
     val undoStack by viewModel.undoStack.collectAsState()
     val redoStack by viewModel.redoStack.collectAsState()
-    val playheadRatio by viewModel.playheadRatio.collectAsState()
     val seekTrigger by viewModel.seekTrigger.collectAsState()
     val isPlaying by viewModel.isPlaying.collectAsState()
     val isRecordingDub by viewModel.isRecordingDub.collectAsState()
@@ -42,7 +41,9 @@ fun SaMuDubAppRoot(
             HomeScreen(
                 drafts = drafts,
                 statusBanner = statusBanner,
-                onStartProject = viewModel::startNewProject,
+                onStartProject = { mode, uri, title, dur, rec ->
+                    viewModel.startNewProject(mode, uri, title, dur, rec)
+                },
                 onOpenDraft = viewModel::openExistingDraft,
                 onDeleteDraft = viewModel::deleteDraft
             )
@@ -70,7 +71,7 @@ fun SaMuDubAppRoot(
                 selectedAudioClipId = selectedAudioClipId,
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty(),
-                playheadRatio = playheadRatio,
+                playheadRatioState = viewModel.playheadRatio,
                 seekTrigger = seekTrigger,
                 isPlaying = isPlaying,
                 isRecordingDub = isRecordingDub,
@@ -82,7 +83,9 @@ fun SaMuDubAppRoot(
                 onTopLeftBackClick = viewModel::requestTopLeftExit,
                 onDockBackClick = { viewModel.navigateDockBack() },
                 onSelectVideoClip = viewModel::selectVideoClip,
-                onAppendVideoClip = viewModel::appendVideoClip,
+                onAppendVideoClip = { uri, title, dur ->
+                    viewModel.appendVideoClip(uri, title, dur)
+                },
                 onAddAudioFile = viewModel::addAudioFileToTimeline,
                 onSelectAudioClip = viewModel::selectAudioClip,
                 onMoveAudioClip = viewModel::moveAudioClip,
@@ -93,6 +96,10 @@ fun SaMuDubAppRoot(
                 onSelectVideoTool = viewModel::selectVideoTool,
                 onSelectAudioTool = viewModel::selectAudioTool,
                 onUpdateEdit = viewModel::updateEdit,
+                onSelectCanvasPreset = viewModel::selectCanvasPreset,
+                onUpdateCanvasTransform = viewModel::updateCanvasTransform,
+                onSetCanvasZoom = viewModel::setCanvasZoom,
+                onResetCanvasFraming = viewModel::resetCanvasFraming,
                 onUpdateSelectedVideoClip = viewModel::updateSelectedVideoClip,
                 onUpdateSelectedAudioClip = viewModel::updateSelectedAudioClip,
                 onToggleSelectedClipEnhanceEngine = viewModel::toggleSelectedClipEnhanceEngine,
@@ -100,7 +107,7 @@ fun SaMuDubAppRoot(
                 onRedo = viewModel::redo,
                 onTogglePlay = viewModel::togglePlayback,
                 onScrub = viewModel::scrubTo,
-                onClipDurationResolved = viewModel::onClipDurationResolved,
+                onClipMetadataResolved = viewModel::onClipMetadataResolved,
                 onMediaPlayheadTick = viewModel::onMediaPlayheadTick,
                 onMediaDurationResolved = viewModel::onMediaDurationResolved,
                 onMediaPlaybackCompleted = viewModel::onMediaPlaybackCompleted,

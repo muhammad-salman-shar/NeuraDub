@@ -39,6 +39,8 @@ class StudioViewModel @Inject constructor(
 
     private val audioRecorder = StudioAudioRecorder(appContext)
     private var activeExportJob: Job? = null
+    private var debouncedDraftSaveJob: Job? = null
+    private var lastGestureUndoMs: Long = 0L
 
     val drafts: StateFlow<List<StudioProject>> = draftRepository.drafts
 
@@ -113,7 +115,9 @@ class StudioViewModel @Inject constructor(
         uri: Uri?,
         customTitle: String? = null,
         resolvedDurationMs: Long? = null,
-        openRecordBoothImmediately: Boolean = false
+        openRecordBoothImmediately: Boolean = false,
+        videoWidth: Int = 1920,
+        videoHeight: Int = 1080
     ) {
         val label = customTitle ?: uri?.lastPathSegment?.substringAfterLast('/') ?: if (mode == ProjectMode.VIDEO) {
             "Anime_Scene_Dub_${(100..999).random()}.mp4"
@@ -125,7 +129,9 @@ class StudioViewModel @Inject constructor(
             id = UUID.randomUUID().toString(),
             uriString = uri?.toString(),
             label = label,
-            durationMs = initialDur
+            durationMs = initialDur,
+            width = videoWidth.coerceAtLeast(1),
+            height = videoHeight.coerceAtLeast(1)
         )
         val initialAudioClips = if (mode == ProjectMode.AUDIO_ONLY && uri != null) {
             listOf(
@@ -156,7 +162,11 @@ class StudioViewModel @Inject constructor(
             isDraft = true,
             editState = EditSnapshot(
                 videoClips = listOf(firstClip),
-                aspectRatio = if (mode == ProjectMode.AUDIO_ONLY) "AUDIO" else "16:9",
+                aspectRatio = if (mode == ProjectMode.AUDIO_ONLY) "AUDIO" else "Fit",
+                canvasPresetId = "fit",
+                canvasZoom = 1.0f,
+                canvasPanX = 0f,
+                canvasPanY = 0f,
                 audioClips = initialAudioClips
             )
         )
@@ -165,6 +175,14 @@ class StudioViewModel @Inject constructor(
             saveImmediately = true,
             openRecordBoothImmediately = openRecordBoothImmediately
         )
+
+        // Refine exact rotated video dimensions asynchronously so Fit matches true display aspect ratio
+        if (mode == ProjectMode.VIDEO && uri != null) {
+            viewModelScope.launch {
+                val meta = MediaMetadataHelper.extractVideoMetadata(appContext, uri, label, initialDur)
+                onClipMetadataResolved(firstClip.id, meta.durationMs, meta.width, meta.height)
+            }
+        }
     }
 
     fun openExistingDraft(project: StudioProject) {
@@ -177,6 +195,7 @@ class StudioViewModel @Inject constructor(
         openRecordBoothImmediately: Boolean
     ) {
         activeExportJob?.cancel()
+        debouncedDraftSaveJob?.cancel()
         _activeProject.value = project
         _selectedVideoClipId.value = project.effectiveVideoClips().firstOrNull()?.id
         _selectedAudioClipId.value = project.editState.audioClips.lastOrNull()?.id
@@ -219,6 +238,69 @@ class StudioViewModel @Inject constructor(
         }
     }
 
+    private fun scheduleDebouncedDraftSave(updated: StudioProject) {
+        debouncedDraftSaveJob?.cancel()
+        debouncedDraftSaveJob = viewModelScope.launch {
+            delay(500L)
+            draftRepository.saveOrUpdateDraft(updated)
+        }
+    }
+
+    // Canvas Aspect Ratio, Zoom & Touch-Pan Actions
+    fun selectCanvasPreset(presetId: String, aspectRatioLabel: String) {
+        updateEdit {
+            it.copy(
+                canvasPresetId = presetId,
+                aspectRatio = aspectRatioLabel,
+                canvasPanX = 0f,
+                canvasPanY = 0f,
+                canvasZoom = if (presetId == "fit") 1.0f else it.canvasZoom
+            )
+        }
+    }
+
+    fun updateCanvasTransform(zoom: Float, panX: Float, panY: Float) {
+        val current = _activeProject.value ?: return
+        val clampedZoom = zoom.coerceIn(0.25f, 4.0f)
+        val clampedPanX = panX.coerceIn(-1.2f, 1.2f)
+        val clampedPanY = panY.coerceIn(-1.2f, 1.2f)
+        val old = current.editState
+        if (old.canvasZoom == clampedZoom && old.canvasPanX == clampedPanX && old.canvasPanY == clampedPanY) return
+
+        val now = System.currentTimeMillis()
+        if (now - lastGestureUndoMs > 750L) {
+            _undoStack.value = (_undoStack.value + old).takeLast(40)
+            _redoStack.value = emptyList()
+            lastGestureUndoMs = now
+        }
+
+        val updated = current.copy(
+            editState = old.copy(
+                canvasZoom = clampedZoom,
+                canvasPanX = clampedPanX,
+                canvasPanY = clampedPanY
+            ),
+            updatedAt = now
+        )
+        _activeProject.value = updated
+        scheduleDebouncedDraftSave(updated)
+    }
+
+    fun setCanvasZoom(zoom: Float) {
+        val current = _activeProject.value ?: return
+        updateCanvasTransform(zoom, current.editState.canvasPanX, current.editState.canvasPanY)
+    }
+
+    fun resetCanvasFraming() {
+        updateEdit {
+            it.copy(
+                canvasZoom = 1.0f,
+                canvasPanX = 0f,
+                canvasPanY = 0f
+            )
+        }
+    }
+
     fun selectVideoClip(clipId: String) {
         _selectedVideoClipId.value = clipId
     }
@@ -233,7 +315,13 @@ class StudioViewModel @Inject constructor(
         updateEdit { it.copy(videoClips = updatedClips) }
     }
 
-    fun appendVideoClip(uri: Uri, titleOverride: String? = null, durationOverrideMs: Long? = null) {
+    fun appendVideoClip(
+        uri: Uri,
+        titleOverride: String? = null,
+        durationOverrideMs: Long? = null,
+        widthOverride: Int = 1920,
+        heightOverride: Int = 1080
+    ) {
         val current = _activeProject.value ?: return
         MediaMetadataHelper.takePersistableReadPermission(appContext, uri)
         val (name, durMs) = if (titleOverride != null && durationOverrideMs != null) {
@@ -250,7 +338,9 @@ class StudioViewModel @Inject constructor(
             id = UUID.randomUUID().toString(),
             uriString = uri.toString(),
             label = name,
-            durationMs = durMs
+            durationMs = durMs,
+            width = widthOverride,
+            height = heightOverride
         )
         val existing = current.effectiveVideoClips()
         val updatedList = existing + newClip
@@ -333,10 +423,12 @@ class StudioViewModel @Inject constructor(
                 ac
             }
         }
-        _activeProject.value = current.copy(
+        val updated = current.copy(
             editState = current.editState.copy(audioClips = updatedClips),
             updatedAt = System.currentTimeMillis()
         )
+        _activeProject.value = updated
+        scheduleDebouncedDraftSave(updated)
     }
 
     fun splitSelectedAudioClipAtPlayhead() {
@@ -486,6 +578,7 @@ class StudioViewModel @Inject constructor(
 
     fun saveDraftAndCloseEditor() {
         val current = _activeProject.value ?: return
+        debouncedDraftSaveJob?.cancel()
         viewModelScope.launch {
             draftRepository.saveOrUpdateDraft(current)
             _showExitDialog.value = false
@@ -496,6 +589,7 @@ class StudioViewModel @Inject constructor(
 
     fun discardAndCloseEditor() {
         val current = _activeProject.value ?: return
+        debouncedDraftSaveJob?.cancel()
         viewModelScope.launch {
             draftRepository.deleteDraft(current.id)
             _showExitDialog.value = false
@@ -509,6 +603,7 @@ class StudioViewModel @Inject constructor(
             stopDubRecording()
         }
         val current = _activeProject.value ?: return
+        debouncedDraftSaveJob?.cancel()
         viewModelScope.launch {
             draftRepository.saveOrUpdateDraft(current)
         }
@@ -520,17 +615,19 @@ class StudioViewModel @Inject constructor(
         val newSnapshot = transform(oldSnapshot)
         if (oldSnapshot == newSnapshot) return
 
-        _undoStack.value = (_undoStack.value + oldSnapshot).takeLast(40)
-        _redoStack.value = emptyList()
+        val now = System.currentTimeMillis()
+        if (now - lastGestureUndoMs > 450L) {
+            _undoStack.value = (_undoStack.value + oldSnapshot).takeLast(40)
+            _redoStack.value = emptyList()
+            lastGestureUndoMs = now
+        }
 
         val updated = current.copy(
             editState = newSnapshot,
-            updatedAt = System.currentTimeMillis()
+            updatedAt = now
         )
         _activeProject.value = updated
-        viewModelScope.launch {
-            draftRepository.saveOrUpdateDraft(updated)
-        }
+        scheduleDebouncedDraftSave(updated)
     }
 
     fun undo() {
@@ -547,9 +644,7 @@ class StudioViewModel @Inject constructor(
             updatedAt = System.currentTimeMillis()
         )
         _activeProject.value = updated
-        viewModelScope.launch {
-            draftRepository.saveOrUpdateDraft(updated)
-        }
+        scheduleDebouncedDraftSave(updated)
     }
 
     fun redo() {
@@ -566,9 +661,7 @@ class StudioViewModel @Inject constructor(
             updatedAt = System.currentTimeMillis()
         )
         _activeProject.value = updated
-        viewModelScope.launch {
-            draftRepository.saveOrUpdateDraft(updated)
-        }
+        scheduleDebouncedDraftSave(updated)
     }
 
     fun togglePlayback() {
@@ -605,11 +698,18 @@ class StudioViewModel @Inject constructor(
         _playheadRatio.value = ratio.coerceIn(0f, 1f)
     }
 
-    fun onClipDurationResolved(clipId: String, durationMs: Long) {
+    fun onClipMetadataResolved(clipId: String, durationMs: Long, width: Int, height: Int) {
         val current = _activeProject.value ?: return
-        if (durationMs <= 0L) return
         val updatedClips = current.effectiveVideoClips().map { c ->
-            if (c.id == clipId && c.durationMs != durationMs) c.copy(durationMs = durationMs) else c
+            if (c.id == clipId) {
+                c.copy(
+                    durationMs = if (durationMs > 0L) durationMs else c.durationMs,
+                    width = if (width > 0) width else c.width,
+                    height = if (height > 0) height else c.height
+                )
+            } else {
+                c
+            }
         }
         val newTotal = updatedClips.sumOf { c ->
             val span = (c.trimEndRatio - c.trimStartRatio).coerceIn(0.05f, 1f)

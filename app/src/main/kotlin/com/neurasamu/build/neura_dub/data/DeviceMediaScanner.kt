@@ -17,7 +17,9 @@ data class DeviceMediaItem(
     val durationMs: Long,
     val sizeBytes: Long,
     val dateAddedSec: Long,
-    val isVideo: Boolean
+    val isVideo: Boolean,
+    val width: Int = 1920,
+    val height: Int = 1080
 )
 
 object DeviceMediaScanner {
@@ -34,7 +36,9 @@ object DeviceMediaScanner {
             MediaStore.Video.Media.DISPLAY_NAME,
             MediaStore.Video.Media.DURATION,
             MediaStore.Video.Media.SIZE,
-            MediaStore.Video.Media.DATE_ADDED
+            MediaStore.Video.Media.DATE_ADDED,
+            MediaStore.Video.Media.WIDTH,
+            MediaStore.Video.Media.HEIGHT
         )
         val sortOrder = "${MediaStore.Video.Media.DATE_ADDED} DESC"
 
@@ -45,6 +49,8 @@ object DeviceMediaScanner {
                 val durCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DURATION)
                 val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.SIZE)
                 val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DATE_ADDED)
+                val wCol = cursor.getColumnIndex(MediaStore.Video.Media.WIDTH)
+                val hCol = cursor.getColumnIndex(MediaStore.Video.Media.HEIGHT)
 
                 while (cursor.moveToNext()) {
                     val id = cursor.getLong(idCol)
@@ -52,21 +58,13 @@ object DeviceMediaScanner {
                     val dur = cursor.getLong(durCol).coerceAtLeast(1000L)
                     val size = cursor.getLong(sizeCol).coerceAtLeast(0L)
                     val dateAdded = cursor.getLong(dateCol)
+                    val w = if (wCol >= 0) cursor.getInt(wCol).takeIf { it > 0 } ?: 1920 else 1920
+                    val h = if (hCol >= 0) cursor.getInt(hCol).takeIf { it > 0 } ?: 1080 else 1080
                     val contentUri = ContentUris.withAppendedId(
                         MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
                         id
                     )
-                    list.add(
-                        DeviceMediaItem(
-                            id = id,
-                            uri = contentUri,
-                            title = name,
-                            durationMs = dur,
-                            sizeBytes = size,
-                            dateAddedSec = dateAdded,
-                            isVideo = true
-                        )
-                    )
+                    list.add(DeviceMediaItem(id, contentUri, name, dur, size, dateAdded, isVideo = true, width = w, height = h))
                 }
             }
         } catch (_: Exception) {
@@ -108,17 +106,7 @@ object DeviceMediaScanner {
                         MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
                         id
                     )
-                    list.add(
-                        DeviceMediaItem(
-                            id = id,
-                            uri = contentUri,
-                            title = name,
-                            durationMs = dur,
-                            sizeBytes = size,
-                            dateAddedSec = dateAdded,
-                            isVideo = false
-                        )
-                    )
+                    list.add(DeviceMediaItem(id, contentUri, name, dur, size, dateAdded, isVideo = false))
                 }
             }
         } catch (_: Exception) {

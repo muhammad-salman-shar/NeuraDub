@@ -15,6 +15,13 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.sin
 
+data class ResolvedVideoMetadata(
+    val displayName: String,
+    val durationMs: Long,
+    val width: Int,
+    val height: Int
+)
+
 object MediaMetadataHelper {
 
     fun takePersistableReadPermission(context: Context, uri: Uri) {
@@ -26,6 +33,40 @@ object MediaMetadataHelper {
         } catch (_: SecurityException) {
         } catch (_: Exception) {
         }
+    }
+
+    fun extractVideoMetadata(
+        context: Context,
+        uri: Uri,
+        fallbackName: String,
+        fallbackDurationMs: Long
+    ): ResolvedVideoMetadata {
+        val (name, dur) = extractMediaInfo(context, uri, fallbackName, fallbackDurationMs)
+        var outW = 1920
+        var outH = 1080
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(context, uri)
+            val rawW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 1920
+            val rawH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 1080
+            val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+            if (rawW > 0 && rawH > 0) {
+                if (rot % 180 != 0) {
+                    outW = rawH
+                    outH = rawW
+                } else {
+                    outW = rawW
+                    outH = rawH
+                }
+            }
+        } catch (_: Exception) {
+        } finally {
+            try {
+                retriever.release()
+            } catch (_: Exception) {
+            }
+        }
+        return ResolvedVideoMetadata(name, dur, outW, outH)
     }
 
     fun extractMediaInfo(
@@ -76,10 +117,6 @@ object MediaMetadataHelper {
         return resolvedName to resolvedDuration
     }
 
-    /**
-     * Extracts compact, low-memory (72x72) thumbnail frames across all joined video clips
-     * so the bottom filmstrip renders real video frames without risking OOM on mobile devices.
-     */
     fun extractFilmstripThumbnails(
         context: Context,
         clips: List<VideoClipItem>,

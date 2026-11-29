@@ -10,7 +10,9 @@ import android.net.Uri
 import android.os.Build
 import android.view.Surface
 import android.view.TextureView
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -22,9 +24,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.viewinterop.AndroidView
 import com.neurasamu.build.neura_dub.audio.StudioDspEngine
 import com.neurasamu.build.neura_dub.model.AudioClipItem
@@ -108,17 +114,20 @@ private fun applyPlayerGainAndBoost(
 fun StudioVideoSurfacePlayer(
     clips: List<VideoClipItem>,
     totalProjectDurationMs: Long,
+    canvasAspectRatio: Float,
     editState: EditSnapshot,
     isPlaying: Boolean,
     playheadRatio: Float,
     seekTrigger: Int,
-    onClipDurationResolved: (String, Long) -> Unit,
+    onClipMetadataResolved: (String, Long, Int, Int) -> Unit,
+    onCanvasGestureTransform: (Float, Float, Float) -> Unit,
     onPlayheadTick: (Float) -> Unit,
     onPlaybackCompleted: () -> Unit,
     onPlayerError: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
     val resolvedPos = resolveGlobalPlayheadToClip(clips, totalProjectDurationMs, playheadRatio)
     val activeClip = resolvedPos.clip
     val activeUri = activeClip.uriString
@@ -127,6 +136,8 @@ fun StudioVideoSurfacePlayer(
     var loudnessEnhancer by remember(activeUri) { mutableStateOf<LoudnessEnhancer?>(null) }
     var isPrepared by remember(activeUri) { mutableStateOf(false) }
     var surfaceReady by remember { mutableStateOf<Surface?>(null) }
+    var nativeVideoWidth by remember(activeUri) { mutableIntStateOf(activeClip.width.coerceAtLeast(1)) }
+    var nativeVideoHeight by remember(activeUri) { mutableIntStateOf(activeClip.height.coerceAtLeast(1)) }
 
     val latestIsPlaying by rememberUpdatedState(isPlaying)
     val latestEditState by rememberUpdatedState(editState)
@@ -136,7 +147,8 @@ fun StudioVideoSurfacePlayer(
     val latestOnTick by rememberUpdatedState(onPlayheadTick)
     val latestOnCompleted by rememberUpdatedState(onPlaybackCompleted)
     val latestOnError by rememberUpdatedState(onPlayerError)
-    val latestOnDuration by rememberUpdatedState(onClipDurationResolved)
+    val latestOnMeta by rememberUpdatedState(onClipMetadataResolved)
+    val latestOnTransform by rememberUpdatedState(onCanvasGestureTransform)
 
     DisposableEffect(activeUri, surfaceReady) {
         val surface = surfaceReady
@@ -151,7 +163,12 @@ fun StudioVideoSurfacePlayer(
                 mp.setSurface(surface)
                 mp.setOnPreparedListener { preparedMp ->
                     val realDur = preparedMp.duration.coerceAtLeast(1000)
-                    latestOnDuration(activeClip.id, realDur.toLong())
+                    val vW = preparedMp.videoWidth.takeIf { it > 0 } ?: activeClip.width
+                    val vH = preparedMp.videoHeight.takeIf { it > 0 } ?: activeClip.height
+                    nativeVideoWidth = vW
+                    nativeVideoHeight = vH
+                    latestOnMeta(activeClip.id, realDur.toLong(), vW, vH)
+
                     val enh = try {
                         LoudnessEnhancer(preparedMp.audioSessionId)
                     } catch (_: Exception) {
@@ -302,31 +319,66 @@ fun StudioVideoSurfacePlayer(
         }
     }
 
-    val gpuModifier = modifier.graphicsLayer {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val cm = ColorMatrix()
-            cm.setSaturation(editState.saturation.coerceIn(0f, 2f))
-            val c = editState.contrast.coerceIn(0.5f, 1.8f)
-            val b = editState.brightness.coerceIn(-0.5f, 0.5f) * 255f
-            val translate = (-0.5f * c + 0.5f) * 255f + b
-            val scaleMatrix = ColorMatrix(
-                floatArrayOf(
-                    c, 0f, 0f, 0f, translate,
-                    0f, c, 0f, 0f, translate,
-                    0f, 0f, c, 0f, translate,
-                    0f, 0f, 0f, 1f, 0f
-                )
-            )
-            cm.postConcat(scaleMatrix)
-            renderEffect = RenderEffect
-                .createColorFilterEffect(ColorMatrixColorFilter(cm))
-                .asComposeRenderEffect()
-        }
-    }
+    // Pure Black Canvas Viewport with Pinch-to-Zoom & Touch-to-Pan (Left/Right/Up/Down)
+    BoxWithConstraints(
+        modifier = modifier
+            .background(Color.Black)
+            .clipToBounds()
+    ) {
+        val boxWpx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
+        val boxHpx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
 
-    Box(modifier = gpuModifier) {
+        val videoRatio = (nativeVideoWidth.toFloat() / nativeVideoHeight.toFloat()).coerceIn(0.25f, 4.0f)
+        val safeCanvasRatio = canvasAspectRatio.coerceIn(0.25f, 4.0f)
+
+        // Center-Crop scale factors so video NEVER stretches when canvas aspect ratio changes!
+        val fillScaleX = if (videoRatio > safeCanvasRatio) (videoRatio / safeCanvasRatio) else 1.0f
+        val fillScaleY = if (videoRatio < safeCanvasRatio) (safeCanvasRatio / videoRatio) else 1.0f
+        val userZoom = editState.canvasZoom.coerceIn(0.25f, 4.0f)
+
+        val finalScaleX = fillScaleX * userZoom
+        val finalScaleY = fillScaleY * userZoom
+        val transX = editState.canvasPanX.coerceIn(-1.5f, 1.5f) * boxWpx
+        val transY = editState.canvasPanY.coerceIn(-1.5f, 1.5f) * boxHpx
+
         AndroidView(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(boxWpx, boxHpx) {
+                    detectTransformGestures { _, pan, zoomChange, _ ->
+                        val nextZoom = (latestEditState.canvasZoom * zoomChange).coerceIn(0.25f, 4.0f)
+                        val nextPanX = (latestEditState.canvasPanX + (pan.x / boxWpx)).coerceIn(-1.2f, 1.2f)
+                        val nextPanY = (latestEditState.canvasPanY + (pan.y / boxHpx)).coerceIn(-1.2f, 1.2f)
+                        latestOnTransform(nextZoom, nextPanX, nextPanY)
+                    }
+                }
+                .graphicsLayer {
+                    scaleX = finalScaleX * (if (editState.flipHorizontal) -1f else 1f)
+                    scaleY = finalScaleY
+                    translationX = transX
+                    translationY = transY
+                    rotationZ = editState.rotationDeg.toFloat()
+
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        val cm = ColorMatrix()
+                        cm.setSaturation(editState.saturation.coerceIn(0f, 2f))
+                        val c = editState.contrast.coerceIn(0.5f, 1.8f)
+                        val b = editState.brightness.coerceIn(-0.5f, 0.5f) * 255f
+                        val translate = (-0.5f * c + 0.5f) * 255f + b
+                        val scaleMatrix = ColorMatrix(
+                            floatArrayOf(
+                                c, 0f, 0f, 0f, translate,
+                                0f, c, 0f, 0f, translate,
+                                0f, 0f, c, 0f, translate,
+                                0f, 0f, 0f, 1f, 0f
+                            )
+                        )
+                        cm.postConcat(scaleMatrix)
+                        renderEffect = RenderEffect
+                            .createColorFilterEffect(ColorMatrixColorFilter(cm))
+                            .asComposeRenderEffect()
+                    }
+                },
             factory = { ctx ->
                 TextureView(ctx).apply {
                     isOpaque = false

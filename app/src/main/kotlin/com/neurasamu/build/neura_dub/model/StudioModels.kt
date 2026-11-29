@@ -14,11 +14,19 @@ data class VideoClipItem(
     val uriString: String? = null,
     val label: String,
     val durationMs: Long,
+    val width: Int = 1920,
+    val height: Int = 1080,
     val trimStartRatio: Float = 0f,
     val trimEndRatio: Float = 1f,
     val volume: Float = 1.0f,
     val isMuted: Boolean = false
-)
+) {
+    fun nativeAspectRatio(): Float {
+        val w = width.coerceAtLeast(1).toFloat()
+        val h = height.coerceAtLeast(1).toFloat()
+        return (w / h).coerceIn(0.25f, 4.0f)
+    }
+}
 
 @Serializable
 data class AudioClipItem(
@@ -44,14 +52,18 @@ data class AudioClipItem(
 
 @Serializable
 data class EditSnapshot(
-    // Multi-Clip Video Sequence
     val videoClips: List<VideoClipItem> = emptyList(),
-
-    // Video Precision Controls
     val trimStartRatio: Float = 0f,
     val trimEndRatio: Float = 1f,
     val playbackSpeed: Float = 1.0f,
-    val aspectRatio: String = "16:9",
+
+    // Canvas Aspect Ratio, Zoom & Touch-Pan Framing
+    val aspectRatio: String = "Fit",
+    val canvasPresetId: String = "fit",
+    val canvasZoom: Float = 1.0f,
+    val canvasPanX: Float = 0f,
+    val canvasPanY: Float = 0f,
+
     val rotationDeg: Int = 0,
     val flipHorizontal: Boolean = false,
     val brightness: Float = 0f,
@@ -61,11 +73,7 @@ data class EditSnapshot(
     val clarity: Float = 0.2f,
     val pipEnabled: Boolean = false,
     val captionText: String = "",
-
-    // Stacked Multi-Lane Audio Clips (Shown only in Audio section)
     val audioClips: List<AudioClipItem> = emptyList(),
-
-    // Global / Default Studio Voice & DSP Controls
     val enhanceEngineEnabled: Boolean = true,
     val latestDubWavPath: String? = null,
     val voicePreset: String = "Studio Clean",
@@ -118,6 +126,34 @@ data class StudioProject(
         }
         return sum.coerceAtLeast(1000L)
     }
+
+    fun primaryNativeAspectRatio(): Float {
+        val first = effectiveVideoClips().firstOrNull() ?: return (16f / 9f)
+        return first.nativeAspectRatio()
+    }
+
+    fun resolvedCanvasAspectRatio(): Float {
+        if (mode == ProjectMode.AUDIO_ONLY) return (16f / 9f)
+        return parseAspectRatioOrNull(editState.aspectRatio) ?: primaryNativeAspectRatio()
+    }
+}
+
+fun parseAspectRatioOrNull(label: String): Float? {
+    return when (label) {
+        "Fit", "Original", "AUDIO" -> null
+        "1:1" -> 1.0f
+        "4:5" -> 4f / 5f
+        "9:16" -> 9f / 16f
+        "16:9" -> 16f / 9f
+        "3:4" -> 3f / 4f
+        "4:3" -> 4f / 3f
+        "2:3" -> 2f / 3f
+        "3:2" -> 3f / 2f
+        "2.35:1" -> 2.35f
+        "2:1" -> 2.0f
+        "1:2" -> 0.5f
+        else -> null
+    }
 }
 
 enum class DockLevel {
@@ -128,10 +164,10 @@ enum class DockLevel {
 }
 
 enum class VideoTool(val title: String, val subtitle: String) {
+    CANVAS("Canvas", "Aspect ratio, zoom & crop framing"),
     VOLUME("Volume", "Clip volume (0-200%) & mute"),
     TRIM_SPLIT("Trim / Split", "Razor-sharp cut & range"),
     SPEED("Speed", "0.25x slow-mo to 4.0x fast"),
-    CROP_RATIO("Crop / Ratio", "9:16, 16:9, 1:1 & custom frame"),
     ROTATE_FLIP("Rotate / Flip", "90° turns & mirror flip"),
     COLOR_CLARITY("Color & Clarity", "GPU sharpness, contrast & tone"),
     PIP_OVERLAY("PIP Overlay", "Logo or reaction layer"),
@@ -156,41 +192,11 @@ enum class ExportFormat(
     val mimeType: String,
     val isAudioOutput: Boolean
 ) {
-    MP4_VIDEO(
-        title = "MP4 Video",
-        subtitle = "Hardware H.264 + AAC Studio Master",
-        extension = "mp4",
-        mimeType = "video/mp4",
-        isAudioOutput = false
-    ),
-    VIDEO_TO_AUDIO_WAV(
-        title = "Video to Audio (WAV)",
-        subtitle = "Extract & mix lossless 44.1kHz PCM",
-        extension = "wav",
-        mimeType = "audio/wav",
-        isAudioOutput = true
-    ),
-    VIDEO_TO_AUDIO_M4A(
-        title = "Video to Audio (M4A)",
-        subtitle = "Extract & mix compressed AAC audio",
-        extension = "m4a",
-        mimeType = "audio/mp4",
-        isAudioOutput = true
-    ),
-    AUDIO_WAV(
-        title = "WAV Studio Master",
-        subtitle = "Uncompressed 16-bit PCM audio",
-        extension = "wav",
-        mimeType = "audio/wav",
-        isAudioOutput = true
-    ),
-    AUDIO_M4A(
-        title = "M4A AAC Audio",
-        subtitle = "Compact high-bitrate AAC audio",
-        extension = "m4a",
-        mimeType = "audio/mp4",
-        isAudioOutput = true
-    )
+    MP4_VIDEO("MP4 Video", "Hardware H.264 + AAC Studio Master", "mp4", "video/mp4", false),
+    VIDEO_TO_AUDIO_WAV("Video to Audio (WAV)", "Extract & mix lossless 44.1kHz PCM", "wav", "audio/wav", true),
+    VIDEO_TO_AUDIO_M4A("Video to Audio (M4A)", "Extract & mix compressed AAC audio", "m4a", "audio/mp4", true),
+    AUDIO_WAV("WAV Studio Master", "Uncompressed 16-bit PCM audio", "wav", "audio/wav", true),
+    AUDIO_M4A("M4A AAC Audio", "Compact high-bitrate AAC audio", "m4a", "audio/mp4", true)
 }
 
 data class ExportSettings(

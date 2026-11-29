@@ -1,0 +1,268 @@
+package com.neurasamu.build.neura_dub.ui.components
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.neurasamu.build.neura_dub.model.EditSnapshot
+import com.neurasamu.build.neura_dub.ui.theme.StudioBg
+import com.neurasamu.build.neura_dub.ui.theme.StudioBorder
+import com.neurasamu.build.neura_dub.ui.theme.StudioCyan
+import com.neurasamu.build.neura_dub.ui.theme.StudioSurfaceElevated
+import com.neurasamu.build.neura_dub.ui.theme.StudioSurfaceHighest
+import com.neurasamu.build.neura_dub.ui.theme.TextPrimary
+import com.neurasamu.build.neura_dub.ui.theme.TextSecondary
+import kotlin.math.roundToInt
+
+private data class CanvasRatioOption(
+    val id: String,
+    val label: String,
+    val tag: String,
+    val boxW: Int,
+    val boxH: Int
+)
+
+private val InShotCanvasOptions = listOf(
+    CanvasRatioOption("fit", "Fit", "AUTO", 22, 18),
+    CanvasRatioOption("1_1", "1:1", "IG", 20, 20),
+    CanvasRatioOption("4_5", "4:5", "IG", 18, 22),
+    CanvasRatioOption("9_16", "9:16", "REEL", 14, 24),
+    CanvasRatioOption("16_9", "16:9", "YT", 24, 14),
+    CanvasRatioOption("tiktok_9_16", "9:16", "TT", 14, 24),
+    CanvasRatioOption("3_4", "3:4", "", 17, 22),
+    CanvasRatioOption("4_3", "4:3", "", 22, 17),
+    CanvasRatioOption("2_3", "2:3", "", 16, 23),
+    CanvasRatioOption("3_2", "3:2", "", 23, 16),
+    CanvasRatioOption("235_1", "2.35:1", "CINE", 26, 12),
+    CanvasRatioOption("2_1", "2:1", "", 24, 13),
+    CanvasRatioOption("1_2", "1:2", "", 13, 24)
+)
+
+@Composable
+fun CanvasToolPanel(
+    state: EditSnapshot,
+    nativeRatioText: String,
+    onSelectPreset: (String, String) -> Unit,
+    onSetZoom: (Float) -> Unit,
+    onResetFraming: () -> Unit,
+    onConfirmDone: () -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        // Header Row: Canvas Title + Apply Checkmark
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "Canvas",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(StudioCyan.copy(alpha = 0.14f))
+                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = if (state.canvasPresetId == "fit") "Original ($nativeRatioText)" else "${state.aspectRatio} • ${(state.canvasZoom * 100).roundToInt()}%",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StudioCyan,
+                        fontSize = 10.sp
+                    )
+                }
+            }
+
+            Surface(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onConfirmDone),
+                shape = RoundedCornerShape(8.dp),
+                color = StudioCyan
+            ) {
+                Text(
+                    text = "✓",
+                    color = StudioBg,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 14.sp,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 3.dp)
+                )
+            }
+        }
+
+        // Zoom In / Zoom Out Slider Row + Reset Framing Button
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Surface(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { onSetZoom((state.canvasZoom - 0.15f).coerceIn(0.25f, 4.0f)) },
+                shape = RoundedCornerShape(8.dp),
+                color = StudioSurfaceHighest,
+                border = androidx.compose.foundation.BorderStroke(1.dp, StudioBorder)
+            ) {
+                Text(
+                    text = "−",
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
+
+            Slider(
+                value = state.canvasZoom.coerceIn(0.25f, 4.0f),
+                onValueChange = onSetZoom,
+                valueRange = 0.25f..4.0f,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(26.dp),
+                colors = SliderDefaults.colors(
+                    thumbColor = Color.White,
+                    activeTrackColor = StudioCyan,
+                    inactiveTrackColor = StudioSurfaceHighest
+                )
+            )
+
+            Surface(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { onSetZoom((state.canvasZoom + 0.15f).coerceIn(0.25f, 4.0f)) },
+                shape = RoundedCornerShape(8.dp),
+                color = StudioSurfaceHighest,
+                border = androidx.compose.foundation.BorderStroke(1.dp, StudioBorder)
+            ) {
+                Text(
+                    text = "+",
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
+
+            Surface(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onResetFraming),
+                shape = RoundedCornerShape(8.dp),
+                color = StudioSurfaceElevated,
+                border = androidx.compose.foundation.BorderStroke(1.dp, StudioBorder)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = StudioIcons.CropFrame,
+                        contentDescription = "Center Reset",
+                        tint = StudioCyan,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "Center",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextPrimary,
+                        fontSize = 10.sp
+                    )
+                }
+            }
+        }
+
+        // Scrollable InShot Aspect Ratio Cards (Fit, 1:1, 4:5, 9:16, 16:9, TikTok 9:16, 3:4, 4:3, 2:3, 3:2, 2.35:1, 2:1, 1:2)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.Bottom
+        ) {
+            InShotCanvasOptions.forEach { opt ->
+                val isSelected = state.canvasPresetId == opt.id
+                Column(
+                    modifier = Modifier
+                        .width(56.dp)
+                        .height(58.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (isSelected) Color.White else StudioSurfaceElevated)
+                        .border(
+                            width = 1.dp,
+                            color = if (isSelected) Color.White else StudioBorder,
+                            shape = RoundedCornerShape(10.dp)
+                        )
+                        .clickable { onSelectPreset(opt.id, opt.label) }
+                        .padding(vertical = 5.dp, horizontal = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Box(
+                        modifier = Modifier.height(26.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(width = opt.boxW.dp, height = opt.boxH.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                                .border(
+                                    width = 1.4.dp,
+                                    color = if (isSelected) StudioBg else TextSecondary,
+                                    shape = RoundedCornerShape(3.dp)
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (opt.tag.isNotEmpty()) {
+                                Text(
+                                    text = opt.tag,
+                                    fontSize = 6.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = if (isSelected) StudioBg else StudioCyan
+                                )
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = opt.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isSelected) StudioBg else TextPrimary,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        fontSize = 10.sp,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}

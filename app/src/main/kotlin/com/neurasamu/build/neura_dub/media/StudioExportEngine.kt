@@ -123,7 +123,7 @@ object StudioExportEngine {
             )
         } else {
             val (outWidth, outHeight) = computeAlignedDimensions(
-                aspectRatio = state.aspectRatio,
+                canvasRatio = project.resolvedCanvasAspectRatio(),
                 targetHeight = settings.resolutionHeight
             )
             val targetFps = settings.fps.coerceIn(24, 120)
@@ -708,9 +708,11 @@ object StudioExportEngine {
             val encoderInputSurface = videoEncoder.createInputSurface()
             videoEncoder.start()
 
+            val firstClip = project.effectiveVideoClips().firstOrNull()
+            val srcVideoRatio = firstClip?.nativeAspectRatio() ?: (16f / 9f)
             eglHelper = EglInputSurfaceHelper(encoderInputSurface, outWidth, outHeight)
             eglHelper.makeCurrent()
-            val renderer = OesVideoGlRenderer(state, outWidth, outHeight)
+            val renderer = OesVideoGlRenderer(state, outWidth, outHeight, srcVideoRatio)
             oesRenderer = renderer
             val st = SurfaceTexture(renderer.textureId)
             surfaceTexture = st
@@ -1174,14 +1176,9 @@ object StudioExportEngine {
         }
     }
 
-    private fun computeAlignedDimensions(aspectRatio: String, targetHeight: Int): Pair<Int, Int> {
+    private fun computeAlignedDimensions(canvasRatio: Float, targetHeight: Int): Pair<Int, Int> {
         val h = (((targetHeight.coerceIn(120, 1440) + 8) / 16) * 16).coerceAtLeast(128)
-        val rawW = when (aspectRatio) {
-            "9:16" -> (h * 9f / 16f).roundToInt()
-            "1:1" -> h
-            "4:5" -> (h * 4f / 5f).roundToInt()
-            else -> (h * 16f / 9f).roundToInt()
-        }
+        val rawW = (h * canvasRatio.coerceIn(0.25f, 4.0f)).roundToInt()
         val w = (((rawW + 8) / 16) * 16).coerceAtLeast(128)
         return w to h
     }
@@ -1298,7 +1295,8 @@ object StudioExportEngine {
     private class OesVideoGlRenderer(
         private val state: EditSnapshot,
         width: Int,
-        height: Int
+        height: Int,
+        sourceVideoRatio: Float
     ) {
         val textureId: Int
         private val programId: Int
@@ -1311,14 +1309,26 @@ object StudioExportEngine {
         init {
             val flipX = if (state.flipHorizontal) -1f else 1f
             val rot = ((state.rotationDeg % 360) + 360) % 360
+            val outRatio = (width.toFloat() / height.coerceAtLeast(1).toFloat()).coerceIn(0.25f, 4.0f)
+            val safeVidRatio = sourceVideoRatio.coerceIn(0.25f, 4.0f)
+
+            // Zero-stretch center-crop + user Canvas Zoom & Pan (Black outside when zoomed out!)
+            val fillScaleX = if (safeVidRatio > outRatio) (safeVidRatio / outRatio) else 1.0f
+            val fillScaleY = if (safeVidRatio < outRatio) (outRatio / safeVidRatio) else 1.0f
+            val userZoom = state.canvasZoom.coerceIn(0.25f, 4.0f)
+            val sx = fillScaleX * userZoom
+            val sy = fillScaleY * userZoom
+            val tx = (state.canvasPanX.coerceIn(-1.2f, 1.2f) * 2f)
+            val ty = (-state.canvasPanY.coerceIn(-1.2f, 1.2f) * 2f)
 
             fun transformPos(rawX: Float, rawY: Float): Pair<Float, Float> {
-                val fx = rawX * flipX
+                val fx = (rawX * flipX * sx) + tx
+                val fy = (rawY * sy) + ty
                 return when (rot) {
-                    90 -> rawY to -fx
-                    180 -> -fx to -rawY
-                    270 -> -rawY to fx
-                    else -> fx to rawY
+                    90 -> fy to -fx
+                    180 -> -fx to -fy
+                    270 -> -fy to fx
+                    else -> fx to fy
                 }
             }
 
