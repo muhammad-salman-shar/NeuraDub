@@ -74,7 +74,6 @@ fun CanvasToolPanel(
     onConfirmDone: () -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        // Header Row: Canvas Title + Apply Checkmark
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -95,7 +94,11 @@ fun CanvasToolPanel(
                         .padding(horizontal = 7.dp, vertical = 2.dp)
                 ) {
                     Text(
-                        text = if (state.canvasPresetId == "fit") "Original ($nativeRatioText)" else "${state.aspectRatio} • ${(state.canvasZoom * 100).roundToInt()}%",
+                        text = if (state.canvasPresetId == "fit") {
+                            "Original ($nativeRatioText)"
+                        } else {
+                            "${state.aspectRatio} • ${(state.canvasZoom * 100).roundToInt()}%"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = StudioCyan,
                         fontSize = 10.sp
@@ -110,17 +113,20 @@ fun CanvasToolPanel(
                 shape = RoundedCornerShape(8.dp),
                 color = StudioCyan
             ) {
-                Text(
-                    text = "✓",
-                    color = StudioBg,
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = 14.sp,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 3.dp)
-                )
+                Box(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = StudioIcons.CheckMark,
+                        contentDescription = "Apply Canvas",
+                        tint = StudioBg,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
             }
         }
 
-        // Zoom In / Zoom Out Slider Row + Reset Framing Button
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -135,7 +141,7 @@ fun CanvasToolPanel(
                 border = androidx.compose.foundation.BorderStroke(1.dp, StudioBorder)
             ) {
                 Text(
-                    text = "−",
+                    text = "-",
                     color = TextPrimary,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
@@ -201,7 +207,6 @@ fun CanvasToolPanel(
             }
         }
 
-        // Scrollable InShot Aspect Ratio Cards (Fit, 1:1, 4:5, 9:16, 16:9, TikTok 9:16, 3:4, 4:3, 2:3, 3:2, 2.35:1, 2:1, 1:2)
         Row(
             modifier = Modifier
                 .fillMaxWidth()

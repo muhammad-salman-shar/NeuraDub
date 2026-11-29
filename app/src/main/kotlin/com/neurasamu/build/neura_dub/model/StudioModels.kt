@@ -16,8 +16,12 @@ data class VideoClipItem(
     val durationMs: Long,
     val width: Int = 1920,
     val height: Int = 1080,
+    // Non-destructive [inPoint, outPoint] as ratios of sourceDuration
     val trimStartRatio: Float = 0f,
     val trimEndRatio: Float = 1f,
+    // Non-overlapping source bounds when a clip is split into segments
+    val sourceMinRatio: Float = 0f,
+    val sourceMaxRatio: Float = 1f,
     val volume: Float = 1.0f,
     val isMuted: Boolean = false
 ) {
@@ -26,7 +30,21 @@ data class VideoClipItem(
         val h = height.coerceAtLeast(1).toFloat()
         return (w / h).coerceIn(0.25f, 4.0f)
     }
+
+    fun visibleDurationMs(): Long {
+        val span = (trimEndRatio - trimStartRatio).coerceIn(0.005f, 1f)
+        return (durationMs * span).toLong().coerceAtLeast(100L)
+    }
 }
+
+@Serializable
+data class DubTakeOption(
+    val takeId: String,
+    val label: String,
+    val wavPath: String,
+    val durationMs: Long,
+    val waveformPeaks: List<Float> = emptyList()
+)
 
 @Serializable
 data class AudioClipItem(
@@ -36,9 +54,13 @@ data class AudioClipItem(
     val isUri: Boolean = false,
     val startMs: Long = 0L,
     val durationMs: Long = 5_000L,
+    val trimStartRatio: Float = 0f,
+    val trimEndRatio: Float = 1f,
     val laneIndex: Int = 0,
     val volume: Float = 1.0f,
     val isMuted: Boolean = false,
+    val fadeInSec: Float = 0f,
+    val fadeOutSec: Float = 0f,
     val enhanceEngineEnabled: Boolean = true,
     val voicePreset: String = "Studio Clean",
     val noiseGate: Float = 0.30f,
@@ -47,8 +69,16 @@ data class AudioClipItem(
     val eqPresence: Float = 3.5f,
     val compressorDrive: Float = 0.50f,
     val pitchSemitones: Float = 0f,
-    val waveformPeaks: List<Float> = emptyList()
-)
+    val waveformPeaks: List<Float> = emptyList(),
+    // Multiple takes recorded at the same timeline position
+    val takes: List<DubTakeOption> = emptyList(),
+    val activeTakeIndex: Int = 0
+) {
+    fun effectiveDurationMs(): Long {
+        val span = (trimEndRatio - trimStartRatio).coerceIn(0.01f, 1f)
+        return (durationMs * span).toLong().coerceAtLeast(100L)
+    }
+}
 
 @Serializable
 data class EditSnapshot(
@@ -89,6 +119,7 @@ data class EditSnapshot(
     val formantShift: Float = 0f,
     val autoDucking: Float = 0.65f,
     val vocalSuppression: Float = 0.50f,
+    val micLatencyOffsetMs: Int = 0,
     val dubTakeCount: Int = 0
 )
 
@@ -120,11 +151,8 @@ data class StudioProject(
 
     fun effectiveTotalDurationMs(): Long {
         val clips = effectiveVideoClips()
-        val sum = clips.sumOf { clip ->
-            val span = (clip.trimEndRatio - clip.trimStartRatio).coerceIn(0.05f, 1f)
-            (clip.durationMs * span).toLong().coerceAtLeast(500L)
-        }
-        return sum.coerceAtLeast(1000L)
+        val sum = clips.sumOf { it.visibleDurationMs() }
+        return sum.coerceAtLeast(100L)
     }
 
     fun primaryNativeAspectRatio(): Float {
@@ -163,26 +191,24 @@ enum class DockLevel {
     TOOL_DETAIL
 }
 
+// Focused Dubbing-Only Video Tools (Canvas, Filter, PIP, Speed, Split, Delete)
 enum class VideoTool(val title: String, val subtitle: String) {
     CANVAS("Canvas", "Aspect ratio, zoom & crop framing"),
-    VOLUME("Volume", "Clip volume (0-200%) & mute"),
-    TRIM_SPLIT("Trim / Split", "Razor-sharp cut & range"),
-    SPEED("Speed", "0.25x slow-mo to 4.0x fast"),
-    ROTATE_FLIP("Rotate / Flip", "90° turns & mirror flip"),
-    COLOR_CLARITY("Color & Clarity", "GPU sharpness, contrast & tone"),
-    PIP_OVERLAY("PIP Overlay", "Logo or reaction layer"),
-    CAPTIONS("Captions / SRT", "Urdu & English styled subtitles")
+    FILTER("Filter", "Brightness, contrast & saturation"),
+    PIP("PIP", "Overlay / watermark layer"),
+    SPEED("Speed", "0.5x slow-mo to 2.0x fast"),
+    SPLIT("Split", "Cut clip at playhead"),
+    DELETE("Delete", "Remove selected clip")
 }
 
+// Focused Dubbing-Only Audio Tools (Record, Add Audio, Mixer, Enhance, Split, Delete)
 enum class AudioTool(val title: String, val subtitle: String) {
-    ADD_AUDIO("Add Audio", "Device audio list or record"),
-    RECORD_DUB("Record Dub", "Tap or hold lip-sync booth"),
-    CLIP_VOLUME("Volume", "Clip volume (0-200%) & mute"),
-    AUTO_DUCKING("Auto-Ducking", "Keep BGM alive, duck dialogue"),
-    NOISE_REVERB("Noise & Reverb", "Fan cut & room de-reverb"),
-    FIVE_BAND_EQ("5-Band EQ", "Bass, presence & vocal crispness"),
-    COMPRESSOR("Compressor", "Broadcast limiter & punch"),
-    PITCH_FORMANT("Pitch / Voice", "Hero, villain & anime voice shift")
+    RECORD_DUB("Record", "3-2-1 countdown & multi-take booth"),
+    ADD_AUDIO("+ Audio", "Import audio track onto lane"),
+    MIXER("Mixer", "Original & dub volume, mute & ducking"),
+    ENHANCE("Enhance", "Studio DSP, noise gate & voice pitch"),
+    SPLIT("Split", "Split selected audio clip"),
+    DELETE("Delete", "Delete selected audio clip")
 }
 
 enum class ExportFormat(
@@ -193,9 +219,9 @@ enum class ExportFormat(
     val isAudioOutput: Boolean
 ) {
     MP4_VIDEO("MP4 Video", "Hardware H.264 + AAC Studio Master", "mp4", "video/mp4", false),
-    VIDEO_TO_AUDIO_WAV("Video to Audio (WAV)", "Extract & mix lossless 44.1kHz PCM", "wav", "audio/wav", true),
-    VIDEO_TO_AUDIO_M4A("Video to Audio (M4A)", "Extract & mix compressed AAC audio", "m4a", "audio/mp4", true),
-    AUDIO_WAV("WAV Studio Master", "Uncompressed 16-bit PCM audio", "wav", "audio/wav", true),
+    VIDEO_TO_AUDIO_WAV("Mixed Audio (WAV Debug)", "48kHz Stereo Master WAV for audio check", "wav", "audio/wav", true),
+    VIDEO_TO_AUDIO_M4A("Video to Audio (M4A)", "Compressed AAC stereo audio", "m4a", "audio/mp4", true),
+    AUDIO_WAV("WAV Studio Master", "Uncompressed 48kHz Stereo PCM", "wav", "audio/wav", true),
     AUDIO_M4A("M4A AAC Audio", "Compact high-bitrate AAC audio", "m4a", "audio/mp4", true)
 }
 

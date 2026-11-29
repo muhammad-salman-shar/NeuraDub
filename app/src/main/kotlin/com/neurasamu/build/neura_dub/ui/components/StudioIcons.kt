@@ -11,55 +11,57 @@ import androidx.compose.ui.unit.dp
 
 object StudioIcons {
 
-    private fun icon(name: String, block: ImageVector.Builder.() -> Unit): ImageVector {
-        return ImageVector.Builder(
-            name = name,
+    val VideoFilm: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "VideoFilm",
             defaultWidth = 24.dp,
             defaultHeight = 24.dp,
             viewportWidth = 24f,
             viewportHeight = 24f
-        ).apply(block).build()
-    }
-
-    val VideoFilm: ImageVector by lazy {
-        icon("VideoFilm") {
+        ).apply {
             path(
                 stroke = SolidColor(Color.White),
-                strokeLineWidth = 2f,
+                strokeLineWidth = 1.9f,
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round
             ) {
                 moveTo(3f, 6f)
-                lineTo(15f, 6f)
+                horizontalLineTo(15f)
                 arcTo(2f, 2f, 0f, false, true, 17f, 8f)
-                lineTo(17f, 16f)
+                verticalLineTo(16f)
                 arcTo(2f, 2f, 0f, false, true, 15f, 18f)
-                lineTo(3f, 18f)
+                horizontalLineTo(3f)
                 arcTo(2f, 2f, 0f, false, true, 1f, 16f)
-                lineTo(1f, 8f)
+                verticalLineTo(8f)
                 arcTo(2f, 2f, 0f, false, true, 3f, 6f)
                 close()
-                moveTo(17f, 10f)
-                lineTo(23f, 7f)
-                lineTo(23f, 17f)
-                lineTo(17f, 14f)
+                moveTo(17f, 10.5f)
+                lineTo(22.5f, 7.5f)
+                verticalLineTo(16.5f)
+                lineTo(17f, 13.5f)
             }
-        }
+        }.build()
     }
 
     val MicStudio: ImageVector by lazy {
-        icon("MicStudio") {
+        ImageVector.Builder(
+            name = "MicStudio",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
             path(
                 stroke = SolidColor(Color.White),
-                strokeLineWidth = 2f,
+                strokeLineWidth = 1.9f,
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round
             ) {
                 moveTo(12f, 2f)
                 arcTo(3f, 3f, 0f, false, true, 15f, 5f)
-                lineTo(15f, 11f)
+                verticalLineTo(11f)
                 arcTo(3f, 3f, 0f, false, true, 9f, 11f)
-                lineTo(9f, 5f)
+                verticalLineTo(5f)
                 arcTo(3f, 3f, 0f, false, true, 12f, 2f)
                 close()
                 moveTo(19f, 10f)
@@ -71,145 +73,216 @@ object StudioIcons {
                 moveTo(8f, 22f)
                 horizontalLineTo(16f)
             }
-        }
+        }.build()
+    }
+
+    val Play: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "Play",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                fill = SolidColor(Color.White),
+                pathFillType = PathFillType.NonZero
+            ) {
+                moveTo(7f, 5f)
+                lineTo(19f, 12f)
+                lineTo(7f, 19f)
+                close()
+            }
+        }.build()
+    }
+
+    val Pause: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "Pause",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(fill = SolidColor(Color.White)) {
+                moveTo(6f, 5f)
+                horizontalLineTo(10f)
+                verticalLineTo(19f)
+                horizontalLineTo(6f)
+                close()
+                moveTo(14f, 5f)
+                horizontalLineTo(18f)
+                verticalLineTo(19f)
+                horizontalLineTo(14f)
+                close()
+            }
+        }.build()
     }
 
     val BackArrow: ImageVector by lazy {
-        icon("BackArrow") {
+        ImageVector.Builder(
+            name = "BackArrow",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
             path(
                 stroke = SolidColor(Color.White),
-                strokeLineWidth = 2.2f,
+                strokeLineWidth = 2f,
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round
             ) {
                 moveTo(19f, 12f)
                 horizontalLineTo(5f)
-                moveTo(12f, 19f)
+                moveTo(11f, 6f)
                 lineTo(5f, 12f)
-                lineTo(12f, 5f)
+                lineTo(11f, 18f)
             }
-        }
+        }.build()
     }
 
     val ChevronLeft: ImageVector by lazy {
-        icon("ChevronLeft") {
+        ImageVector.Builder(
+            name = "ChevronLeft",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
             path(
                 stroke = SolidColor(Color.White),
                 strokeLineWidth = 2.2f,
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round
             ) {
-                moveTo(15f, 18f)
+                moveTo(15f, 6f)
                 lineTo(9f, 12f)
-                lineTo(15f, 6f)
+                lineTo(15f, 18f)
             }
-        }
+        }.build()
+    }
+
+    val ChevronRight: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "ChevronRight",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2.2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(9f, 6f)
+                lineTo(15f, 12f)
+                lineTo(9f, 18f)
+            }
+        }.build()
     }
 
     val Undo: ImageVector by lazy {
-        icon("Undo") {
+        ImageVector.Builder(
+            name = "Undo",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
             path(
                 stroke = SolidColor(Color.White),
-                strokeLineWidth = 2f,
+                strokeLineWidth = 1.9f,
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round
             ) {
-                moveTo(9f, 14f)
-                lineTo(4f, 9f)
-                lineTo(9f, 4f)
-                moveTo(4f, 9f)
+                moveTo(8f, 7f)
+                lineTo(4f, 11f)
+                lineTo(8f, 15f)
+                moveTo(4f, 11f)
                 horizontalLineTo(14.5f)
-                arcTo(5.5f, 5.5f, 0f, true, true, 14.5f, 20f)
+                arcTo(4.5f, 4.5f, 0f, false, true, 14.5f, 20f)
                 horizontalLineTo(11f)
             }
-        }
+        }.build()
     }
 
     val Redo: ImageVector by lazy {
-        icon("Redo") {
+        ImageVector.Builder(
+            name = "Redo",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
             path(
                 stroke = SolidColor(Color.White),
-                strokeLineWidth = 2f,
+                strokeLineWidth = 1.9f,
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round
             ) {
-                moveTo(15f, 14f)
-                lineTo(20f, 9f)
-                lineTo(15f, 4f)
-                moveTo(20f, 9f)
+                moveTo(16f, 7f)
+                lineTo(20f, 11f)
+                lineTo(16f, 15f)
+                moveTo(20f, 11f)
                 horizontalLineTo(9.5f)
-                arcTo(5.5f, 5.5f, 0f, true, false, 9.5f, 20f)
+                arcTo(4.5f, 4.5f, 0f, false, false, 9.5f, 20f)
                 horizontalLineTo(13f)
             }
-        }
+        }.build()
     }
 
     val ExportUpload: ImageVector by lazy {
-        icon("ExportUpload") {
-            path(
-                stroke = SolidColor(Color.White),
-                strokeLineWidth = 2.1f,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round
-            ) {
-                moveTo(12f, 16f)
-                verticalLineTo(4f)
-                moveTo(7f, 9f)
-                lineTo(12f, 4f)
-                lineTo(17f, 9f)
-                moveTo(4f, 15f)
-                verticalLineTo(19f)
-                arcTo(2f, 2f, 0f, false, false, 6f, 21f)
-                horizontalLineTo(18f)
-                arcTo(2f, 2f, 0f, false, false, 20f, 19f)
-                verticalLineTo(15f)
-            }
-        }
-    }
-
-    val Play: ImageVector by lazy {
-        icon("Play") {
-            path(fill = SolidColor(Color.White), pathFillType = PathFillType.NonZero) {
-                moveTo(6f, 4f)
-                lineTo(20f, 12f)
-                lineTo(6f, 20f)
-                close()
-            }
-        }
-    }
-
-    val Pause: ImageVector by lazy {
-        icon("Pause") {
-            path(fill = SolidColor(Color.White)) {
-                moveTo(6f, 4f)
-                horizontalLineTo(10f)
-                verticalLineTo(20f)
-                horizontalLineTo(6f)
-                close()
-                moveTo(14f, 4f)
-                horizontalLineTo(18f)
-                verticalLineTo(20f)
-                horizontalLineTo(14f)
-                close()
-            }
-        }
-    }
-
-    val Scissors: ImageVector by lazy {
-        icon("Scissors") {
+        ImageVector.Builder(
+            name = "ExportUpload",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
             path(
                 stroke = SolidColor(Color.White),
                 strokeLineWidth = 2f,
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round
             ) {
-                moveTo(6f, 6f)
-                moveTo(8.5f, 6f)
-                arcTo(2.5f, 2.5f, 0f, true, true, 3.5f, 6f)
-                arcTo(2.5f, 2.5f, 0f, true, true, 8.5f, 6f)
-                moveTo(8.5f, 18f)
-                arcTo(2.5f, 2.5f, 0f, true, true, 3.5f, 18f)
-                arcTo(2.5f, 2.5f, 0f, true, true, 8.5f, 18f)
+                moveTo(12f, 15f)
+                verticalLineTo(4f)
+                moveTo(7.5f, 8.5f)
+                lineTo(12f, 4f)
+                lineTo(16.5f, 8.5f)
+                moveTo(4f, 15f)
+                verticalLineTo(18f)
+                arcTo(2f, 2f, 0f, false, false, 6f, 20f)
+                horizontalLineTo(18f)
+                arcTo(2f, 2f, 0f, false, false, 20f, 18f)
+                verticalLineTo(15f)
+            }
+        }.build()
+    }
+
+    val Scissors: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "Scissors",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.8f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(6f, 9f)
+                arcTo(3f, 3f, 0f, true, true, 6f, 3f)
+                arcTo(3f, 3f, 0f, true, true, 6f, 9f)
+                moveTo(6f, 21f)
+                arcTo(3f, 3f, 0f, true, true, 6f, 15f)
+                arcTo(3f, 3f, 0f, true, true, 6f, 21f)
                 moveTo(20f, 4f)
                 lineTo(8.12f, 15.88f)
                 moveTo(14.47f, 14.48f)
@@ -217,14 +290,20 @@ object StudioIcons {
                 moveTo(8.12f, 8.12f)
                 lineTo(12f, 12f)
             }
-        }
+        }.build()
     }
 
     val Sliders: ImageVector by lazy {
-        icon("Sliders") {
+        ImageVector.Builder(
+            name = "Sliders",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
             path(
                 stroke = SolidColor(Color.White),
-                strokeLineWidth = 2f,
+                strokeLineWidth = 1.9f,
                 strokeLineCap = StrokeCap.Round
             ) {
                 moveTo(4f, 21f)
@@ -246,14 +325,20 @@ object StudioIcons {
                 moveTo(17f, 16f)
                 horizontalLineTo(23f)
             }
-        }
+        }.build()
     }
 
     val CropFrame: ImageVector by lazy {
-        icon("CropFrame") {
+        ImageVector.Builder(
+            name = "CropFrame",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
             path(
                 stroke = SolidColor(Color.White),
-                strokeLineWidth = 2f,
+                strokeLineWidth = 1.9f,
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round
             ) {
@@ -266,55 +351,122 @@ object StudioIcons {
                 arcTo(2f, 2f, 0f, false, false, 16f, 6f)
                 horizontalLineTo(2f)
             }
-        }
+        }.build()
+    }
+
+    val SpeedGauge: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "SpeedGauge",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(12f, 14f)
+                lineTo(16f, 10f)
+                moveTo(3.34f, 17f)
+                arcTo(10f, 10f, 0f, true, true, 20.66f, 17f)
+            }
+        }.build()
     }
 
     val RotateIcon: ImageVector by lazy {
-        icon("RotateIcon") {
+        ImageVector.Builder(
+            name = "RotateIcon",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
             path(
                 stroke = SolidColor(Color.White),
-                strokeLineWidth = 2f,
+                strokeLineWidth = 1.9f,
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round
             ) {
                 moveTo(21f, 12f)
                 arcTo(9f, 9f, 0f, true, true, 18.36f, 5.64f)
-                lineTo(21f, 8f)
                 moveTo(21f, 3f)
                 verticalLineTo(8f)
                 horizontalLineTo(16f)
             }
-        }
+        }.build()
     }
 
-    val Waveform: ImageVector by lazy {
-        icon("Waveform") {
+    val LayersPip: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "LayersPip",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
             path(
                 stroke = SolidColor(Color.White),
-                strokeLineWidth = 2.2f,
-                strokeLineCap = StrokeCap.Round
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
             ) {
-                moveTo(3f, 10f)
-                verticalLineTo(14f)
-                moveTo(7f, 6f)
-                verticalLineTo(18f)
-                moveTo(11f, 3f)
-                verticalLineTo(21f)
-                moveTo(15f, 7f)
-                verticalLineTo(17f)
-                moveTo(19f, 5f)
+                moveTo(3f, 5f)
+                horizontalLineTo(21f)
                 verticalLineTo(19f)
-                moveTo(22f, 10f)
-                verticalLineTo(14f)
+                horizontalLineTo(3f)
+                close()
+                moveTo(12f, 11f)
+                horizontalLineTo(19f)
+                verticalLineTo(17f)
+                horizontalLineTo(12f)
+                close()
             }
-        }
+        }.build()
+    }
+
+    val Subtitles: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "Subtitles",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(3f, 5f)
+                horizontalLineTo(21f)
+                verticalLineTo(19f)
+                horizontalLineTo(3f)
+                close()
+                moveTo(7f, 13f)
+                horizontalLineTo(11f)
+                moveTo(14f, 13f)
+                horizontalLineTo(17f)
+                moveTo(7f, 16f)
+                horizontalLineTo(17f)
+            }
+        }.build()
     }
 
     val Trash: ImageVector by lazy {
-        icon("Trash") {
+        ImageVector.Builder(
+            name = "Trash",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
             path(
                 stroke = SolidColor(Color.White),
-                strokeLineWidth = 2f,
+                strokeLineWidth = 1.9f,
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round
             ) {
@@ -322,87 +474,177 @@ object StudioIcons {
                 horizontalLineTo(21f)
                 moveTo(8f, 6f)
                 verticalLineTo(4f)
-                arcTo(1f, 1f, 0f, false, true, 9f, 3f)
-                horizontalLineTo(15f)
-                arcTo(1f, 1f, 0f, false, true, 16f, 4f)
+                horizontalLineTo(16f)
                 verticalLineTo(6f)
-                moveTo(19f, 6f)
-                lineTo(18f, 20f)
-                arcTo(2f, 2f, 0f, false, true, 16f, 22f)
-                horizontalLineTo(8f)
-                arcTo(2f, 2f, 0f, false, true, 6f, 20f)
-                lineTo(5f, 6f)
+                moveTo(6f, 6f)
+                lineTo(7f, 20f)
+                horizontalLineTo(17f)
+                lineTo(18f, 6f)
             }
-        }
+        }.build()
     }
 
-    val LayersPip: ImageVector by lazy {
-        icon("LayersPip") {
+    val Waveform: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "Waveform",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
             path(
                 stroke = SolidColor(Color.White),
-                strokeLineWidth = 2f,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round
+                strokeLineWidth = 2.1f,
+                strokeLineCap = StrokeCap.Round
             ) {
-                moveTo(12f, 2f)
-                lineTo(2f, 7f)
-                lineTo(12f, 12f)
-                lineTo(22f, 7f)
-                close()
-                moveTo(2f, 12f)
-                lineTo(12f, 17f)
-                lineTo(22f, 12f)
-                moveTo(2f, 17f)
-                lineTo(12f, 22f)
-                lineTo(22f, 17f)
-            }
-        }
-    }
-
-    val Subtitles: ImageVector by lazy {
-        icon("Subtitles") {
-            path(
-                stroke = SolidColor(Color.White),
-                strokeLineWidth = 2f,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round
-            ) {
-                moveTo(4f, 5f)
-                horizontalLineTo(20f)
-                arcTo(2f, 2f, 0f, false, true, 22f, 7f)
+                moveTo(4f, 10f)
+                verticalLineTo(14f)
+                moveTo(8f, 6f)
+                verticalLineTo(18f)
+                moveTo(12f, 3f)
+                verticalLineTo(21f)
+                moveTo(16f, 7f)
                 verticalLineTo(17f)
-                arcTo(2f, 2f, 0f, false, true, 20f, 19f)
-                horizontalLineTo(4f)
-                arcTo(2f, 2f, 0f, false, true, 2f, 17f)
-                verticalLineTo(7f)
-                arcTo(2f, 2f, 0f, false, true, 4f, 5f)
-                close()
-                moveTo(6f, 13f)
-                horizontalLineTo(11f)
-                moveTo(14f, 13f)
-                horizontalLineTo(18f)
-                moveTo(6f, 16f)
-                horizontalLineTo(15f)
+                moveTo(20f, 10f)
+                verticalLineTo(14f)
             }
-        }
+        }.build()
     }
 
-    val SpeedGauge: ImageVector by lazy {
-        icon("SpeedGauge") {
+    val VolumeOn: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "VolumeOn",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
             path(
                 stroke = SolidColor(Color.White),
-                strokeLineWidth = 2f,
+                strokeLineWidth = 1.9f,
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(11f, 5f)
+                lineTo(6f, 9f)
+                horizontalLineTo(2f)
+                verticalLineTo(15f)
+                horizontalLineTo(6f)
+                lineTo(11f, 19f)
+                close()
+                moveTo(15.54f, 8.46f)
+                arcTo(5f, 5f, 0f, false, true, 15.54f, 15.54f)
+                moveTo(18.5f, 5.5f)
+                arcTo(9f, 9f, 0f, false, true, 18.5f, 18.5f)
+            }
+        }.build()
+    }
+
+    val VolumeOff: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "VolumeOff",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(11f, 5f)
+                lineTo(6f, 9f)
+                horizontalLineTo(2f)
+                verticalLineTo(15f)
+                horizontalLineTo(6f)
+                lineTo(11f, 19f)
+                close()
+                moveTo(22f, 9f)
+                lineTo(16f, 15f)
+                moveTo(16f, 9f)
+                lineTo(22f, 15f)
+            }
+        }.build()
+    }
+
+    val KeyframeDiamond: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "KeyframeDiamond",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                fill = SolidColor(Color.White)
             ) {
                 moveTo(12f, 4f)
-                arcTo(9f, 9f, 0f, false, true, 21f, 13f)
-                arcTo(9f, 9f, 0f, false, true, 18.36f, 19.36f)
-                moveTo(5.64f, 19.36f)
-                arcTo(9f, 9f, 0f, false, true, 12f, 4f)
-                moveTo(12f, 13f)
-                lineTo(16f, 9f)
+                lineTo(20f, 12f)
+                lineTo(12f, 20f)
+                lineTo(4f, 12f)
+                close()
             }
-        }
+        }.build()
+    }
+
+    val CheckMark: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "CheckMark",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2.4f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(5f, 12.5f)
+                lineTo(9.5f, 17f)
+                lineTo(19f, 7f)
+            }
+        }.build()
+    }
+
+    val Headphones: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "Headphones",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(3f, 18f)
+                verticalLineTo(12f)
+                arcTo(9f, 9f, 0f, false, true, 21f, 12f)
+                verticalLineTo(18f)
+                moveTo(21f, 19f)
+                arcTo(2f, 2f, 0f, false, true, 19f, 21f)
+                horizontalLineTo(18f)
+                arcTo(2f, 2f, 0f, false, true, 16f, 19f)
+                verticalLineTo(16f)
+                arcTo(2f, 2f, 0f, false, true, 18f, 14f)
+                horizontalLineTo(21f)
+                close()
+                moveTo(3f, 19f)
+                arcTo(2f, 2f, 0f, false, false, 5f, 21f)
+                horizontalLineTo(6f)
+                arcTo(2f, 2f, 0f, false, false, 8f, 19f)
+                verticalLineTo(16f)
+                arcTo(2f, 2f, 0f, false, false, 6f, 14f)
+                horizontalLineTo(3f)
+                close()
+            }
+        }.build()
     }
 }

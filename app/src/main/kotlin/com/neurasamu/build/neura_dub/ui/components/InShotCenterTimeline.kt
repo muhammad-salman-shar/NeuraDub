@@ -1,11 +1,14 @@
 package com.neurasamu.build.neura_dub.ui.components
 
 import android.graphics.Bitmap
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -33,9 +36,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -45,8 +48,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -54,32 +60,44 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.neurasamu.build.neura_dub.model.AudioClipItem
 import com.neurasamu.build.neura_dub.model.StudioProject
 import com.neurasamu.build.neura_dub.model.VideoClipItem
 import com.neurasamu.build.neura_dub.ui.theme.StudioRose
 import com.neurasamu.build.neura_dub.ui.theme.StudioSurfaceElevated
 import com.neurasamu.build.neura_dub.ui.theme.StudioViolet
-import com.neurasamu.build.neura_dub.ui.theme.TextMuted
 import com.neurasamu.build.neura_dub.ui.theme.TextSecondary
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
-// Tunable InShot Timeline Constants
+/**
+ * NON-DESTRUCTIVE CURTAIN / REVEAL TRIM DIAGRAM:
+ *
+ *  |<- Left Curtain ->|[======== Visible Window ========]|<- Right Curtain ->|
+ *  0               inPoint                           outPoint          sourceDuration
+ *  [ghost thumbnails] [||  clear video filmstrip   > ] [ghost thumbnails]
+ *
+ * - Full original filmstrip [sourceMinRatio..sourceMaxRatio] NEVER moves, scales, or crops!
+ * - Dragging left handle inward expands Left Curtain (hides start); dragging outward shrinks it (reveals start).
+ * - Dragging right handle inward expands Right Curtain (hides end); dragging outward shrinks it (reveals end).
+ * - On release, if REANCHOR_ON_RELEASE is true, scroll smoothly eases (200ms) so inPoint aligns to center playhead.
+ */
 object InShotTimelineConstants {
     const val PX_PER_SECOND_DP = 64f
     const val FILMSTRIP_HEIGHT_DP = 56
     const val PLUS_BUTTON_SIZE_DP = 46
-    const val MUTE_BUTTON_WIDTH_DP = 48
+    const val MUTE_BUTTON_WIDTH_DP = 52
     const val HANDLE_WIDTH_DP = 18
     const val PLAYHEAD_WIDTH_DP = 3
     const val MIN_CLIP_DURATION_SEC = 0.1f
+    const val SPLIT_DIVIDER_GAP_DP = 3
+    const val REANCHOR_ON_RELEASE = true
     val BG_COLOR = Color(0xFF141414)
+    val CURTAIN_COLOR = Color(0xE0262626) // rgba(38, 38, 38, 0.88)
     val RULER_TEXT_COLOR = Color(0xFF888888)
 }
 
@@ -107,34 +125,79 @@ fun InShotCenterTimeline(
 ) {
     val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
+    val coroutineScope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
 
     val pxPerSecDp = InShotTimelineConstants.PX_PER_SECOND_DP.dp
     val pxPerSec = with(density) { pxPerSecDp.toPx() }.coerceAtLeast(1f)
     val totalDurationSec = (totalDurationMs / 1000f).coerceAtLeast(0.1f)
-    val totalStripWidthDp = (totalDurationSec * InShotTimelineConstants.PX_PER_SECOND_DP).dp
     val totalStripWidthPx = (totalDurationSec * pxPerSec).coerceAtLeast(1f)
 
-    // Guard flag so programmatic scroll during playback NEVER triggers user-seek
     var isProgrammaticScroll by remember { mutableStateOf(false) }
+    var isDraggingTrimHandle by remember { mutableStateOf(false) }
 
     val latestIsPlaying by rememberUpdatedState(isPlaying)
     val latestTotalDurMs by rememberUpdatedState(totalDurationMs)
+    val latestClips by rememberUpdatedState(project.effectiveVideoClips())
     val latestOnUserScrub by rememberUpdatedState(onUserScrubTimeMs)
     val latestOnPause by rememberUpdatedState(onPausePlayback)
 
-    // 1. User Swipe / Scroll -> Update time & live-seek preview video at 60fps
+    // Convert scroll pixel offset into active visible global timeMs (skipping trimmed curtains)
+    fun scrollPxToVisibleGlobalMs(scrollPx: Int): Long {
+        val clips = latestClips
+        var accFullPx = 0f
+        var accVisibleMs = 0L
+        for (c in clips) {
+            val segSourceSec = ((c.sourceMaxRatio - c.sourceMinRatio).coerceIn(0.01f, 1f) * c.durationMs) / 1000f
+            val segFullPx = segSourceSec * pxPerSec
+            val leftCurtainPx = (((c.trimStartRatio - c.sourceMinRatio).coerceAtLeast(0f) * c.durationMs) / 1000f) * pxPerSec
+            val visiblePx = (c.visibleDurationMs() / 1000f) * pxPerSec
+
+            if (scrollPx <= accFullPx + segFullPx || c == clips.last()) {
+                val localPxInSeg = (scrollPx - accFullPx).coerceIn(0f, segFullPx)
+                val visibleOffsetPx = (localPxInSeg - leftCurtainPx).coerceIn(0f, visiblePx)
+                val visibleOffsetMs = ((visibleOffsetPx / pxPerSec) * 1000f).toLong()
+                return (accVisibleMs + visibleOffsetMs).coerceIn(0L, latestTotalDurMs)
+            }
+            accFullPx += segFullPx
+            accVisibleMs += c.visibleDurationMs()
+        }
+        return 0L
+    }
+
+    // Convert visible global timeMs into scroll pixel offset (accounting for left curtains)
+    fun visibleGlobalMsToScrollPx(globalMs: Long): Int {
+        val clips = latestClips
+        var accFullPx = 0f
+        var accVisibleMs = 0L
+        for (c in clips) {
+            val segSourceSec = ((c.sourceMaxRatio - c.sourceMinRatio).coerceIn(0.01f, 1f) * c.durationMs) / 1000f
+            val segFullPx = segSourceSec * pxPerSec
+            val leftCurtainPx = (((c.trimStartRatio - c.sourceMinRatio).coerceAtLeast(0f) * c.durationMs) / 1000f) * pxPerSec
+            val visDurMs = c.visibleDurationMs()
+
+            if (globalMs <= accVisibleMs + visDurMs || c == clips.last()) {
+                val offsetInVisMs = (globalMs - accVisibleMs).coerceIn(0L, visDurMs)
+                val targetPx = accFullPx + leftCurtainPx + ((offsetInVisMs / 1000f) * pxPerSec)
+                return targetPx.roundToInt().coerceAtLeast(0)
+            }
+            accFullPx += segFullPx
+            accVisibleMs += visDurMs
+        }
+        return 0
+    }
+
+    // 1. User Swipe / Scroll -> Update time & live-seek preview video
     LaunchedEffect(scrollState, pxPerSec) {
         snapshotFlow { scrollState.value to scrollState.isScrollInProgress }
             .distinctUntilChanged()
             .collect { (scrollPx, inProgress) ->
-                if (isProgrammaticScroll) return@collect
+                if (isProgrammaticScroll || isDraggingTrimHandle) return@collect
                 if (inProgress && latestIsPlaying) {
                     latestOnPause()
                 }
                 if (inProgress || !latestIsPlaying) {
-                    val timeSec = (scrollPx.toFloat() / pxPerSec).coerceIn(0f, latestTotalDurMs / 1000f)
-                    val targetMs = (timeSec * 1000f).toLong().coerceIn(0L, latestTotalDurMs)
+                    val targetMs = scrollPxToVisibleGlobalMs(scrollPx)
                     latestOnUserScrub(targetMs)
                 }
             }
@@ -143,9 +206,8 @@ fun InShotCenterTimeline(
     // 2. Playback -> Drive scrollState smoothly from hardware clock at 60fps
     val currentTimeMs by currentTimeMsState.collectAsState()
     LaunchedEffect(currentTimeMs, isPlaying, pxPerSec) {
-        if (isPlaying && !scrollState.isScrollInProgress) {
-            val targetScrollPx = ((currentTimeMs / 1000f) * pxPerSec)
-                .roundToInt()
+        if (isPlaying && !scrollState.isScrollInProgress && !isDraggingTrimHandle) {
+            val targetScrollPx = visibleGlobalMsToScrollPx(currentTimeMs)
                 .coerceIn(0, scrollState.maxValue)
             isProgrammaticScroll = true
             try {
@@ -169,6 +231,12 @@ fun InShotCenterTimeline(
         Color(0xFFFFB74D)
     )
 
+    // Full un-cropped source width across all clips so filmstrip thumbnails NEVER shift during trim
+    val fullSourceStripWidthDp = clips.sumOf { c ->
+        val spanSec = ((c.sourceMaxRatio - c.sourceMinRatio).coerceIn(0.01f, 1f) * c.durationMs) / 1000.0
+        (spanSec * InShotTimelineConstants.PX_PER_SECOND_DP).toInt()
+    }.coerceAtLeast(32).dp
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -183,7 +251,6 @@ fun InShotCenterTimeline(
             val leftControlsWidthDp = (InShotTimelineConstants.PLUS_BUTTON_SIZE_DP + InShotTimelineConstants.MUTE_BUTTON_WIDTH_DP + 14).dp
             val startSpacerDp = (halfViewportDp - leftControlsWidthDp).coerceAtLeast(8.dp)
 
-            // Horizontally Scrollable Timeline Track (Filmstrip + Ruler + Stacked Audio Lanes)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -192,7 +259,7 @@ fun InShotCenterTimeline(
             ) {
                 Spacer(modifier = Modifier.width(startSpacerDp))
 
-                // Left Controls: Red-Pink Gradient '+' Button & 'Mute Clip' Button
+                // Left Controls: Red-Pink Gradient '+' Button & Vector 'Mute Clip' Button
                 Row(
                     modifier = Modifier.padding(bottom = 18.dp, end = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -234,10 +301,13 @@ fun InShotCenterTimeline(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center
                     ) {
-                        Text(
-                            text = if (isMuted) "🔇" else "🔊",
-                            fontSize = 14.sp
+                        Icon(
+                            imageVector = if (isMuted) StudioIcons.VolumeOff else StudioIcons.VolumeOn,
+                            contentDescription = if (isMuted) "Unmute" else "Mute Clip",
+                            tint = if (isMuted) StudioRose else Color.White,
+                            modifier = Modifier.size(16.dp)
                         )
+                        Spacer(modifier = Modifier.height(2.dp))
                         Text(
                             text = if (isMuted) "Unmute" else "Mute Clip",
                             style = MaterialTheme.typography.labelSmall,
@@ -248,9 +318,9 @@ fun InShotCenterTimeline(
                     }
                 }
 
-                // Main Scrollable Track Column (Audio Lanes if in Audio mode + Video Filmstrip + Ruler)
+                // Main Scrollable Track Column (Audio Lanes + Non-Destructive Curtain Filmstrip + Ruler)
                 Column(
-                    modifier = Modifier.width(totalStripWidthDp),
+                    modifier = Modifier.width(fullSourceStripWidthDp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     // Stacked Audio Lanes (Only visible in Audio section)
@@ -266,7 +336,7 @@ fun InShotCenterTimeline(
                                 clipsInLane.forEach { ac ->
                                     val isSel = ac.id == selectedAudioClipId
                                     val startDp = ((ac.startMs / 1000f) * InShotTimelineConstants.PX_PER_SECOND_DP).dp
-                                    val widthDp = ((ac.durationMs / 1000f) * InShotTimelineConstants.PX_PER_SECOND_DP)
+                                    val widthDp = ((ac.effectiveDurationMs() / 1000f) * InShotTimelineConstants.PX_PER_SECOND_DP)
                                         .coerceAtLeast(28f).dp
 
                                     Box(
@@ -333,34 +403,54 @@ fun InShotCenterTimeline(
                         }
                     }
 
-                    // Video Filmstrip Clips Row (64dp per second, Tap to Select + Live Trim Handles)
+                    // Video Filmstrip Clips Row with Non-Destructive CURTAIN / REVEAL Trim
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(InShotTimelineConstants.FILMSTRIP_HEIGHT_DP.dp)
-                            .background(Color.Black)
+                            .background(Color.Black),
+                        horizontalArrangement = Arrangement.spacedBy(
+                            if (clips.size > 1) InShotTimelineConstants.SPLIT_DIVIDER_GAP_DP.dp else 0.dp
+                        )
                     ) {
                         clips.forEach { clip ->
-                            val span = (clip.trimEndRatio - clip.trimStartRatio).coerceIn(0.01f, 1f)
-                            val effSec = ((clip.durationMs * span) / 1000f).coerceAtLeast(InShotTimelineConstants.MIN_CLIP_DURATION_SEC)
-                            val clipWidthDp = (effSec * InShotTimelineConstants.PX_PER_SECOND_DP).dp
                             val isSelected = isVideoClipSelected && (clip.id == selectedVideoClipId || clips.size == 1)
 
-                            VideoFilmstripClipBox(
+                            CurtainTrimFilmstripClipBox(
                                 clip = clip,
-                                clipWidthDp = clipWidthDp,
-                                effectiveSec = effSec,
                                 isSelected = isSelected,
                                 showAudioTint = showAudioLanes,
                                 filmstripThumbs = filmstripThumbs,
                                 pxPerSec = pxPerSec,
                                 onTapClip = { onTapVideoClip(clip.id) },
                                 onHandleGrabbed = {
+                                    isDraggingTrimHandle = true
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                     onCommitTrimSnapshot()
                                 },
                                 onLiveTrim = { newStartRatio, newEndRatio, edgeLocalMs ->
                                     onLiveTrimVideoClip(clip.id, newStartRatio, newEndRatio, edgeLocalMs)
+                                },
+                                onHandleReleased = {
+                                    isDraggingTrimHandle = false
+                                    if (InShotTimelineConstants.REANCHOR_ON_RELEASE) {
+                                        val targetScrollPx = visibleGlobalMsToScrollPx(currentTimeMsState.value)
+                                            .coerceIn(0, scrollState.maxValue)
+                                        val delta = (targetScrollPx - scrollState.value).toFloat()
+                                        if (kotlin.math.abs(delta) > 2f) {
+                                            coroutineScope.launch {
+                                                isProgrammaticScroll = true
+                                                try {
+                                                    scrollState.animateScrollBy(
+                                                        value = delta,
+                                                        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing)
+                                                    )
+                                                } finally {
+                                                    isProgrammaticScroll = false
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             )
                         }
@@ -373,7 +463,6 @@ fun InShotCenterTimeline(
                     )
                 }
 
-                // Right 50% Viewport Padding so the last frame can scroll to center playhead
                 Spacer(modifier = Modifier.width(halfViewportDp))
             }
 
@@ -420,42 +509,48 @@ fun InShotCenterTimeline(
 }
 
 @Composable
-private fun VideoFilmstripClipBox(
+private fun CurtainTrimFilmstripClipBox(
     clip: VideoClipItem,
-    clipWidthDp: androidx.compose.ui.unit.Dp,
-    effectiveSec: Float,
     isSelected: Boolean,
     showAudioTint: Boolean,
     filmstripThumbs: List<Bitmap>,
     pxPerSec: Float,
     onTapClip: () -> Unit,
     onHandleGrabbed: () -> Unit,
-    onLiveTrim: (Float, Float, Long) -> Unit
+    onLiveTrim: (Float, Float, Long) -> Unit,
+    onHandleReleased: () -> Unit
 ) {
     val latestClip by rememberUpdatedState(clip)
     val latestOnLiveTrim by rememberUpdatedState(onLiveTrim)
     val latestOnGrab by rememberUpdatedState(onHandleGrabbed)
+    val latestOnRelease by rememberUpdatedState(onHandleReleased)
 
-    var dragAccumPx by remember { mutableFloatStateOf(0f) }
+    // Full un-cropped source segment width: NEVER shrinks or moves during trim!
+    val segSourceSpan = (clip.sourceMaxRatio - clip.sourceMinRatio).coerceIn(0.01f, 1f)
+    val segSourceSec = ((clip.durationMs * segSourceSpan) / 1000f).coerceAtLeast(InShotTimelineConstants.MIN_CLIP_DURATION_SEC)
+    val fullSegWidthDp = (segSourceSec * InShotTimelineConstants.PX_PER_SECOND_DP).dp
+
+    // Curtain widths derived directly from [inPoint, outPoint]
+    val leftCurtainSec = ((clip.trimStartRatio - clip.sourceMinRatio).coerceAtLeast(0f) * clip.durationMs) / 1000f
+    val rightCurtainSec = ((clip.sourceMaxRatio - clip.trimEndRatio).coerceAtLeast(0f) * clip.durationMs) / 1000f
+    val visibleSec = (clip.visibleDurationMs() / 1000f).coerceAtLeast(InShotTimelineConstants.MIN_CLIP_DURATION_SEC)
+
+    val leftCurtainWidthDp = (leftCurtainSec * InShotTimelineConstants.PX_PER_SECOND_DP).dp
+    val rightCurtainWidthDp = (rightCurtainSec * InShotTimelineConstants.PX_PER_SECOND_DP).dp
+    val visibleWindowWidthDp = (visibleSec * InShotTimelineConstants.PX_PER_SECOND_DP).dp
 
     Box(
         modifier = Modifier
-            .width(clipWidthDp)
+            .width(fullSegWidthDp)
             .fillMaxHeight()
-            .clip(RoundedCornerShape(8.dp))
             .background(Color.Black)
-            .border(
-                width = if (isSelected) 3.5.dp else 1.dp,
-                color = if (isSelected) Color.White else Color(0xFF2E2E2E),
-                shape = RoundedCornerShape(8.dp)
-            )
             .pointerInput(clip.id) {
                 detectTapGestures(onTap = { onTapClip() })
             }
     ) {
-        // Filmstrip Thumbnails Row
+        // 1. FIXED FULL FILMSTRIP THUMBNAILS (0 to sourceDuration — 0px shift when dragging handles!)
         Row(modifier = Modifier.fillMaxSize()) {
-            val tileCount = ceil((effectiveSec / 2f).toDouble()).toInt().coerceAtLeast(1)
+            val tileCount = ceil((segSourceSec / 2f).toDouble()).toInt().coerceAtLeast(1)
             for (t in 0 until tileCount) {
                 val bmp = if (filmstripThumbs.isNotEmpty()) {
                     filmstripThumbs[t % filmstripThumbs.size]
@@ -490,106 +585,140 @@ private fun VideoFilmstripClipBox(
             )
         }
 
-        // Top-Right Duration Badge inside selected clip (matching video_3.mp4)
-        if (isSelected) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = 4.dp, end = (InShotTimelineConstants.HANDLE_WIDTH_DP + 4).dp)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(Color.Black.copy(alpha = 0.72f))
-                    .padding(horizontal = 5.dp, vertical = 1.dp)
-            ) {
-                Text(
-                    text = formatInShotTimecode(effectiveSec),
-                    color = Color.White,
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-
-            // LEFT TRIM HANDLE (White rounded bar with '|' icon)
+        // 2. LEFT CURTAIN OVERLAY (Covers [sourceMin, inPoint] with rgba(38,38,38,0.88) ghost effect)
+        if (leftCurtainWidthDp > 0.dp) {
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
-                    .width(InShotTimelineConstants.HANDLE_WIDTH_DP.dp)
+                    .width(leftCurtainWidthDp)
                     .fillMaxHeight()
-                    .clip(RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp))
-                    .background(Color.White)
-                    .pointerInput(clip.id, pxPerSec) {
-                        detectDragGestures(
-                            onDragStart = {
-                                dragAccumPx = 0f
-                                latestOnGrab()
-                            },
-                            onDrag = { change, dragAmount ->
-                                change.consume()
-                                val c = latestClip
-                                val durSec = (c.durationMs / 1000f).coerceAtLeast(0.2f)
-                                val deltaRatio = dragAmount.x / (durSec * pxPerSec)
-                                val minSpanRatio = (InShotTimelineConstants.MIN_CLIP_DURATION_SEC / durSec).coerceIn(0.01f, 0.9f)
-                                val newStart = (c.trimStartRatio + deltaRatio)
-                                    .coerceIn(0f, (c.trimEndRatio - minSpanRatio).coerceAtLeast(0f))
-                                val edgeMs = (newStart * c.durationMs).toLong()
-                                latestOnLiveTrim(newStart, c.trimEndRatio, edgeMs)
-                            }
-                        )
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                Box(
-                    modifier = Modifier
-                        .width(2.5.dp)
-                        .height(18.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(Color(0xFF1E1E1E))
-                )
-            }
+                    .background(InShotTimelineConstants.CURTAIN_COLOR)
+            )
+        }
 
-            // RIGHT TRIM HANDLE (White rounded bar with '>' chevron icon)
+        // 3. RIGHT CURTAIN OVERLAY (Covers [outPoint, sourceMax] with rgba(38,38,38,0.88) ghost effect)
+        if (rightCurtainWidthDp > 0.dp) {
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
-                    .width(InShotTimelineConstants.HANDLE_WIDTH_DP.dp)
+                    .width(rightCurtainWidthDp)
                     .fillMaxHeight()
-                    .clip(RoundedCornerShape(topEnd = 8.dp, bottomEnd = 8.dp))
-                    .background(Color.White)
-                    .pointerInput(clip.id, pxPerSec) {
-                        detectDragGestures(
-                            onDragStart = {
-                                dragAccumPx = 0f
-                                latestOnGrab()
-                            },
-                            onDrag = { change, dragAmount ->
-                                change.consume()
-                                val c = latestClip
-                                val durSec = (c.durationMs / 1000f).coerceAtLeast(0.2f)
-                                val deltaRatio = dragAmount.x / (durSec * pxPerSec)
-                                val minSpanRatio = (InShotTimelineConstants.MIN_CLIP_DURATION_SEC / durSec).coerceIn(0.01f, 0.9f)
-                                val newEnd = (c.trimEndRatio + deltaRatio)
-                                    .coerceIn((c.trimStartRatio + minSpanRatio).coerceAtMost(1f), 1f)
-                                val edgeMs = (newEnd * c.durationMs).toLong()
-                                latestOnLiveTrim(c.trimStartRatio, newEnd, edgeMs)
-                            }
-                        )
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                Canvas(modifier = Modifier.size(8.dp, 14.dp)) {
-                    val path = androidx.compose.ui.graphics.Path().apply {
-                        moveTo(size.width * 0.25f, size.height * 0.15f)
-                        lineTo(size.width * 0.80f, size.height * 0.50f)
-                        lineTo(size.width * 0.25f, size.height * 0.85f)
-                    }
-                    drawPath(
-                        path = path,
-                        color = Color(0xFF1E1E1E),
-                        style = androidx.compose.ui.graphics.drawscope.Stroke(
-                            width = 2.2.dp.toPx(),
-                            cap = StrokeCap.Round,
-                            join = androidx.compose.ui.graphics.StrokeJoin.Round
-                        )
+                    .background(InShotTimelineConstants.CURTAIN_COLOR)
+            )
+        }
+
+        // 4. VISIBLE WINDOW [inPoint, outPoint] WHITE BORDER + HANDLES + DURATION BADGE
+        Box(
+            modifier = Modifier
+                .offset(x = leftCurtainWidthDp)
+                .width(visibleWindowWidthDp)
+                .fillMaxHeight()
+                .clip(RoundedCornerShape(8.dp))
+                .border(
+                    width = if (isSelected) 3.5.dp else 1.dp,
+                    color = if (isSelected) Color.White else Color(0xFF3A3A3A),
+                    shape = RoundedCornerShape(8.dp)
+                )
+        ) {
+            if (isSelected) {
+                // Top-Right Duration Badge inside visible window
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 4.dp, end = (InShotTimelineConstants.HANDLE_WIDTH_DP + 4).dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(Color.Black.copy(alpha = 0.72f))
+                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                ) {
+                    Text(
+                        text = formatInShotTimecode(visibleSec),
+                        color = Color.White,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold
                     )
+                }
+
+                // LEFT CURTAIN HANDLE (Pinned to inner edge of Left Curtain)
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .width(InShotTimelineConstants.HANDLE_WIDTH_DP.dp)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp))
+                        .background(Color.White)
+                        .pointerInput(clip.id, pxPerSec) {
+                            detectDragGestures(
+                                onDragStart = { latestOnGrab() },
+                                onDragEnd = { latestOnRelease() },
+                                onDragCancel = { latestOnRelease() },
+                                onDrag = { change, dragAmount ->
+                                    change.consume()
+                                    val c = latestClip
+                                    val durSec = (c.durationMs / 1000f).coerceAtLeast(0.2f)
+                                    val deltaRatio = dragAmount.x / (durSec * pxPerSec)
+                                    val minSpanRatio = (InShotTimelineConstants.MIN_CLIP_DURATION_SEC / durSec).coerceIn(0.005f, 0.9f)
+                                    val newStart = (c.trimStartRatio + deltaRatio)
+                                        .coerceIn(c.sourceMinRatio, (c.trimEndRatio - minSpanRatio).coerceAtLeast(c.sourceMinRatio))
+                                    val edgeMs = (newStart * c.durationMs).toLong()
+                                    latestOnLiveTrim(newStart, c.trimEndRatio, edgeMs)
+                                }
+                            )
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(2.5.dp)
+                            .height(18.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(Color(0xFF1E1E1E))
+                    )
+                }
+
+                // RIGHT CURTAIN HANDLE (Pinned to inner edge of Right Curtain)
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .width(InShotTimelineConstants.HANDLE_WIDTH_DP.dp)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(topEnd = 8.dp, bottomEnd = 8.dp))
+                        .background(Color.White)
+                        .pointerInput(clip.id, pxPerSec) {
+                            detectDragGestures(
+                                onDragStart = { latestOnGrab() },
+                                onDragEnd = { latestOnRelease() },
+                                onDragCancel = { latestOnRelease() },
+                                onDrag = { change, dragAmount ->
+                                    change.consume()
+                                    val c = latestClip
+                                    val durSec = (c.durationMs / 1000f).coerceAtLeast(0.2f)
+                                    val deltaRatio = dragAmount.x / (durSec * pxPerSec)
+                                    val minSpanRatio = (InShotTimelineConstants.MIN_CLIP_DURATION_SEC / durSec).coerceIn(0.005f, 0.9f)
+                                    val newEnd = (c.trimEndRatio + deltaRatio)
+                                        .coerceIn((c.trimStartRatio + minSpanRatio).coerceAtMost(c.sourceMaxRatio), c.sourceMaxRatio)
+                                    val edgeMs = (newEnd * c.durationMs).toLong()
+                                    latestOnLiveTrim(c.trimStartRatio, newEnd, edgeMs)
+                                }
+                            )
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Canvas(modifier = Modifier.size(8.dp, 14.dp)) {
+                        val path = Path().apply {
+                            moveTo(size.width * 0.25f, size.height * 0.15f)
+                            lineTo(size.width * 0.80f, size.height * 0.50f)
+                            lineTo(size.width * 0.25f, size.height * 0.85f)
+                        }
+                        drawPath(
+                            path = path,
+                            color = Color(0xFF1E1E1E),
+                            style = Stroke(
+                                width = 2.2.dp.toPx(),
+                                cap = StrokeCap.Round,
+                                join = StrokeJoin.Round
+                            )
+                        )
+                    }
                 }
             }
         }

@@ -11,6 +11,7 @@ import com.neurasamu.build.neura_dub.media.StudioExportEngine
 import com.neurasamu.build.neura_dub.model.AudioClipItem
 import com.neurasamu.build.neura_dub.model.AudioTool
 import com.neurasamu.build.neura_dub.model.DockLevel
+import com.neurasamu.build.neura_dub.model.DubTakeOption
 import com.neurasamu.build.neura_dub.model.EditSnapshot
 import com.neurasamu.build.neura_dub.model.ExportFormat
 import com.neurasamu.build.neura_dub.model.ExportResult
@@ -32,6 +33,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.util.UUID
 import javax.inject.Inject
+import kotlin.math.abs
 
 @HiltViewModel
 class StudioViewModel @Inject constructor(
@@ -39,11 +41,17 @@ class StudioViewModel @Inject constructor(
     private val draftRepository: DraftRepository
 ) : ViewModel() {
 
+    companion object {
+        const val RIPPLE_DELETE = true
+        const val MIN_SPLIT_EDGE_MS = 100L
+    }
+
     private val audioRecorder = StudioAudioRecorder(appContext)
     val playbackController = VideoPlaybackController()
 
     private var activeExportJob: Job? = null
     private var debouncedDraftSaveJob: Job? = null
+    private var countdownJob: Job? = null
     private var lastGestureUndoMs: Long = 0L
 
     val drafts: StateFlow<List<StudioProject>> = draftRepository.drafts
@@ -74,6 +82,12 @@ class StudioViewModel @Inject constructor(
 
     private val _currentTimeMs = MutableStateFlow(0L)
     val currentTimeMs: StateFlow<Long> = _currentTimeMs.asStateFlow()
+
+    private val _isPlayerReady = MutableStateFlow(true)
+    val isPlayerReady: StateFlow<Boolean> = _isPlayerReady.asStateFlow()
+
+    private val _countdownSeconds = MutableStateFlow(0)
+    val countdownSeconds: StateFlow<Int> = _countdownSeconds.asStateFlow()
 
     private val _undoStack = MutableStateFlow<List<EditSnapshot>>(emptyList())
     val undoStack: StateFlow<List<EditSnapshot>> = _undoStack.asStateFlow()
@@ -208,12 +222,15 @@ class StudioViewModel @Inject constructor(
     ) {
         activeExportJob?.cancel()
         debouncedDraftSaveJob?.cancel()
+        countdownJob?.cancel()
+        _countdownSeconds.value = 0
         _activeProject.value = project
         _selectedVideoClipId.value = project.effectiveVideoClips().firstOrNull()?.id
         _isVideoClipSelected.value = false
         _selectedAudioClipId.value = project.editState.audioClips.lastOrNull()?.id
         _activeClipIndex.value = 0
         _currentTimeMs.value = 0L
+        _isPlayerReady.value = project.mediaUri.isNullOrBlank()
         _isFullscreenPreview.value = false
 
         if (openRecordBoothImmediately) {
@@ -261,7 +278,10 @@ class StudioViewModel @Inject constructor(
         }
     }
 
-    // InShot Center-Timeline Scrubbing, Clip Tap Selection & Live Trim
+    fun onPlayerReadyChanged(ready: Boolean) {
+        _isPlayerReady.value = ready
+    }
+
     fun userScrubToTimeMs(targetMs: Long) {
         val current = _activeProject.value ?: return
         val totalDur = current.effectiveTotalDurationMs()
@@ -315,17 +335,14 @@ class StudioViewModel @Inject constructor(
         val updatedClips = clips.map { c ->
             if (c.id == clipId) {
                 c.copy(
-                    trimStartRatio = newStartRatio.coerceIn(0f, 0.99f),
-                    trimEndRatio = newEndRatio.coerceIn(0.01f, 1f)
+                    trimStartRatio = newStartRatio.coerceIn(c.sourceMinRatio, c.sourceMaxRatio),
+                    trimEndRatio = newEndRatio.coerceIn(c.sourceMinRatio, c.sourceMaxRatio)
                 )
             } else {
                 c
             }
         }
-        val newTotalDur = updatedClips.sumOf { c ->
-            val span = (c.trimEndRatio - c.trimStartRatio).coerceIn(0.01f, 1f)
-            (c.durationMs * span).toLong().coerceAtLeast(100L)
-        }.coerceAtLeast(100L)
+        val newTotalDur = updatedClips.sumOf { it.visibleDurationMs() }.coerceAtLeast(100L)
 
         val updatedProject = current.copy(
             durationMs = newTotalDur,
@@ -340,6 +357,155 @@ class StudioViewModel @Inject constructor(
         scheduleDebouncedDraftSave(updatedProject)
     }
 
+    /**
+     * Non-Destructive SPLIT at current playhead:
+     * Divides the video clip (and any overlapping audio clip) into two independent
+     * segments sharing the same source URI without copying or re-encoding.
+     */
+    fun canSplitVideoAtPlayhead(): Boolean {
+        val current = _activeProject.value ?: return false
+        val playheadMs = _currentTimeMs.value
+        var accMs = 0L
+        for (c in current.effectiveVideoClips()) {
+            val visDur = c.visibleDurationMs()
+            if (playheadMs >= accMs && playheadMs <= accMs + visDur) {
+                val offset = playheadMs - accMs
+                return offset >= MIN_SPLIT_EDGE_MS && offset <= (visDur - MIN_SPLIT_EDGE_MS)
+            }
+            accMs += visDur
+        }
+        return false
+    }
+
+    fun splitVideoClipAtPlayhead() {
+        val current = _activeProject.value ?: return
+        val playheadMs = _currentTimeMs.value
+        val clips = current.effectiveVideoClips()
+        var accMs = 0L
+        var splitDone = false
+        val newClips = mutableListOf<VideoClipItem>()
+        var newlySelectedId: String? = null
+
+        for (c in clips) {
+            val visDur = c.visibleDurationMs()
+            if (!splitDone && playheadMs >= accMs && playheadMs <= accMs + visDur) {
+                val offsetInVis = playheadMs - accMs
+                if (offsetInVis >= MIN_SPLIT_EDGE_MS && offsetInVis <= (visDur - MIN_SPLIT_EDGE_MS)) {
+                    val splitRatio = (c.trimStartRatio + (offsetInVis.toFloat() / c.durationMs.toFloat()))
+                        .coerceIn(c.trimStartRatio + 0.005f, c.trimEndRatio - 0.005f)
+                    val leftPart = c.copy(
+                        trimEndRatio = splitRatio,
+                        sourceMaxRatio = splitRatio
+                    )
+                    val rightId = UUID.randomUUID().toString()
+                    val rightPart = c.copy(
+                        id = rightId,
+                        label = "${c.label} (2)",
+                        trimStartRatio = splitRatio,
+                        sourceMinRatio = splitRatio
+                    )
+                    newClips.add(leftPart)
+                    newClips.add(rightPart)
+                    newlySelectedId = rightId
+                    splitDone = true
+                } else {
+                    newClips.add(c)
+                }
+            } else {
+                newClips.add(c)
+            }
+            accMs += visDur
+        }
+
+        if (!splitDone) {
+            showBanner("Move playhead at least 0.1s away from clip edges to split")
+            return
+        }
+
+        // Also split any audio clip spanning across playheadMs
+        val updatedAudio = current.editState.audioClips.flatMap { ac ->
+            val effDur = ac.effectiveDurationMs()
+            val relOffset = playheadMs - ac.startMs
+            if (relOffset >= MIN_SPLIT_EDGE_MS && relOffset <= effDur - MIN_SPLIT_EDGE_MS) {
+                val splitAudioRatio = ac.trimStartRatio + (relOffset.toFloat() / ac.durationMs.toFloat())
+                val firstHalf = ac.copy(trimEndRatio = splitAudioRatio)
+                val secondHalf = ac.copy(
+                    id = UUID.randomUUID().toString(),
+                    title = "${ac.title} (2)",
+                    startMs = playheadMs,
+                    trimStartRatio = splitAudioRatio
+                )
+                listOf(firstHalf, secondHalf)
+            } else {
+                listOf(ac)
+            }
+        }
+
+        updateEdit {
+            it.copy(
+                videoClips = newClips,
+                audioClips = updatedAudio
+            )
+        }
+        if (newlySelectedId != null) {
+            _selectedVideoClipId.value = newlySelectedId
+            _isVideoClipSelected.value = true
+        }
+        showBanner("Split clip at playhead")
+    }
+
+    /**
+     * Deletes the selected video clip (Ripple Delete closes the gap automatically).
+     */
+    fun deleteSelectedVideoClip() {
+        val current = _activeProject.value ?: return
+        val clips = current.effectiveVideoClips()
+        if (!_isVideoClipSelected.value || clips.size <= 1) {
+            showBanner(if (clips.size <= 1) "Cannot delete the only remaining video clip" else "Tap a clip first to delete")
+            return
+        }
+        val targetId = _selectedVideoClipId.value ?: return
+        val targetIdx = clips.indexOfFirst { it.id == targetId }
+        if (targetIdx < 0) return
+
+        var deletedStartGlobalMs = 0L
+        for (i in 0 until targetIdx) {
+            deletedStartGlobalMs += clips[i].visibleDurationMs()
+        }
+        val deletedDurMs = clips[targetIdx].visibleDurationMs()
+
+        val remainingClips = clips.filterNot { it.id == targetId }
+        val newTotalDur = remainingClips.sumOf { it.visibleDurationMs() }.coerceAtLeast(100L)
+
+        // Ripple-shift audio clips that started after the deleted segment
+        val updatedAudio = if (RIPPLE_DELETE) {
+            current.editState.audioClips.map { ac ->
+                if (ac.startMs >= deletedStartGlobalMs + deletedDurMs) {
+                    ac.copy(startMs = (ac.startMs - deletedDurMs).coerceAtLeast(0L))
+                } else {
+                    ac
+                }
+            }
+        } else {
+            current.editState.audioClips
+        }
+
+        updateEdit {
+            it.copy(
+                videoClips = remainingClips,
+                audioClips = updatedAudio
+            )
+        }
+        _activeProject.value = _activeProject.value?.copy(durationMs = newTotalDur)
+        _selectedVideoClipId.value = remainingClips.getOrNull(targetIdx.coerceAtMost(remainingClips.lastIndex))?.id
+        _isVideoClipSelected.value = false
+        _activeClipIndex.value = targetIdx.coerceIn(0, remainingClips.lastIndex)
+        if (_currentTimeMs.value > newTotalDur) {
+            _currentTimeMs.value = newTotalDur
+        }
+        showBanner("Clip deleted (Ripple closed gap)")
+    }
+
     fun toggleMuteActiveVideoClip() {
         val current = _activeProject.value ?: return
         val clips = current.effectiveVideoClips()
@@ -352,7 +518,15 @@ class StudioViewModel @Inject constructor(
                 volume = if (!nextMute && it.volume <= 0.01f) 1.0f else it.volume
             )
         }
-        showBanner(if (nextMute) "Clip Muted" else "Clip Unmuted (${(target.volume * 100).toInt()}%)")
+        showBanner(if (nextMute) "Original Video Audio Muted" else "Original Video Audio Unmuted")
+    }
+
+    fun setAllVideoClipsVolume(volume: Float, mute: Boolean) {
+        val current = _activeProject.value ?: return
+        val updatedClips = current.effectiveVideoClips().map { c ->
+            c.copy(volume = volume.coerceIn(0f, 2f), isMuted = mute)
+        }
+        updateEdit { it.copy(videoClips = updatedClips) }
     }
 
     fun selectCanvasPreset(presetId: String, aspectRatioLabel: String) {
@@ -448,10 +622,7 @@ class StudioViewModel @Inject constructor(
         )
         val existing = current.effectiveVideoClips()
         val updatedList = existing + newClip
-        val newTotalDur = updatedList.sumOf { c ->
-            val span = (c.trimEndRatio - c.trimStartRatio).coerceIn(0.01f, 1f)
-            (c.durationMs * span).toLong().coerceAtLeast(100L)
-        }
+        val newTotalDur = updatedList.sumOf { it.visibleDurationMs() }
         updateEdit { it.copy(videoClips = updatedList) }
         _selectedVideoClipId.value = newClip.id
         _isVideoClipSelected.value = true
@@ -500,13 +671,7 @@ class StudioViewModel @Inject constructor(
         if (clipId == null || currentId == clipId) {
             _selectedAudioClipId.value = null
             if (_dockLevel.value == DockLevel.TOOL_DETAIL &&
-                _activeAudioTool.value in listOf(
-                    AudioTool.CLIP_VOLUME,
-                    AudioTool.NOISE_REVERB,
-                    AudioTool.FIVE_BAND_EQ,
-                    AudioTool.COMPRESSOR,
-                    AudioTool.PITCH_FORMANT
-                )
+                _activeAudioTool.value in listOf(AudioTool.MIXER, AudioTool.ENHANCE)
             ) {
                 _activeAudioTool.value = null
                 _dockLevel.value = DockLevel.AUDIO_TOOLS
@@ -515,6 +680,32 @@ class StudioViewModel @Inject constructor(
             _selectedAudioClipId.value = clipId
             _isVideoClipSelected.value = false
         }
+    }
+
+    fun selectDubTake(clipId: String, takeIndex: Int) {
+        val current = _activeProject.value ?: return
+        val updatedClips = current.editState.audioClips.map { ac ->
+            if (ac.id == clipId && takeIndex in ac.takes.indices) {
+                val chosen = ac.takes[takeIndex]
+                ac.copy(
+                    activeTakeIndex = takeIndex,
+                    title = chosen.label,
+                    sourcePathOrUri = chosen.wavPath,
+                    durationMs = chosen.durationMs,
+                    trimStartRatio = 0f,
+                    trimEndRatio = 1f,
+                    waveformPeaks = chosen.waveformPeaks
+                )
+            } else {
+                ac
+            }
+        }
+        updateEdit { it.copy(audioClips = updatedClips) }
+        showBanner("Switched to Take ${takeIndex + 1}")
+    }
+
+    fun setMicLatencyOffsetMs(offsetMs: Int) {
+        updateEdit { it.copy(micLatencyOffsetMs = offsetMs.coerceIn(-300, 300)) }
     }
 
     fun moveAudioClip(clipId: String, deltaRatio: Float) {
@@ -544,18 +735,20 @@ class StudioViewModel @Inject constructor(
         val target = current.editState.audioClips.find { it.id == selId } ?: return
         val playheadMs = _currentTimeMs.value
 
+        val effDur = target.effectiveDurationMs()
         val relOffset = playheadMs - target.startMs
-        if (relOffset <= 200L || relOffset >= target.durationMs - 200L) {
+        if (relOffset < MIN_SPLIT_EDGE_MS || relOffset > effDur - MIN_SPLIT_EDGE_MS) {
             showBanner("Move playhead inside the selected audio clip to split")
             return
         }
 
-        val firstHalf = target.copy(durationMs = relOffset)
+        val splitRatio = target.trimStartRatio + (relOffset.toFloat() / target.durationMs.toFloat())
+        val firstHalf = target.copy(trimEndRatio = splitRatio)
         val secondHalf = target.copy(
             id = UUID.randomUUID().toString(),
             title = "${target.title} (2)",
             startMs = playheadMs,
-            durationMs = target.durationMs - relOffset,
+            trimStartRatio = splitRatio,
             laneIndex = target.laneIndex + 1
         )
         val newList = current.editState.audioClips.flatMap { ac ->
@@ -624,19 +817,31 @@ class StudioViewModel @Inject constructor(
     }
 
     fun selectVideoTool(tool: VideoTool) {
-        _selectedAudioClipId.value = null
-        _activeVideoTool.value = tool
-        _activeAudioTool.value = null
-        _dockLevel.value = DockLevel.TOOL_DETAIL
+        when (tool) {
+            VideoTool.SPLIT -> splitVideoClipAtPlayhead()
+            VideoTool.DELETE -> deleteSelectedVideoClip()
+            else -> {
+                _selectedAudioClipId.value = null
+                _activeVideoTool.value = tool
+                _activeAudioTool.value = null
+                _dockLevel.value = DockLevel.TOOL_DETAIL
+            }
+        }
     }
 
     fun selectAudioTool(tool: AudioTool) {
-        if (tool == AudioTool.CLIP_VOLUME && _selectedAudioClipId.value == null) {
-            _selectedAudioClipId.value = _activeProject.value?.editState?.audioClips?.lastOrNull()?.id
+        when (tool) {
+            AudioTool.SPLIT -> splitSelectedAudioClipAtPlayhead()
+            AudioTool.DELETE -> deleteSelectedAudioClip()
+            else -> {
+                if (tool == AudioTool.MIXER && _selectedAudioClipId.value == null) {
+                    _selectedAudioClipId.value = _activeProject.value?.editState?.audioClips?.lastOrNull()?.id
+                }
+                _activeAudioTool.value = tool
+                _activeVideoTool.value = null
+                _dockLevel.value = DockLevel.TOOL_DETAIL
+            }
         }
-        _activeAudioTool.value = tool
-        _activeVideoTool.value = null
-        _dockLevel.value = DockLevel.TOOL_DETAIL
     }
 
     fun navigateDockBack(): Boolean {
@@ -681,6 +886,8 @@ class StudioViewModel @Inject constructor(
     }
 
     fun requestTopLeftExit() {
+        countdownJob?.cancel()
+        _countdownSeconds.value = 0
         if (_isRecordingDub.value) {
             stopDubRecording()
         }
@@ -715,6 +922,8 @@ class StudioViewModel @Inject constructor(
     }
 
     fun autoSaveOnBackground() {
+        countdownJob?.cancel()
+        _countdownSeconds.value = 0
         if (_isRecordingDub.value) {
             stopDubRecording()
         }
@@ -838,10 +1047,7 @@ class StudioViewModel @Inject constructor(
                 c
             }
         }
-        val newTotal = updatedClips.sumOf { c ->
-            val span = (c.trimEndRatio - c.trimStartRatio).coerceIn(0.01f, 1f)
-            (c.durationMs * span).toLong().coerceAtLeast(100L)
-        }
+        val newTotal = updatedClips.sumOf { it.visibleDurationMs() }
         _activeProject.value = current.copy(
             durationMs = newTotal,
             editState = current.editState.copy(videoClips = updatedClips)
@@ -868,11 +1074,29 @@ class StudioViewModel @Inject constructor(
 
     private var recordingStartPlayheadMs: Long = 0L
 
-    fun startDubRecording() {
+    fun startDubRecordingWithCountdown() {
+        if (_isRecordingDub.value || _countdownSeconds.value > 0) return
+        _isPlaying.value = false
+        countdownJob?.cancel()
+        countdownJob = viewModelScope.launch {
+            for (sec in 3 downTo 1) {
+                _countdownSeconds.value = sec
+                delay(650L)
+            }
+            _countdownSeconds.value = 0
+            startDubRecordingImmediate()
+        }
+    }
+
+    fun startDubRecordingImmediate() {
         val current = _activeProject.value ?: return
+        countdownJob?.cancel()
+        _countdownSeconds.value = 0
         if (_isRecordingDub.value) return
 
-        recordingStartPlayheadMs = _currentTimeMs.value
+        val latencyOffset = current.editState.micLatencyOffsetMs.toLong()
+        recordingStartPlayheadMs = (_currentTimeMs.value - latencyOffset).coerceAtLeast(0L)
+
         val started = audioRecorder.startRecording(
             projectId = current.id,
             scope = viewModelScope,
@@ -892,6 +1116,8 @@ class StudioViewModel @Inject constructor(
     }
 
     fun stopDubRecording() {
+        countdownJob?.cancel()
+        _countdownSeconds.value = 0
         if (!_isRecordingDub.value) return
         _isRecordingDub.value = false
         _isPlaying.value = false
@@ -902,36 +1128,100 @@ class StudioViewModel @Inject constructor(
             val current = _activeProject.value ?: return@launch
             if (savedPath != null) {
                 val (wavDurMs, peaks) = MediaMetadataHelper.extractWavPeaks(savedPath)
-                val nextLane = (current.editState.audioClips.maxOfOrNull { it.laneIndex } ?: -1) + 1
                 val takeNum = current.editState.dubTakeCount + 1
-                val newDubClip = AudioClipItem(
-                    id = UUID.randomUUID().toString(),
-                    title = String.format("%02d • Voice Dub", takeNum),
-                    sourcePathOrUri = savedPath,
-                    isUri = false,
-                    startMs = recordingStartPlayheadMs,
-                    durationMs = wavDurMs,
-                    laneIndex = nextLane,
-                    enhanceEngineEnabled = current.editState.enhanceEngineEnabled,
-                    voicePreset = current.editState.voicePreset,
-                    noiseGate = current.editState.noiseGate,
-                    deReverb = current.editState.deReverb,
-                    eqBass = current.editState.eqBass,
-                    eqPresence = current.editState.eqPresence,
-                    compressorDrive = current.editState.compressorDrive,
-                    pitchSemitones = current.editState.pitchSemitones,
-                    waveformPeaks = peaks
-                )
-                updateEdit {
-                    it.copy(
-                        dubTakeCount = takeNum,
-                        latestDubWavPath = savedPath,
-                        audioClips = it.audioClips + newDubClip
-                    )
+
+                // Check if user recorded another take at the same timeline position (within 400ms)
+                val existingSameSpot = current.editState.audioClips.find { ac ->
+                    !ac.isUri && abs(ac.startMs - recordingStartPlayheadMs) <= 400L
                 }
-                _selectedAudioClipId.value = newDubClip.id
-                userScrubToTimeMs(recordingStartPlayheadMs)
-                showBanner("Recorded Dub #${String.format("%02d", takeNum)} (${String.format("%.1fs", wavDurMs / 1000f)})")
+
+                if (existingSameSpot != null) {
+                    val existingTakes = existingSameSpot.takes.ifEmpty {
+                        listOf(
+                            DubTakeOption(
+                                takeId = UUID.randomUUID().toString(),
+                                label = "Take 1",
+                                wavPath = existingSameSpot.sourcePathOrUri,
+                                durationMs = existingSameSpot.durationMs,
+                                waveformPeaks = existingSameSpot.waveformPeaks
+                            )
+                        )
+                    }
+                    val newTakeIndex = existingTakes.size
+                    val newTake = DubTakeOption(
+                        takeId = UUID.randomUUID().toString(),
+                        label = "Take ${newTakeIndex + 1}",
+                        wavPath = savedPath,
+                        durationMs = wavDurMs,
+                        waveformPeaks = peaks
+                    )
+                    val updatedTakes = existingTakes + newTake
+                    val updatedClips = current.editState.audioClips.map { ac ->
+                        if (ac.id == existingSameSpot.id) {
+                            ac.copy(
+                                title = newTake.label,
+                                sourcePathOrUri = savedPath,
+                                durationMs = wavDurMs,
+                                trimStartRatio = 0f,
+                                trimEndRatio = 1f,
+                                waveformPeaks = peaks,
+                                takes = updatedTakes,
+                                activeTakeIndex = newTakeIndex
+                            )
+                        } else {
+                            ac
+                        }
+                    }
+                    updateEdit {
+                        it.copy(
+                            dubTakeCount = takeNum,
+                            latestDubWavPath = savedPath,
+                            audioClips = updatedClips
+                        )
+                    }
+                    _selectedAudioClipId.value = existingSameSpot.id
+                    userScrubToTimeMs(recordingStartPlayheadMs)
+                    showBanner("Saved ${newTake.label} (${String.format("%.1fs", wavDurMs / 1000f)})")
+                } else {
+                    val nextLane = (current.editState.audioClips.maxOfOrNull { it.laneIndex } ?: -1) + 1
+                    val firstTake = DubTakeOption(
+                        takeId = UUID.randomUUID().toString(),
+                        label = "Take 1",
+                        wavPath = savedPath,
+                        durationMs = wavDurMs,
+                        waveformPeaks = peaks
+                    )
+                    val newDubClip = AudioClipItem(
+                        id = UUID.randomUUID().toString(),
+                        title = String.format("%02d • Take 1", takeNum),
+                        sourcePathOrUri = savedPath,
+                        isUri = false,
+                        startMs = recordingStartPlayheadMs,
+                        durationMs = wavDurMs,
+                        laneIndex = nextLane,
+                        enhanceEngineEnabled = current.editState.enhanceEngineEnabled,
+                        voicePreset = current.editState.voicePreset,
+                        noiseGate = current.editState.noiseGate,
+                        deReverb = current.editState.deReverb,
+                        eqBass = current.editState.eqBass,
+                        eqPresence = current.editState.eqPresence,
+                        compressorDrive = current.editState.compressorDrive,
+                        pitchSemitones = current.editState.pitchSemitones,
+                        waveformPeaks = peaks,
+                        takes = listOf(firstTake),
+                        activeTakeIndex = 0
+                    )
+                    updateEdit {
+                        it.copy(
+                            dubTakeCount = takeNum,
+                            latestDubWavPath = savedPath,
+                            audioClips = it.audioClips + newDubClip
+                        )
+                    }
+                    _selectedAudioClipId.value = newDubClip.id
+                    userScrubToTimeMs(recordingStartPlayheadMs)
+                    showBanner("Recorded Dub #${String.format("%02d", takeNum)} (${String.format("%.1fs", wavDurMs / 1000f)})")
+                }
             } else {
                 showBanner("Recording too short — hold or speak longer")
             }
@@ -943,6 +1233,8 @@ class StudioViewModel @Inject constructor(
     }
 
     fun openExportSheet() {
+        countdownJob?.cancel()
+        _countdownSeconds.value = 0
         if (_isRecordingDub.value) stopDubRecording()
         _isPlaying.value = false
         val current = _activeProject.value
@@ -993,7 +1285,7 @@ class StudioViewModel @Inject constructor(
         _showExportSheet.value = false
         _isExportScreenOpen.value = true
         _exportProgress.value = 0.02f
-        _exportStageMessage.value = "Starting hardware export..."
+        _exportStageMessage.value = "Starting 48kHz stereo hardware export..."
         _exportResult.value = null
         _exportError.value = null
 

@@ -8,6 +8,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.SurfaceTexture
+import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaExtractor
@@ -53,11 +54,46 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.math.tanh
 
 object StudioExportEngine {
 
-    private const val SAMPLE_RATE = 44100
+    // Master Export Audio Format: 48,000 Hz Stereo (2 channels)
+    private const val MASTER_SAMPLE_RATE = 48000
+    private const val MASTER_CHANNELS = 2
     private const val TIMEOUT_US = 10_000L
+
+    /**
+     * Calculates accurate estimated output file size in bytes for live UI preview.
+     */
+    fun estimateOutputFileSizeBytes(
+        project: StudioProject,
+        settings: ExportSettings
+    ): Long {
+        val durSec = (project.effectiveTotalDurationMs() / 1000.0) /
+            project.editState.playbackSpeed.coerceIn(0.25f, 4.0f)
+        val safeSec = durSec.coerceAtLeast(0.5)
+
+        if (settings.format.isAudioOutput) {
+            return if (settings.format == ExportFormat.VIDEO_TO_AUDIO_WAV || settings.format == ExportFormat.AUDIO_WAV) {
+                // 48kHz * 2 channels * 2 bytes/sample = 192,000 bytes/sec
+                (safeSec * MASTER_SAMPLE_RATE * MASTER_CHANNELS * 2).toLong() + 44L
+            } else {
+                // 192 kbps AAC = 24,000 bytes/sec
+                (safeSec * 24_000.0).toLong() + 4096L
+            }
+        }
+
+        val (w, h) = computeAlignedDimensions(
+            canvasRatio = project.resolvedCanvasAspectRatio(),
+            targetHeight = settings.resolutionHeight
+        )
+        val targetFps = settings.fps.coerceIn(24, 120)
+        val videoBitrate = (w * h * targetFps * 0.14f).toLong().coerceIn(250_000L, 28_000_000L)
+        val audioBitrate = 192_000L
+        val totalBitsPerSec = videoBitrate + audioBitrate
+        return ((safeSec * totalBitsPerSec) / 8.0).toLong() + 16_384L
+    }
 
     suspend fun exportProject(
         context: Context,
@@ -77,26 +113,27 @@ object StudioExportEngine {
         val tempOutFile = File(exportWorkDir, finalFileName)
         if (tempOutFile.exists()) tempOutFile.delete()
 
-        onProgress(0.04f, "Preparing multi-track audio mix & studio DSP...")
+        onProgress(0.04f, "Rendering 48kHz stereo float32 master audio...")
         currentCoroutineContext().ensureActive()
 
-        val mixedPcm = buildMixedPcmTrack(
+        // Interleaved 48kHz Stereo 16-bit PCM (length = frames * 2)
+        val interleavedStereoPcm = buildMixedStereo48kPcm(
             context = context,
             project = project,
             state = state,
-            onSubProgress = { p -> onProgress(0.04f + p * 0.24f, "Mixing BGM & stacked voice lanes...") }
+            onSubProgress = { p -> onProgress(0.04f + p * 0.24f, "Mixing original + dubbed tracks (48kHz)...") }
         )
         currentCoroutineContext().ensureActive()
 
         if (settings.format.isAudioOutput) {
             if (settings.format == ExportFormat.VIDEO_TO_AUDIO_WAV || settings.format == ExportFormat.AUDIO_WAV) {
-                onProgress(0.55f, "Writing lossless 16-bit PCM WAV...")
-                writePcmToWavFile(tempOutFile, mixedPcm, SAMPLE_RATE)
+                onProgress(0.55f, "Writing 48kHz Stereo 16-bit WAV...")
+                writeStereoPcmToWavFile(tempOutFile, interleavedStereoPcm, MASTER_SAMPLE_RATE, MASTER_CHANNELS)
                 onProgress(0.88f, "Publishing WAV to Music/SaMuDub...")
             } else {
-                onProgress(0.45f, "Encoding hardware AAC (M4A)...")
-                encodePcmToAacM4a(tempOutFile, mixedPcm, SAMPLE_RATE) { p ->
-                    onProgress(0.45f + p * 0.43f, "Encoding hardware AAC (${(p * 100).roundToInt()}%)...")
+                onProgress(0.45f, "Encoding 48kHz Stereo AAC (M4A)...")
+                encodeStereoPcmToAacM4a(tempOutFile, interleavedStereoPcm, MASTER_SAMPLE_RATE, MASTER_CHANNELS) { p ->
+                    onProgress(0.45f + p * 0.43f, "Encoding AAC (${(p * 100).roundToInt()}%)...")
                 }
                 onProgress(0.90f, "Publishing M4A to Music/SaMuDub...")
             }
@@ -109,13 +146,14 @@ object StudioExportEngine {
                 isVideo = false
             )
             onProgress(1.0f, "Export complete!")
-            val durationMs = ((mixedPcm.size.toLong() * 1000L) / SAMPLE_RATE).coerceAtLeast(1000L)
+            val totalFrames = interleavedStereoPcm.size / MASTER_CHANNELS
+            val durationMs = ((totalFrames.toLong() * 1000L) / MASTER_SAMPLE_RATE).coerceAtLeast(500L)
             return@withContext ExportResult(
                 outputUriString = savedUri.toString(),
                 fileName = finalFileName,
                 displayLocation = "Music/SaMuDub/$finalFileName",
                 format = settings.format,
-                resolutionLabel = "44.1kHz Studio Audio",
+                resolutionLabel = "48kHz Stereo Studio Audio",
                 fps = 0,
                 fileSizeBytes = tempOutFile.length(),
                 durationMs = durationMs,
@@ -128,7 +166,7 @@ object StudioExportEngine {
             )
             val targetFps = settings.fps.coerceIn(24, 120)
 
-            onProgress(0.30f, "Initializing hardware H.264 encoder (${outWidth}x${outHeight} @ ${targetFps}fps)...")
+            onProgress(0.30f, "Encoding H.264 + 48kHz Stereo AAC (${outWidth}x${outHeight})...")
 
             val primaryVideoUri = project.effectiveVideoClips().firstOrNull { !it.uriString.isNullOrBlank() }?.uriString
                 ?: project.mediaUri
@@ -139,7 +177,7 @@ object StudioExportEngine {
                     sourceUri = Uri.parse(primaryVideoUri),
                     project = project,
                     state = state,
-                    mixedPcm = mixedPcm,
+                    interleavedPcm = interleavedStereoPcm,
                     outFile = tempOutFile,
                     outWidth = outWidth,
                     outHeight = outHeight,
@@ -155,7 +193,7 @@ object StudioExportEngine {
                 renderStudioStageToMp4(
                     project = project,
                     state = state,
-                    mixedPcm = mixedPcm,
+                    interleavedPcm = interleavedStereoPcm,
                     outFile = tempOutFile,
                     outWidth = outWidth,
                     outHeight = outHeight,
@@ -180,7 +218,7 @@ object StudioExportEngine {
             onProgress(1.0f, "Export complete!")
 
             val resLabel = if (settings.resolutionHeight >= 1440) "2K (1440p)" else "${settings.resolutionHeight}p"
-            val totalDurMs = (project.effectiveTotalDurationMs() / state.playbackSpeed).toLong().coerceAtLeast(1000L)
+            val totalDurMs = (project.effectiveTotalDurationMs() / state.playbackSpeed).toLong().coerceAtLeast(500L)
 
             return@withContext ExportResult(
                 outputUriString = savedUri.toString(),
@@ -217,22 +255,28 @@ object StudioExportEngine {
         }
     }
 
-    private suspend fun buildMixedPcmTrack(
+    /**
+     * Master 48,000 Hz Stereo Float32 Mixing Pipeline:
+     * - Properly handles both ENCODING_PCM_16BIT and ENCODING_PCM_FLOAT from MediaCodec
+     * - Linearly resamples any source sample rate (44.1k, 48k, 22.05k) to 48kHz stereo
+     * - Applies non-destructive clip trims, per-clip gains, smart auto-ducking & tanh limiter
+     */
+    private suspend fun buildMixedStereo48kPcm(
         context: Context,
         project: StudioProject,
         state: EditSnapshot,
         onSubProgress: (Float) -> Unit
     ): ShortArray {
         val totalDurationSec = ((project.effectiveTotalDurationMs() / 1000f) / state.playbackSpeed)
-            .coerceIn(1f, 300f)
-        val targetSamples = (totalDurationSec * SAMPLE_RATE).toInt().coerceAtLeast(SAMPLE_RATE)
+            .coerceIn(0.5f, 300f)
+        val targetFrames = (totalDurationSec * MASTER_SAMPLE_RATE).toInt().coerceAtLeast(MASTER_SAMPLE_RATE / 2)
 
-        // Decode original audio across all joined video clips honoring each clip's Volume & Mute
-        val baseSegments = mutableListOf<ShortArray>()
+        // 1. Decode & concatenate original audio from all joined/split video clips in Float32 Stereo 48kHz
+        val baseSegments = mutableListOf<FloatArray>()
         for (clip in project.effectiveVideoClips()) {
             val uriStr = clip.uriString ?: continue
             try {
-                val seg = decodeUriAudioToMono44k(
+                val segStereoFloat = decodeUriAudioToStereo48kFloat(
                     context = context,
                     uri = Uri.parse(uriStr),
                     trimStartRatio = clip.trimStartRatio,
@@ -241,18 +285,19 @@ object StudioExportEngine {
                     playbackSpeed = state.playbackSpeed,
                     onProgress = { p -> onSubProgress(p * 0.55f) }
                 )
-                if (seg != null && seg.isNotEmpty()) {
+                if (segStereoFloat != null && segStereoFloat.isNotEmpty()) {
                     val clipGain = if (clip.isMuted) 0f else clip.volume.coerceIn(0f, 2f)
-                    val scaledSeg = ShortArray(seg.size) { idx ->
-                        (seg[idx] * clipGain).roundToInt().coerceIn(-32767, 32767).toShort()
+                    for (i in segStereoFloat.indices) {
+                        segStereoFloat[i] *= clipGain
                     }
-                    baseSegments.add(scaledSeg)
+                    baseSegments.add(segStereoFloat)
                 }
             } catch (_: Exception) {
             }
         }
-        val basePcm: ShortArray? = if (baseSegments.isNotEmpty()) {
-            val combined = ShortArray(baseSegments.sumOf { it.size })
+
+        val baseStereoFloat: FloatArray? = if (baseSegments.isNotEmpty()) {
+            val combined = FloatArray(baseSegments.sumOf { it.size })
             var cursor = 0
             for (seg in baseSegments) {
                 System.arraycopy(seg, 0, combined, cursor, seg.size)
@@ -264,19 +309,20 @@ object StudioExportEngine {
         }
         onSubProgress(0.60f)
 
-        // Build mixed voice buffer from all stacked AudioClipItems
-        var maxEndSample = max(targetSamples, basePcm?.size ?: 0)
-        val renderedClips = mutableListOf<Triple<Int, Float, ShortArray>>()
+        // 2. Decode & render all dub/audio clips into 48kHz Stereo Float32
+        var maxEndFrame = max(targetFrames, (baseStereoFloat?.size ?: 0) / MASTER_CHANNELS)
+        val renderedClips = mutableListOf<Triple<Int, Float, FloatArray>>()
 
         for (ac in state.audioClips) {
-            val startSample = ((ac.startMs / 1000.0) * SAMPLE_RATE).toInt().coerceAtLeast(0)
-            val pcm: ShortArray? = if (ac.isUri) {
+            val offsetStartMs = (ac.startMs + state.micLatencyOffsetMs).coerceAtLeast(0L)
+            val startFrame = ((offsetStartMs / 1000.0) * MASTER_SAMPLE_RATE).toInt().coerceAtLeast(0)
+            val stereoFloat: FloatArray? = if (ac.isUri) {
                 try {
-                    decodeUriAudioToMono44k(
+                    decodeUriAudioToStereo48kFloat(
                         context = context,
                         uri = Uri.parse(ac.sourcePathOrUri),
-                        trimStartRatio = 0f,
-                        trimEndRatio = 1f,
+                        trimStartRatio = ac.trimStartRatio,
+                        trimEndRatio = ac.trimEndRatio,
                         totalDurationMs = ac.durationMs,
                         playbackSpeed = 1f,
                         onProgress = {}
@@ -297,37 +343,45 @@ object StudioExportEngine {
                 )
                 val processedWav = StudioDspEngine.renderProcessedWav(context, ac.sourcePathOrUri, clipSnapshot)
                 if (processedWav != null && processedWav.exists() && processedWav.length() > 44L) {
-                    readWavFileToMono44k(processedWav)
+                    readWavFileToStereo48kFloat(processedWav, ac.trimStartRatio, ac.trimEndRatio)
                 } else {
                     null
                 }
             }
-            if (pcm != null && pcm.isNotEmpty()) {
-                val effClipGain = if (ac.isMuted) 0f else ac.volume.coerceIn(0f, 2f)
-                renderedClips.add(Triple(startSample, effClipGain, pcm))
-                maxEndSample = max(maxEndSample, startSample + pcm.size)
+            if (stereoFloat != null && stereoFloat.isNotEmpty()) {
+                val effGain = if (ac.isMuted) 0f else ac.volume.coerceIn(0f, 2f)
+                renderedClips.add(Triple(startFrame, effGain, stereoFloat))
+                val clipFrames = stereoFloat.size / MASTER_CHANNELS
+                maxEndFrame = max(maxEndFrame, startFrame + clipFrames)
             }
         }
 
-        val voiceMixFloat = FloatArray(maxEndSample)
-        for ((startIdx, gain, pcm) in renderedClips) {
-            for (j in pcm.indices) {
-                val dst = startIdx + j
-                if (dst < voiceMixFloat.size) {
-                    voiceMixFloat[dst] += pcm[j].toFloat() * gain
+        val voiceMixStereo = FloatArray(maxEndFrame * MASTER_CHANNELS)
+        for ((startFrame, gain, buf) in renderedClips) {
+            val clipFrames = buf.size / MASTER_CHANNELS
+            for (f in 0 until clipFrames) {
+                val dstBase = (startFrame + f) * MASTER_CHANNELS
+                val srcBase = f * MASTER_CHANNELS
+                if (dstBase + 1 < voiceMixStereo.size) {
+                    voiceMixStereo[dstBase] += buf[srcBase] * gain
+                    voiceMixStereo[dstBase + 1] += buf[srcBase + 1] * gain
                 }
             }
         }
         onSubProgress(0.85f)
 
-        val mixed = ShortArray(maxEndSample)
+        // 3. Final Headroom Mix + Smart Auto-Ducking + Soft Limiter -> Interleaved 16-bit Stereo PCM
+        val interleavedOut = ShortArray(maxEndFrame * MASTER_CHANNELS)
         val baseSuppression = (state.vocalSuppression * 0.65f).coerceIn(0f, 0.90f)
         val duckStrength = state.autoDucking.coerceIn(0f, 1f)
         var voiceEnv = 0f
 
-        for (i in 0 until maxEndSample) {
-            val rawVoice = voiceMixFloat[i]
-            val absNorm = abs(rawVoice) / 32768f
+        for (f in 0 until maxEndFrame) {
+            val idxL = f * 2
+            val idxR = idxL + 1
+            val vL = voiceMixStereo[idxL]
+            val vR = voiceMixStereo[idxR]
+            val absNorm = max(abs(vL), abs(vR))
 
             voiceEnv = if (absNorm > voiceEnv) {
                 voiceEnv + 0.015f * (absNorm - voiceEnv)
@@ -339,15 +393,21 @@ object StudioExportEngine {
             val dynamicDuck = speechActivity * duckStrength * 0.85f
             val bgGain = ((1f - baseSuppression) * (1f - dynamicDuck)).coerceIn(0.04f, 1f)
 
-            val bgSample = if (basePcm != null && i < basePcm.size) basePcm[i] * bgGain else 0f
-            val sum = (bgSample + rawVoice).roundToInt().coerceIn(-32767, 32767)
-            mixed[i] = sum.toShort()
+            val bgL = if (baseStereoFloat != null && idxL < baseStereoFloat.size) baseStereoFloat[idxL] * bgGain else 0f
+            val bgR = if (baseStereoFloat != null && idxR < baseStereoFloat.size) baseStereoFloat[idxR] * bgGain else 0f
+
+            // Soft limiter tanh prevents clipping distortion when summing multiple loud tracks
+            val outL = tanh((bgL + vL) * 0.92f).coerceIn(-0.99f, 0.99f)
+            val outR = tanh((bgR + vR) * 0.92f).coerceIn(-0.99f, 0.99f)
+
+            interleavedOut[idxL] = (outL * 32767f).roundToInt().coerceIn(-32767, 32767).toShort()
+            interleavedOut[idxR] = (outR * 32767f).roundToInt().coerceIn(-32767, 32767).toShort()
         }
         onSubProgress(1.0f)
-        return mixed
+        return interleavedOut
     }
 
-    private fun decodeUriAudioToMono44k(
+    private fun decodeUriAudioToStereo48kFloat(
         context: Context,
         uri: Uri,
         trimStartRatio: Float,
@@ -355,7 +415,7 @@ object StudioExportEngine {
         totalDurationMs: Long,
         playbackSpeed: Float,
         onProgress: (Float) -> Unit
-    ): ShortArray? {
+    ): FloatArray? {
         val extractor = MediaExtractor()
         var decoder: MediaCodec? = null
         try {
@@ -375,19 +435,20 @@ object StudioExportEngine {
 
             extractor.selectTrack(audioTrackIndex)
             val mime = trackFormat.getString(MediaFormat.KEY_MIME) ?: return null
-            val srcSampleRate = if (trackFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+            var srcSampleRate = if (trackFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
                 trackFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
             } else {
-                SAMPLE_RATE
+                MASTER_SAMPLE_RATE
             }
-            val srcChannels = if (trackFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+            var srcChannels = if (trackFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
                 trackFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
             } else {
                 1
             }
+            var pcmEncoding = AudioFormat.ENCODING_PCM_16BIT
 
             val startUs = (trimStartRatio * totalDurationMs * 1000L).toLong().coerceAtLeast(0L)
-            val endUs = (trimEndRatio * totalDurationMs * 1000L).toLong().coerceAtLeast(startUs + 500_000L)
+            val endUs = (trimEndRatio * totalDurationMs * 1000L).toLong().coerceAtLeast(startUs + 100_000L)
             if (startUs > 0L) {
                 extractor.seekTo(startUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
             }
@@ -402,7 +463,7 @@ object StudioExportEngine {
             var outputDone = false
             var safetyCycles = 0
 
-            while (!outputDone && safetyCycles < 25_000) {
+            while (!outputDone && safetyCycles < 30_000) {
                 safetyCycles++
                 if (!inputDone) {
                     val inIdx = decoder.dequeueInputBuffer(TIMEOUT_US)
@@ -425,7 +486,18 @@ object StudioExportEngine {
                 }
 
                 val outIdx = decoder.dequeueOutputBuffer(bufferInfo, TIMEOUT_US)
-                if (outIdx >= 0) {
+                if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    val outFmt = decoder.outputFormat
+                    if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                        srcSampleRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                    }
+                    if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                        srcChannels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && outFmt.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                        pcmEncoding = outFmt.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                    }
+                } else if (outIdx >= 0) {
                     val outBuf = decoder.getOutputBuffer(outIdx)
                     if (outBuf != null && bufferInfo.size > 0 && bufferInfo.presentationTimeUs >= startUs) {
                         val chunk = ByteArray(bufferInfo.size)
@@ -442,28 +514,61 @@ object StudioExportEngine {
             }
 
             val rawBytes = pcmOut.toByteArray()
-            if (rawBytes.size < 4) return null
+            if (rawBytes.size < 8) return null
 
-            val totalFrames = rawBytes.size / (2 * srcChannels)
-            val monoSrc = ShortArray(totalFrames)
-            for (f in 0 until totalFrames) {
-                var acc = 0
-                for (c in 0 until srcChannels) {
-                    val byteIdx = (f * srcChannels + c) * 2
-                    val lo = rawBytes[byteIdx].toInt() and 0xFF
-                    val hi = rawBytes[byteIdx + 1].toInt()
-                    acc += ((hi shl 8) or lo).toShort().toInt()
+            val isFloatPcm = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
+                pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT)
+            val bytesPerSample = if (isFloatPcm) 4 else 2
+            val totalFrames = rawBytes.size / (bytesPerSample * srcChannels)
+            if (totalFrames <= 1) return null
+
+            val srcLeft = FloatArray(totalFrames)
+            val srcRight = FloatArray(totalFrames)
+
+            if (isFloatPcm) {
+                val fb = ByteBuffer.wrap(rawBytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
+                for (f in 0 until totalFrames) {
+                    val base = f * srcChannels
+                    val l = fb.get(base).coerceIn(-1f, 1f)
+                    val r = if (srcChannels > 1) fb.get(base + 1).coerceIn(-1f, 1f) else l
+                    srcLeft[f] = l
+                    srcRight[f] = r
                 }
-                monoSrc[f] = (acc / srcChannels).toShort()
+            } else {
+                for (f in 0 until totalFrames) {
+                    val baseL = (f * srcChannels) * 2
+                    val loL = rawBytes[baseL].toInt() and 0xFF
+                    val hiL = rawBytes[baseL + 1].toInt()
+                    val l = (((hiL shl 8) or loL).toShort().toFloat() / 32768f).coerceIn(-1f, 1f)
+
+                    val r = if (srcChannels > 1) {
+                        val baseR = baseL + 2
+                        val loR = rawBytes[baseR].toInt() and 0xFF
+                        val hiR = rawBytes[baseR + 1].toInt()
+                        (((hiR shl 8) or loR).toShort().toFloat() / 32768f).coerceIn(-1f, 1f)
+                    } else {
+                        l
+                    }
+                    srcLeft[f] = l
+                    srcRight[f] = r
+                }
             }
 
+            // Linearly resample to 48,000 Hz Stereo
             val effectiveRate = srcSampleRate * playbackSpeed.coerceIn(0.25f, 4.0f)
-            val ratio = effectiveRate / SAMPLE_RATE.toFloat()
-            val outLen = (monoSrc.size / ratio).toInt().coerceAtLeast(1)
-            return ShortArray(outLen) { idx ->
-                val srcPos = (idx * ratio).toInt().coerceIn(0, monoSrc.size - 1)
-                monoSrc[srcPos]
+            val step = effectiveRate / MASTER_SAMPLE_RATE.toFloat()
+            val outFrames = (totalFrames / step).toInt().coerceAtLeast(1)
+            val stereo48k = FloatArray(outFrames * MASTER_CHANNELS)
+
+            for (i in 0 until outFrames) {
+                val exactPos = i * step
+                val idx0 = exactPos.toInt().coerceIn(0, totalFrames - 1)
+                val idx1 = (idx0 + 1).coerceIn(0, totalFrames - 1)
+                val frac = exactPos - idx0
+                stereo48k[i * 2] = srcLeft[idx0] + frac * (srcLeft[idx1] - srcLeft[idx0])
+                stereo48k[i * 2 + 1] = srcRight[idx0] + frac * (srcRight[idx1] - srcRight[idx0])
             }
+            return stereo48k
         } finally {
             try {
                 decoder?.stop()
@@ -480,32 +585,70 @@ object StudioExportEngine {
         }
     }
 
-    private fun readWavFileToMono44k(wavFile: File): ShortArray? {
+    private fun readWavFileToStereo48kFloat(
+        wavFile: File,
+        trimStartRatio: Float,
+        trimEndRatio: Float
+    ): FloatArray? {
         val bytes = wavFile.readBytes()
         if (bytes.size <= 44) return null
         val srcSampleRate = ((bytes[24].toInt() and 0xFF) or
             ((bytes[25].toInt() and 0xFF) shl 8) or
             ((bytes[26].toInt() and 0xFF) shl 16) or
-            ((bytes[27].toInt() and 0xFF) shl 24)).takeIf { it in 8000..96000 } ?: SAMPLE_RATE
-        val sampleCount = (bytes.size - 44) / 2
-        val raw = ShortArray(sampleCount) { i ->
-            val base = 44 + i * 2
+            ((bytes[27].toInt() and 0xFF) shl 24)).takeIf { it in 8000..96000 } ?: 44100
+        val srcChannels = ((bytes[22].toInt() and 0xFF) or ((bytes[23].toInt() and 0xFF) shl 8))
+            .coerceIn(1, 2)
+
+        val totalFrames = (bytes.size - 44) / (2 * srcChannels)
+        if (totalFrames <= 1) return null
+
+        val startFrame = (trimStartRatio.coerceIn(0f, 0.99f) * totalFrames).toInt()
+        val endFrame = (trimEndRatio.coerceIn(0.01f, 1f) * totalFrames).toInt().coerceAtLeast(startFrame + 1)
+        val spanFrames = endFrame - startFrame
+
+        val srcMonoOrL = FloatArray(spanFrames)
+        val srcR = FloatArray(spanFrames)
+        for (i in 0 until spanFrames) {
+            val f = startFrame + i
+            val base = 44 + f * 2 * srcChannels
             val lo = bytes[base].toInt() and 0xFF
             val hi = bytes[base + 1].toInt()
-            ((hi shl 8) or lo).toShort()
+            val l = (((hi shl 8) or lo).toShort().toFloat() / 32768f).coerceIn(-1f, 1f)
+            val r = if (srcChannels > 1 && base + 3 < bytes.size) {
+                val loR = bytes[base + 2].toInt() and 0xFF
+                val hiR = bytes[base + 3].toInt()
+                (((hiR shl 8) or loR).toShort().toFloat() / 32768f).coerceIn(-1f, 1f)
+            } else {
+                l
+            }
+            srcMonoOrL[i] = l
+            srcR[i] = r
         }
-        if (srcSampleRate == SAMPLE_RATE) return raw
-        val ratio = srcSampleRate.toFloat() / SAMPLE_RATE.toFloat()
-        val outLen = (raw.size / ratio).toInt().coerceAtLeast(1)
-        return ShortArray(outLen) { i ->
-            raw[(i * ratio).toInt().coerceIn(0, raw.size - 1)]
+
+        val step = srcSampleRate.toFloat() / MASTER_SAMPLE_RATE.toFloat()
+        val outFrames = (spanFrames / step).toInt().coerceAtLeast(1)
+        val stereo48k = FloatArray(outFrames * MASTER_CHANNELS)
+        for (i in 0 until outFrames) {
+            val exactPos = i * step
+            val idx0 = exactPos.toInt().coerceIn(0, spanFrames - 1)
+            val idx1 = (idx0 + 1).coerceIn(0, spanFrames - 1)
+            val frac = exactPos - idx0
+            stereo48k[i * 2] = srcMonoOrL[idx0] + frac * (srcMonoOrL[idx1] - srcMonoOrL[idx0])
+            stereo48k[i * 2 + 1] = srcR[idx0] + frac * (srcR[idx1] - srcR[idx0])
         }
+        return stereo48k
     }
 
-    private fun writePcmToWavFile(outFile: File, pcm: ShortArray, sampleRate: Int) {
-        val audioByteLen = pcm.size * 2L
+    private fun writeStereoPcmToWavFile(
+        outFile: File,
+        interleavedPcm: ShortArray,
+        sampleRate: Int,
+        channels: Int
+    ) {
+        val audioByteLen = interleavedPcm.size * 2L
         val totalDataLen = audioByteLen + 36L
-        val byteRate = sampleRate * 2L
+        val blockAlign = channels * 2
+        val byteRate = sampleRate.toLong() * blockAlign
         val header = ByteArray(44)
 
         header[0] = 'R'.code.toByte(); header[1] = 'I'.code.toByte()
@@ -518,7 +661,9 @@ object StudioExportEngine {
         header[10] = 'V'.code.toByte(); header[11] = 'E'.code.toByte()
         header[12] = 'f'.code.toByte(); header[13] = 'm'.code.toByte()
         header[14] = 't'.code.toByte(); header[15] = ' '.code.toByte()
-        header[16] = 16; header[20] = 1; header[22] = 1
+        header[16] = 16; header[20] = 1
+        header[22] = (channels and 0xff).toByte()
+        header[23] = ((channels shr 8) and 0xff).toByte()
         header[24] = (sampleRate and 0xff).toByte()
         header[25] = ((sampleRate shr 8) and 0xff).toByte()
         header[26] = ((sampleRate shr 16) and 0xff).toByte()
@@ -527,7 +672,9 @@ object StudioExportEngine {
         header[29] = ((byteRate shr 8) and 0xff).toByte()
         header[30] = ((byteRate shr 16) and 0xff).toByte()
         header[31] = ((byteRate shr 24) and 0xff).toByte()
-        header[32] = 2; header[34] = 16
+        header[32] = (blockAlign and 0xff).toByte()
+        header[33] = ((blockAlign shr 8) and 0xff).toByte()
+        header[34] = 16
         header[36] = 'd'.code.toByte(); header[37] = 'a'.code.toByte()
         header[38] = 't'.code.toByte(); header[39] = 'a'.code.toByte()
         header[40] = (audioByteLen and 0xff).toByte()
@@ -535,9 +682,9 @@ object StudioExportEngine {
         header[42] = ((audioByteLen shr 16) and 0xff).toByte()
         header[43] = ((audioByteLen shr 24) and 0xff).toByte()
 
-        val pcmBytes = ByteArray(pcm.size * 2)
-        for (i in pcm.indices) {
-            val s = pcm[i].toInt()
+        val pcmBytes = ByteArray(interleavedPcm.size * 2)
+        for (i in interleavedPcm.indices) {
+            val s = interleavedPcm[i].toInt()
             pcmBytes[i * 2] = (s and 0xFF).toByte()
             pcmBytes[i * 2 + 1] = ((s shr 8) and 0xFF).toByte()
         }
@@ -549,20 +696,21 @@ object StudioExportEngine {
         }
     }
 
-    private fun encodePcmToAacM4a(
+    private fun encodeStereoPcmToAacM4a(
         outFile: File,
-        pcm: ShortArray,
+        interleavedPcm: ShortArray,
         sampleRate: Int,
+        channels: Int,
         onProgress: (Float) -> Unit
     ) {
         val muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
         var encoder: MediaCodec? = null
         var muxerStarted = false
         try {
-            val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, sampleRate, 1).apply {
+            val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, sampleRate, channels).apply {
                 setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
                 setInteger(MediaFormat.KEY_BIT_RATE, 192_000)
-                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
+                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 32768)
             }
             encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
             encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
@@ -573,7 +721,7 @@ object StudioExportEngine {
             var sampleCursor = 0
             var inputDone = false
             var outputDone = false
-            val chunkSamples = 1024
+            val chunkSamples = 2048
 
             while (!outputDone) {
                 if (!inputDone) {
@@ -582,21 +730,21 @@ object StudioExportEngine {
                         val inBuf = encoder.getInputBuffer(inIdx)
                         if (inBuf != null) {
                             inBuf.clear()
-                            if (sampleCursor >= pcm.size) {
-                                val ptsUs = (sampleCursor.toLong() * 1_000_000L) / sampleRate
+                            val framePos = sampleCursor / channels
+                            val ptsUs = (framePos.toLong() * 1_000_000L) / sampleRate
+                            if (sampleCursor >= interleavedPcm.size) {
                                 encoder.queueInputBuffer(inIdx, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                                 inputDone = true
                             } else {
-                                val count = min(chunkSamples, pcm.size - sampleCursor)
-                                val ptsUs = (sampleCursor.toLong() * 1_000_000L) / sampleRate
+                                val count = min(chunkSamples, interleavedPcm.size - sampleCursor)
                                 for (i in 0 until count) {
-                                    val s = pcm[sampleCursor + i].toInt()
+                                    val s = interleavedPcm[sampleCursor + i].toInt()
                                     inBuf.put((s and 0xFF).toByte())
                                     inBuf.put(((s shr 8) and 0xFF).toByte())
                                 }
                                 sampleCursor += count
                                 encoder.queueInputBuffer(inIdx, 0, count * 2, ptsUs, 0)
-                                onProgress((sampleCursor.toFloat() / max(1, pcm.size)).coerceIn(0f, 1f))
+                                onProgress((sampleCursor.toFloat() / max(1, interleavedPcm.size)).coerceIn(0f, 1f))
                             }
                         }
                     }
@@ -651,7 +799,7 @@ object StudioExportEngine {
         sourceUri: Uri,
         project: StudioProject,
         state: EditSnapshot,
-        mixedPcm: ShortArray,
+        interleavedPcm: ShortArray,
         outFile: File,
         outWidth: Int,
         outHeight: Int,
@@ -683,14 +831,19 @@ object StudioExportEngine {
                 }
             }
             if (videoTrackIdx < 0 || inVideoFormat == null) {
-                renderStudioStageToMp4(project, state, mixedPcm, outFile, outWidth, outHeight, targetFps, onProgress)
+                renderStudioStageToMp4(project, state, interleavedPcm, outFile, outWidth, outHeight, targetFps, onProgress)
                 return
             }
 
             extractor.selectTrack(videoTrackIdx)
-            val totalDurationUs = (project.durationMs * 1000L).coerceAtLeast(1_000_000L)
-            val startUs = (state.trimStartRatio * totalDurationUs).toLong().coerceAtLeast(0L)
-            val endUs = (state.trimEndRatio * totalDurationUs).toLong().coerceAtLeast(startUs + 500_000L)
+            val firstClip = project.effectiveVideoClips().firstOrNull()
+            val clipDurMs = firstClip?.durationMs ?: project.durationMs
+            val trimStart = firstClip?.trimStartRatio ?: state.trimStartRatio
+            val trimEnd = firstClip?.trimEndRatio ?: state.trimEndRatio
+
+            val totalDurationUs = (clipDurMs * 1000L).coerceAtLeast(500_000L)
+            val startUs = (trimStart * totalDurationUs).toLong().coerceAtLeast(0L)
+            val endUs = (trimEnd * totalDurationUs).toLong().coerceAtLeast(startUs + 100_000L)
             if (startUs > 0L) {
                 extractor.seekTo(startUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
             }
@@ -708,7 +861,6 @@ object StudioExportEngine {
             val encoderInputSurface = videoEncoder.createInputSurface()
             videoEncoder.start()
 
-            val firstClip = project.effectiveVideoClips().firstOrNull()
             val srcVideoRatio = firstClip?.nativeAspectRatio() ?: (16f / 9f)
             eglHelper = EglInputSurfaceHelper(encoderInputSurface, outWidth, outHeight)
             eglHelper.makeCurrent()
@@ -733,10 +885,14 @@ object StudioExportEngine {
             videoDecoder.configure(inVideoFormat, decoderOutputSurface, null, 0)
             videoDecoder.start()
 
-            val outAudioFormat = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, SAMPLE_RATE, 1).apply {
+            val outAudioFormat = MediaFormat.createAudioFormat(
+                MediaFormat.MIMETYPE_AUDIO_AAC,
+                MASTER_SAMPLE_RATE,
+                MASTER_CHANNELS
+            ).apply {
                 setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
                 setInteger(MediaFormat.KEY_BIT_RATE, 192_000)
-                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
+                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 32768)
             }
             audioEncoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
             audioEncoder.configure(outAudioFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
@@ -832,15 +988,15 @@ object StudioExportEngine {
                         val inBuf = audioEncoder.getInputBuffer(inIdx)
                         if (inBuf != null) {
                             inBuf.clear()
-                            if (audioSampleCursor >= mixedPcm.size) {
-                                val ptsUs = (audioSampleCursor.toLong() * 1_000_000L) / SAMPLE_RATE
+                            val framePos = audioSampleCursor / MASTER_CHANNELS
+                            val ptsUs = (framePos.toLong() * 1_000_000L) / MASTER_SAMPLE_RATE
+                            if (audioSampleCursor >= interleavedPcm.size) {
                                 audioEncoder.queueInputBuffer(inIdx, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                                 audInputDone = true
                             } else {
-                                val count = min(1024, mixedPcm.size - audioSampleCursor)
-                                val ptsUs = (audioSampleCursor.toLong() * 1_000_000L) / SAMPLE_RATE
+                                val count = min(2048, interleavedPcm.size - audioSampleCursor)
                                 for (i in 0 until count) {
-                                    val s = mixedPcm[audioSampleCursor + i].toInt()
+                                    val s = interleavedPcm[audioSampleCursor + i].toInt()
                                     inBuf.put((s and 0xFF).toByte())
                                     inBuf.put(((s shr 8) and 0xFF).toByte())
                                 }
@@ -964,7 +1120,7 @@ object StudioExportEngine {
     private fun renderStudioStageToMp4(
         project: StudioProject,
         state: EditSnapshot,
-        mixedPcm: ShortArray,
+        interleavedPcm: ShortArray,
         outFile: File,
         outWidth: Int,
         outHeight: Int,
@@ -994,10 +1150,14 @@ object StudioExportEngine {
             eglHelper.makeCurrent()
             val bmpRenderer = BitmapFrameGlRenderer()
 
-            val outAudioFormat = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, SAMPLE_RATE, 1).apply {
+            val outAudioFormat = MediaFormat.createAudioFormat(
+                MediaFormat.MIMETYPE_AUDIO_AAC,
+                MASTER_SAMPLE_RATE,
+                MASTER_CHANNELS
+            ).apply {
                 setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
                 setInteger(MediaFormat.KEY_BIT_RATE, 192_000)
-                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
+                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 32768)
             }
             audioEncoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
             audioEncoder.configure(outAudioFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
@@ -1009,7 +1169,8 @@ object StudioExportEngine {
             var pendingVideoFormat: MediaFormat? = null
             var pendingAudioFormat: MediaFormat? = null
 
-            val totalSec = (mixedPcm.size.toFloat() / SAMPLE_RATE.toFloat()).coerceIn(1f, 120f)
+            val totalFramesAudio = interleavedPcm.size / MASTER_CHANNELS
+            val totalSec = (totalFramesAudio.toFloat() / MASTER_SAMPLE_RATE.toFloat()).coerceIn(0.5f, 120f)
             val totalFrames = (totalSec * targetFps).toInt().coerceAtLeast(targetFps)
             val frameBmp = Bitmap.createBitmap(outWidth, outHeight, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(frameBmp)
@@ -1070,15 +1231,15 @@ object StudioExportEngine {
                         val inBuf = audioEncoder.getInputBuffer(inIdx)
                         if (inBuf != null) {
                             inBuf.clear()
-                            if (audioSampleCursor >= mixedPcm.size) {
-                                val ptsUs = (audioSampleCursor.toLong() * 1_000_000L) / SAMPLE_RATE
+                            val framePos = audioSampleCursor / MASTER_CHANNELS
+                            val ptsUs = (framePos.toLong() * 1_000_000L) / MASTER_SAMPLE_RATE
+                            if (audioSampleCursor >= interleavedPcm.size) {
                                 audioEncoder.queueInputBuffer(inIdx, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                                 audInputDone = true
                             } else {
-                                val count = min(1024, mixedPcm.size - audioSampleCursor)
-                                val ptsUs = (audioSampleCursor.toLong() * 1_000_000L) / SAMPLE_RATE
+                                val count = min(2048, interleavedPcm.size - audioSampleCursor)
                                 for (i in 0 until count) {
-                                    val s = mixedPcm[audioSampleCursor + i].toInt()
+                                    val s = interleavedPcm[audioSampleCursor + i].toInt()
                                     inBuf.put((s and 0xFF).toByte())
                                     inBuf.put(((s shr 8) and 0xFF).toByte())
                                 }
@@ -1312,7 +1473,6 @@ object StudioExportEngine {
             val outRatio = (width.toFloat() / height.coerceAtLeast(1).toFloat()).coerceIn(0.25f, 4.0f)
             val safeVidRatio = sourceVideoRatio.coerceIn(0.25f, 4.0f)
 
-            // Zero-stretch center-crop + user Canvas Zoom & Pan (Black outside when zoomed out!)
             val fillScaleX = if (safeVidRatio > outRatio) (safeVidRatio / outRatio) else 1.0f
             val fillScaleY = if (safeVidRatio < outRatio) (outRatio / safeVidRatio) else 1.0f
             val userZoom = state.canvasZoom.coerceIn(0.25f, 4.0f)
