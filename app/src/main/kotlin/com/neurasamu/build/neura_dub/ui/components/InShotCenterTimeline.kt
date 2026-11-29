@@ -74,7 +74,7 @@ import kotlinx.coroutines.launch
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
-/**
+/*
  * NON-DESTRUCTIVE CURTAIN / REVEAL TRIM DIAGRAM:
  *
  *  |<- Left Curtain ->|[======== Visible Window ========]|<- Right Curtain ->|
