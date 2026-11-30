@@ -14,7 +14,7 @@ object AudioTimelineConstants {
     const val LONG_PRESS_DRAG_MS: Long = 250L
     const val MIN_CLIP_DURATION_MS: Long = 100L
     const val MIN_SPLIT_EDGE_MS: Long = 100L
-    const val MAX_AUDIO_TRACKS: Int = 8
+    const val MAX_AUDIO_TRACKS: Int = 5
     const val MAX_VISIBLE_TRACKS_BEFORE_SCROLL: Int = 3
     const val AUDIO_TRACK_HEIGHT_DP: Int = 42
     const val AUDIO_TRACK_SPACING_DP: Int = 4
@@ -602,4 +602,19 @@ class AudioEditSheetSession(
     }
 
     fun discardSnapshot(): EditSnapshot = initialSnapshot
+
+    fun reorderVideoClips(
+        clips: List<VideoClipItem>,
+        fromIndex: Int,
+        toIndex: Int
+    ): List<VideoClipItem> {
+        if (fromIndex !in clips.indices || toIndex !in clips.indices || fromIndex == toIndex) {
+            return clips
+        }
+        val mutable = clips.toMutableList()
+        val moved = mutable.removeAt(fromIndex)
+        mutable.add(toIndex, moved)
+        return mutable
+    }
+
 }

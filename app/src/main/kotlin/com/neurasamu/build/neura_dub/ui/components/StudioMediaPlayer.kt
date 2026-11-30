@@ -244,37 +244,21 @@ fun StudioVideoSurfacePlayer(
                     preparedMp.setVolume(0f, 0f)
                     playbackController.attach(preparedMp, isReady = true)
 
-                    // 150ms muted hardware decoder warm-up -> pause -> seek to start
+                    // Immediate zero-stall seek to current playhead onPrepared (no start/pause race!)
                     try {
-                        preparedMp.start()
+                        val initialGlobalMs = getCurrentGlobalTimeMs()
+                        val effTrimStart = (activeClip.trimStartRatio * realDur).toInt().coerceAtLeast(0)
+                        val effTrimEnd = (activeClip.trimEndRatio * realDur).toInt().coerceAtLeast(effTrimStart + 100)
+                        val initialLocalMs = (effTrimStart + ((initialGlobalMs - latestClipStartMs) * latestClipSpeed).toInt())
+                            .coerceIn(effTrimStart, effTrimEnd)
+                        if (initialLocalMs > 0) {
+                            playbackController.seekLocalMsCoalesced(initialLocalMs)
+                        }
                     } catch (_: Exception) {
                     }
-                    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                        try {
-                            if (!latestIsPlaying && preparedMp.isPlaying) {
-                                preparedMp.pause()
-                            }
-                            preparedMp.setVolume(0f, 0f)
-                            val initialGlobalMs = getCurrentGlobalTimeMs()
-                            val effTrimStart = (activeClip.trimStartRatio * realDur).toInt().coerceAtLeast(0)
-                            val effTrimEnd = (activeClip.trimEndRatio * realDur).toInt().coerceAtLeast(effTrimStart + 100)
-                            val initialLocalMs = (effTrimStart + ((initialGlobalMs - latestClipStartMs) * latestClipSpeed).toInt())
-                                .coerceIn(effTrimStart, effTrimEnd)
-                            playbackController.seekLocalMsCoalesced(initialLocalMs)
-
-                            val readyMs = (System.currentTimeMillis() - loadStartMs).coerceAtLeast(ttffMs)
-                            isPrepared = true
-                            latestOnReady(true)
-                            latestOnPerf(ttffMs, readyMs, 0, playbackController.totalSeekCount, 16.6f, 0L)
-
-                            if (latestIsPlaying && !preparedMp.isPlaying) {
-                                preparedMp.start()
-                            }
-                        } catch (_: Exception) {
-                            isPrepared = true
-                            latestOnReady(true)
-                        }
-                    }, SyncEngineConstants.WARMUP_DURATION_MS)
+                    isPrepared = true
+                    latestOnReady(true)
+                    latestOnPerf(ttffMs, ttffMs, 0, playbackController.totalSeekCount, 16.6f, 0L)
                 }
                 mp.setOnCompletionListener {
                     if (latestSafeIndex < latestClips.lastIndex) {
@@ -320,16 +304,19 @@ fun StudioVideoSurfacePlayer(
                 val targetLocalMs = (latestTrimStartMs + (offsetInClipMs * latestClipSpeed).toInt())
                     .coerceIn(latestTrimStartMs, latestTrimEndMs)
 
-                kotlinx.coroutines.withTimeoutOrNull(140L) {
-                    kotlinx.coroutines.suspendCancellableCoroutine<Unit> { cont ->
-                        mp.setOnSeekCompleteListener {
-                            mp.setOnSeekCompleteListener(null)
-                            if (cont.isActive) cont.resume(Unit) {}
-                        }
-                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-                            mp.seekTo(targetLocalMs.toLong(), MediaPlayer.SEEK_CLOSEST)
-                        } else {
-                            mp.seekTo(targetLocalMs)
+                val curPos = try { mp.currentPosition } catch (_: Exception) { -1 }
+                if (abs(curPos - targetLocalMs) > 60) {
+                    kotlinx.coroutines.withTimeoutOrNull(120L) {
+                        kotlinx.coroutines.suspendCancellableCoroutine<Unit> { cont ->
+                            mp.setOnSeekCompleteListener {
+                                mp.setOnSeekCompleteListener(null)
+                                if (cont.isActive) cont.resume(Unit) {}
+                            }
+                            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                                mp.seekTo(targetLocalMs.toLong(), MediaPlayer.SEEK_CLOSEST)
+                            } else {
+                                mp.seekTo(targetLocalMs)
+                            }
                         }
                     }
                 }
@@ -390,8 +377,8 @@ fun StudioVideoSurfacePlayer(
                     val driftMs = (actualVideoLocalMs - expectedLocalMs).toLong()
                     val nowMs = nowNanos / 1_000_000L
 
-                    // 3. Drift correction against Master Audio Clock
-                    if (abs(driftMs) > SyncEngineConstants.DRIFT_HARD_CORRECT_MS && (nowMs - lastHardCorrectMs > 350L)) {
+                    // 3. Drift correction against Master Audio Clock (ignore first 650ms settle window; threshold 240ms)
+                    if (offsetInClipGlobalMs > 650L && abs(driftMs) > 240L && (nowMs - lastHardCorrectMs > 1200L)) {
                         lastHardCorrectMs = nowMs
                         playbackController.seekLocalMsCoalesced(expectedLocalMs)
                     } else {
