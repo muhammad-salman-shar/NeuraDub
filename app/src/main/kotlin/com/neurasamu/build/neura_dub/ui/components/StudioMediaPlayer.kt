@@ -315,9 +315,23 @@ fun StudioVideoSurfacePlayer(
         try {
             mp.setVolume(0f, 0f)
             if (isPlaying) {
-                val curLocal = mp.currentPosition
-                if (curLocal >= latestTrimEndMs - 40 || curLocal < latestTrimStartMs) {
-                    mp.seekTo(latestTrimStartMs)
+                val globalMs = getCurrentGlobalTimeMs()
+                val offsetInClipMs = (globalMs - latestClipStartMs).coerceAtLeast(0L)
+                val targetLocalMs = (latestTrimStartMs + (offsetInClipMs * latestClipSpeed).toInt())
+                    .coerceIn(latestTrimStartMs, latestTrimEndMs)
+
+                kotlinx.coroutines.withTimeoutOrNull(140L) {
+                    kotlinx.coroutines.suspendCancellableCoroutine<Unit> { cont ->
+                        mp.setOnSeekCompleteListener {
+                            mp.setOnSeekCompleteListener(null)
+                            if (cont.isActive) cont.resume(Unit) {}
+                        }
+                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                            mp.seekTo(targetLocalMs.toLong(), MediaPlayer.SEEK_CLOSEST)
+                        } else {
+                            mp.seekTo(targetLocalMs)
+                        }
+                    }
                 }
                 if (!mp.isPlaying) mp.start()
             } else {

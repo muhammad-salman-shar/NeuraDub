@@ -77,6 +77,7 @@ object StudioDspEngine {
             clip.compressorDrive,
             clip.fadeInSec,
             clip.fadeOutSec,
+            clip.inputGainDb,
             clip.fx.toString()
         ).joinToString("|")
 
@@ -112,6 +113,7 @@ object StudioDspEngine {
             compressorDrive = clip.compressorDrive,
             fadeInSec = clip.fadeInSec,
             fadeOutSec = clip.fadeOutSec,
+            inputGainDb = clip.inputGainDb,
             fx = clip.fx
         )
 
@@ -200,6 +202,7 @@ object StudioDspEngine {
         compressorDrive: Float = 0f,
         fadeInSec: Float = 0f,
         fadeOutSec: Float = 0f,
+        inputGainDb: Float = 0f,
         fx: ClipFxState = ClipFxState()
     ): FloatArray {
         val inFrames = interleaved48kStereo.size / MASTER_CHANNELS
@@ -412,10 +415,15 @@ object StudioDspEngine {
             }
         }
 
+        val linearInputGain = if (abs(inputGainDb) >= 0.05f) {
+            10.0.pow(inputGainDb.coerceIn(0f, 24f) / 20.0).toFloat()
+        } else {
+            1.0f
+        }
         val outInterleaved = FloatArray(outFrames * MASTER_CHANNELS)
         for (i in 0 until outFrames) {
-            outInterleaved[i * 2] = left[i].coerceIn(-1f, 1f)
-            outInterleaved[i * 2 + 1] = right[i].coerceIn(-1f, 1f)
+            outInterleaved[i * 2] = (left[i] * linearInputGain).coerceIn(-1f, 1f)
+            outInterleaved[i * 2 + 1] = (right[i] * linearInputGain).coerceIn(-1f, 1f)
         }
         return outInterleaved
     }

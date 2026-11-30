@@ -78,7 +78,7 @@ class MasterAudioMixerEngine(private val context: Context) {
     private var playbackStartNano: Long = 0L
 
     fun setLiveClipGain(clipId: String, volume: Float, isMuted: Boolean) {
-        liveGainMap[clipId] = Pair(volume.coerceIn(0f, 2f), isMuted)
+        liveGainMap[clipId] = Pair(volume.coerceIn(0f, 4f), isMuted)
     }
 
     fun setMasterDuckForRecording(ducked: Boolean) {
@@ -110,7 +110,7 @@ class MasterAudioMixerEngine(private val context: Context) {
                             clipId = vClip.id, 
                             startFrame = startFrame,
                             pcm48kStereo = buf,
-                            volume = vClip.volume.coerceIn(0f, 2f),
+                            volume = vClip.volume.coerceIn(0f, 4f),
                             isMuted = vClip.isMuted,
                             isVideoOriginal = true
                         )
@@ -134,7 +134,7 @@ class MasterAudioMixerEngine(private val context: Context) {
                         clipId = aClip.id,
                         startFrame = startFrame,
                         pcm48kStereo = buf,
-                        volume = aClip.volume.coerceIn(0f, 2f),
+                        volume = aClip.volume.coerceIn(0f, 4f),
                         isMuted = aClip.isMuted,
                         isVideoOriginal = false
                     )
@@ -470,7 +470,7 @@ class MasterAudioMixerEngine(private val context: Context) {
                     val clipFrames = ((outFrame - inFrame) / spd).toLong().coerceAtLeast(1L)
                     val fadeInFrames = (c.fadeInSec.coerceAtLeast(0f) * SAMPLE_RATE).toLong()
                     val fadeOutFrames = (c.fadeOutSec.coerceAtLeast(0f) * SAMPLE_RATE).toLong()
-                    val vol = if (c.isMuted) 0f else c.volume.coerceIn(0f, 2f)
+                    val vol = if (c.isMuted) 0f else c.volume.coerceIn(0f, 4f)
 
                     var framesWritten = 0
                     for (i in 0 until CHUNK_FRAMES) {

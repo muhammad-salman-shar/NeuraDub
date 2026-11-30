@@ -37,9 +37,15 @@ data class PerfTelemetryState(
     val timeToFirstFrameMs: Long = 0L,
     val canPlayThroughMs: Long = 0L,
     val droppedFrames: Int = 0,
+    val droppedFramePercent: Float = 0f,
     val seekCount: Int = 0,
     val rafAverageMs: Float = 16.6f,
-    val avDriftMs: Long = 0L
+    val mainThreadBusyMs: Float = 0f,
+    val avDriftMs: Long = 0L,
+    val proxyStatusNote: String = "",
+    val needsNativeExoPlayerNote: Boolean = false,
+    val hitTestOverlayEnabled: Boolean = false,
+    val lastHitTestInfo: String = "Tap any timeline item to inspect"
 )
 
 @Serializable
@@ -68,7 +74,8 @@ data class VideoClipItem(
     val isMuted: Boolean = false,
     val isAudioExtracted: Boolean = false,
     val extractedAudioWavPath: String? = null,
-    val fx: ClipFxState = ClipFxState()
+    val fx: ClipFxState = ClipFxState(),
+    val inputGainDb: Float = 0f
 ) {
     fun nativeAspectRatio(): Float {
         val w = width.coerceAtLeast(1).toFloat()

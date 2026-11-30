@@ -42,7 +42,7 @@ class StudioAudioRecorder(private val context: Context) {
         const val CHANNELS = 1
         const val PEAK_INTERVAL_MS = 50L
         const val DEFAULT_LATENCY_ESTIMATE_MS = 45L
-        private const val MIC_PREAMP_GAIN = 2.4f
+        private const val MIC_PREAMP_GAIN = 1.0f // Raw untouched PCM
     }
 
     private val isRecording = AtomicBoolean(false)
@@ -272,6 +272,7 @@ class StudioAudioRecorder(private val context: Context) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 add(MediaRecorder.AudioSource.UNPROCESSED)
             }
+            add(MediaRecorder.AudioSource.VOICE_RECOGNITION)
             add(MediaRecorder.AudioSource.MIC)
             add(MediaRecorder.AudioSource.DEFAULT)
         }

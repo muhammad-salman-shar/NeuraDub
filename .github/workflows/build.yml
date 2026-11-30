@@ -33,8 +33,11 @@ jobs:
       - name: Run audio timeline unit tests
         run: ./gradlew testDebugUnitTest --no-daemon --stacktrace
 
-      - name: Build debug APK
-        run: ./gradlew assembleDebug --no-daemon --stacktrace
+      - name: Build debug & minified release APK (arm64-v8a)
+        run: |
+          ./gradlew assembleDebug assembleRelease --no-daemon --stacktrace
+          echo "=== APK_SIZE_REPORT ==="
+          find app/build/outputs/apk -name "*.apk" -exec ls -lh {} +
 
       - name: Upload APK
         if: success()

@@ -159,20 +159,21 @@ object PreviewProxyTranscoder {
 
         val proxyDir = File(context.cacheDir, "preview_proxies").apply { mkdirs() }
         val sig = abs("${sourceUri}_${meta.width}x${meta.height}_${meta.durationMs}".hashCode())
-        val proxyFile = File(proxyDir, "proxy_${sig}_960p30.mp4")
+        val proxyFile = File(proxyDir, "proxy_${sig}_540p30.mp4")
         if (proxyFile.exists() && proxyFile.length() > 16_384L) {
             onProgress(1f)
             return@withContext proxyFile
         }
 
-        // Compute aligned proxy dimensions (max height 960px, divisible by 16)
-        val scale = if (meta.height > PROXY_MAX_HEIGHT) {
-            PROXY_MAX_HEIGHT.toFloat() / meta.height.toFloat()
+        // Compute aligned proxy dimensions (short side 540px, divisible by 16)
+        val shortSide = minOf(meta.width, meta.height).coerceAtLeast(1)
+        val scale = if (shortSide > PROXY_SHORT_SIDE_PX) {
+            PROXY_SHORT_SIDE_PX.toFloat() / shortSide.toFloat()
         } else {
             1.0f
         }
-        val outH = ((((meta.height * scale).roundToInt() + 8) / 16) * 16).coerceIn(128, PROXY_MAX_HEIGHT)
-        val outW = ((((meta.width * scale).roundToInt() + 8) / 16) * 16).coerceIn(128, 1920)
+        val outH = ((((meta.height * scale).roundToInt() + 8) / 16) * 16).coerceIn(128, 1280)
+        val outW = ((((meta.width * scale).roundToInt() + 8) / 16) * 16).coerceIn(128, 1280)
 
         val tempFile = File(proxyDir, "tmp_proxy_${sig}.mp4")
         if (tempFile.exists()) tempFile.delete()
@@ -510,4 +511,126 @@ object PreviewProxyTranscoder {
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
         }
     }
+
+    data class PlaybackProbeResult(
+        val droppedPercent: Float,
+        val needsProxy: Boolean,
+        val hasHardwareAvcEncoder: Boolean,
+        val reason: String
+    )
+
+    fun hasHardwareH264Encoder(): Boolean {
+        return try {
+            val list = android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS)
+            list.codecInfos.any { info ->
+                info.isEncoder &&
+                    info.supportedTypes.any { it.equals(MediaFormat.MIMETYPE_VIDEO_AVC, ignoreCase = true) } &&
+                    (if (android.os.Build.VERSION.SDK_INT >= 29) info.isHardwareAccelerated else !info.name.startsWith("OMX.google."))
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Runs a silent <=2.0s decode timing probe to measure dropped-frame % before building a proxy.
+     * If dropped frames < 3% and video is lightweight (<=720p H.264 CFR), no proxy is needed.
+     */
+    suspend fun runTwoSecondDropFrameProbe(
+        context: Context,
+        sourceUri: Uri,
+        meta: VideoSourceMetadata
+    ): PlaybackProbeResult = withContext(Dispatchers.IO) {
+        val hwEnc = hasHardwareH264Encoder()
+        val shortSide = minOf(meta.width, meta.height)
+        val isHevcOrHeavyCodec = meta.codec.contains("hevc", ignoreCase = true) ||
+            meta.codec.contains("265", ignoreCase = true) ||
+            meta.codec.contains("vp9", ignoreCase = true) ||
+            meta.codec.contains("av01", ignoreCase = true)
+        val isHighRes = shortSide > 720
+        val isHighBitrate = meta.bitrateMbps > 12.0f
+
+        val extractor = MediaExtractor()
+        var decoder: MediaCodec? = null
+        try {
+            extractor.setDataSource(context, sourceUri, null)
+            var trackIdx = -1
+            var fmt: MediaFormat? = null
+            for (i in 0 until extractor.trackCount) {
+                val f = extractor.getTrackFormat(i)
+                val m = f.getString(MediaFormat.KEY_MIME) ?: ""
+                if (m.startsWith("video/")) {
+                    trackIdx = i
+                    fmt = f
+                    break
+                }
+            }
+            if (trackIdx < 0 || fmt == null) {
+                return@withContext PlaybackProbeResult(0f, false, hwEnc, "No video track")
+            }
+            extractor.selectTrack(trackIdx)
+            val mime = fmt.getString(MediaFormat.KEY_MIME) ?: MediaFormat.MIMETYPE_VIDEO_AVC
+            decoder = MediaCodec.createDecoderByType(mime)
+            decoder.configure(fmt, null, null, 0)
+            decoder.start()
+
+            val info = MediaCodec.BufferInfo()
+            var totalDecoded = 0
+            var lateFrames = 0
+            val probeStartNs = System.nanoTime()
+            var firstPtsUs = -1L
+
+            while (true) {
+                val elapsedWallUs = (System.nanoTime() - probeStartNs) / 1000L
+                if (elapsedWallUs > 1_800_000L) break // cap silent probe at 1.8s wall-time
+                val inIdx = decoder.dequeueInputBuffer(5_000L)
+                if (inIdx >= 0) {
+                    val buf = decoder.getInputBuffer(inIdx) ?: continue
+                    val sz = extractor.readSampleData(buf, 0)
+                    val pts = extractor.sampleTime
+                    if (sz < 0 || pts > 2_000_000L) {
+                        decoder.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                    } else {
+                        decoder.queueInputBuffer(inIdx, 0, sz, pts, 0)
+                        extractor.advance()
+                    }
+                }
+                val outIdx = decoder.dequeueOutputBuffer(info, 5_000L)
+                if (outIdx >= 0) {
+                    if (info.size > 0) {
+                        if (firstPtsUs < 0L) firstPtsUs = info.presentationTimeUs
+                        val mediaElapsedUs = (info.presentationTimeUs - firstPtsUs).coerceAtLeast(0L)
+                        val wallNowUs = (System.nanoTime() - probeStartNs) / 1000L
+                        totalDecoded++
+                        // Frame falls behind real-time 1x budget by > 16.6ms -> counted as dropped
+                        if (wallNowUs > mediaElapsedUs + 16_667L) {
+                            lateFrames++
+                        }
+                    }
+                    decoder.releaseOutputBuffer(outIdx, false)
+                    if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
+                }
+            }
+
+            val dropPct = if (totalDecoded > 0) (lateFrames * 100f) / totalDecoded.toFloat() else 0f
+            val needsProxy = dropPct >= 3.0f || isHevcOrHeavyCodec || isHighRes || meta.isVfr || isHighBitrate
+            val reason = when {
+                dropPct >= 3.0f -> String.format("Probe dropped %.1f%% >= 3%%", dropPct)
+                isHevcOrHeavyCodec -> "Heavy codec (${meta.codec.substringAfter('/')})"
+                isHighRes -> "Resolution >720p (${meta.width}x${meta.height})"
+                meta.isVfr -> "Variable Frame Rate (VFR)"
+                isHighBitrate -> String.format("High bitrate (%.1f Mbps)", meta.bitrateMbps)
+                else -> String.format("Smooth original (%.1f%% drops < 3%%)", dropPct)
+            }
+            PlaybackProbeResult(dropPct, needsProxy, hwEnc, reason)
+        } catch (_: Exception) {
+            val fallbackNeed = isHevcOrHeavyCodec || isHighRes || meta.isVfr
+            PlaybackProbeResult(if (fallbackNeed) 5f else 0f, fallbackNeed, hwEnc, "Probe fallback")
+        } finally {
+            try { decoder?.stop() } catch (_: Exception) {}
+            try { decoder?.release() } catch (_: Exception) {}
+            try { extractor.release() } catch (_: Exception) {}
+        }
+    }
+
 }

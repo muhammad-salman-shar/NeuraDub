@@ -281,7 +281,7 @@ object StudioExportEngine {
                     globalSpeed = state.playbackSpeed
                 )
                 if (segStereoFloat != null && segStereoFloat.isNotEmpty()) {
-                    val clipGain = if (clip.isMuted) 0f else clip.volume.coerceIn(0f, 2f)
+                    val clipGain = if (clip.isMuted) 0f else clip.volume.coerceIn(0f, 4f)
                     val scaled = FloatArray(segStereoFloat.size) { i -> segStereoFloat[i] * clipGain }
                     baseSegments.add(scaled)
                 }
@@ -315,7 +315,7 @@ object StudioExportEngine {
                 globalSnapshot = state
             )
             if (stereoFloat != null && stereoFloat.isNotEmpty()) {
-                val effGain = if (ac.isMuted) 0f else ac.volume.coerceIn(0f, 2f)
+                val effGain = if (ac.isMuted) 0f else ac.volume.coerceIn(0f, 4f)
                 renderedClips.add(Triple(startFrame, effGain, stereoFloat))
                 val clipFrames = stereoFloat.size / MASTER_CHANNELS
                 maxEndFrame = max(maxEndFrame, startFrame + clipFrames)
@@ -1640,7 +1640,7 @@ object StudioExportEngine {
             GLES20.glUniformMatrix4fv(uMat, 1, false, stMatrix, 0)
             GLES20.glUniform1f(uBri, state.brightness.coerceIn(-0.5f, 0.5f))
             GLES20.glUniform1f(uCon, state.contrast.coerceIn(0.5f, 1.8f))
-            GLES20.glUniform1f(uSat, state.saturation.coerceIn(0f, 2f))
+            GLES20.glUniform1f(uSat, state.saturation.coerceIn(0f, 4f))
 
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
             GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId)
