@@ -23,6 +23,7 @@ fun SaMuDubAppRoot(
     val isSoloEditPlaying by viewModel.isSoloEditPlaying.collectAsState()
     val soloEditTimeMs by viewModel.soloEditTimeMs.collectAsState()
     val applyFxToAllRecordings by viewModel.applyFxToAllRecordings.collectAsState()
+    val micBoostDb by viewModel.micBoostDb.collectAsState()
     val selectedVideoClipId by viewModel.selectedVideoClipId.collectAsState()
     val isVideoClipSelected by viewModel.isVideoClipSelected.collectAsState()
     val selectedAudioClipId by viewModel.selectedAudioClipId.collectAsState()
@@ -90,6 +91,7 @@ fun SaMuDubAppRoot(
                 isSoloEditPlaying = isSoloEditPlaying,
                 soloEditTimeMs = soloEditTimeMs,
                 applyFxToAllRecordings = applyFxToAllRecordings,
+                micBoostDb = micBoostDb,
                 selectedVideoClipId = selectedVideoClipId,
                 isVideoClipSelected = isVideoClipSelected,
                 selectedAudioClipId = selectedAudioClipId,
@@ -154,6 +156,9 @@ fun SaMuDubAppRoot(
                 onResetSelectedAudioEq = viewModel::resetSelectedAudioEq,
                 onUpdateSelectedAudioPitch = viewModel::updateSelectedAudioPitch,
                 onUpdateSelectedAudioFx = viewModel::updateSelectedAudioFx,
+                onSetMicBoostDb = viewModel::setMicBoostDb,
+                onToggleHitTestOverlay = viewModel::toggleHitTestOverlay,
+                onReportHitTestTarget = viewModel::reportHitTestTarget,
                 onOpenVideoEdit = viewModel::openVideoEditMenu,
                 onOpenAudioEdit = viewModel::openAudioEditMenu,
                 onSelectVideoTool = viewModel::selectVideoTool,

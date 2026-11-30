@@ -115,6 +115,12 @@ class StudioViewModel @Inject constructor(
     private val _applyFxToAllRecordings = MutableStateFlow(false)
     val applyFxToAllRecordings: StateFlow<Boolean> = _applyFxToAllRecordings.asStateFlow()
 
+    private val _micBoostDb = MutableStateFlow(12.0f)
+    val micBoostDb: StateFlow<Float> = _micBoostDb.asStateFlow()
+
+    @Volatile
+    private var pendingProxySwap: Pair<String, String>? = null
+
     private val _selectedVideoClipId = MutableStateFlow<String?>(null)
     val selectedVideoClipId: StateFlow<String?> = _selectedVideoClipId.asStateFlow()
 
@@ -324,13 +330,16 @@ class StudioViewModel @Inject constructor(
 
     private fun prepareProxyAndAudioCacheForClip(clipId: String, uri: Uri) {
         proxyBuildJob?.cancel()
+        pendingProxySwap = null
+        // TASK 1: Never block editor on import — open & play original immediately
         _perfTelemetry.value = _perfTelemetry.value.copy(
-            isProxyReady = false,
-            proxyProgress = 0.02f,
+            isProxyReady = true,
+            proxyProgress = 0f,
             usingProxy = false,
-            droppedFrames = 0
+            droppedFrames = 0,
+            droppedFramePercent = 0f,
+            proxyStatusNote = "Probing 2s playback..."
         )
-        _isPlayerReady.value = false
 
         proxyBuildJob = viewModelScope.launch {
             try {
@@ -338,14 +347,45 @@ class StudioViewModel @Inject constructor(
                 _perfTelemetry.value = _perfTelemetry.value.copy(sourceMeta = meta)
                 onClipMetadataResolved(clipId, meta.durationMs, meta.width, meta.height)
 
-                val proxyFile = PreviewProxyTranscoder.getOrBuildPreviewProxy(
-                    context = appContext,
-                    sourceUri = uri,
-                    meta = meta,
-                    onProgress = { pct ->
-                        _perfTelemetry.value = _perfTelemetry.value.copy(proxyProgress = pct)
-                    }
+                val probe = PreviewProxyTranscoder.runTwoSecondDropFrameProbe(appContext, uri, meta)
+                _perfTelemetry.value = _perfTelemetry.value.copy(
+                    droppedFramePercent = probe.droppedPercent,
+                    proxyStatusNote = probe.reason
                 )
+
+                var resolvedProxyPath: String? = null
+                if (!probe.needsProxy) {
+                    _perfTelemetry.value = _perfTelemetry.value.copy(
+                        isProxyReady = true,
+                        proxyProgress = 1f,
+                        usingProxy = false,
+                        proxyStatusNote = probe.reason
+                    )
+                } else if (!probe.hasHardwareAvcEncoder) {
+                    _perfTelemetry.value = _perfTelemetry.value.copy(
+                        isProxyReady = true,
+                        proxyProgress = 1f,
+                        usingProxy = false,
+                        needsNativeExoPlayerNote = probe.droppedPercent > 3.0f,
+                        proxyStatusNote = "No HW H.264 encoder available — playing original"
+                    )
+                    showBanner("Hardware H.264 encoder unavailable; playing original")
+                } else {
+                    val proxyFile = PreviewProxyTranscoder.getOrBuildPreviewProxy(
+                        context = appContext,
+                        sourceUri = uri,
+                        meta = meta,
+                        onProgress = { pct ->
+                            _perfTelemetry.value = _perfTelemetry.value.copy(
+                                proxyProgress = pct.coerceIn(0.01f, 0.99f),
+                                proxyStatusNote = "Optimizing ${(pct * 100).toInt()}%"
+                            )
+                        }
+                    )
+                    if (proxyFile != null && proxyFile.exists()) {
+                        resolvedProxyPath = proxyFile.absolutePath
+                    }
+                }
 
                 val extractedWav = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     StudioDspEngine.getOrExtractVideoAudioWav(
@@ -356,6 +396,12 @@ class StudioViewModel @Inject constructor(
                     )
                 }
                 if (extractedWav != null) {
+                    WaveformEnergyCache.getOrBuildEnergy10ms(
+                        context = appContext,
+                        sourcePathOrUri = extractedWav.absolutePath,
+                        isUri = false,
+                        durationMs = meta.durationMs.coerceAtLeast(1000L)
+                    )
                     WaveformPeakCache.getOrExtractPeaks(
                         context = appContext,
                         sourcePathOrUri = extractedWav.absolutePath,
@@ -369,7 +415,6 @@ class StudioViewModel @Inject constructor(
                     val updatedClips = cur.effectiveVideoClips().map { c ->
                         if (c.id == clipId) {
                             c.copy(
-                                proxyFilePath = proxyFile?.absolutePath,
                                 extractedAudioWavPath = extractedWav?.absolutePath ?: c.extractedAudioWavPath,
                                 width = if (meta.width > 0) meta.width else c.width,
                                 height = if (meta.height > 0) meta.height else c.height,
@@ -384,23 +429,54 @@ class StudioViewModel @Inject constructor(
                         editState = cur.editState.copy(videoClips = updatedClips)
                     )
                     _activeProject.value = updatedProject
+                    scheduleAudioCacheRebuild(updatedProject, debounceMs = 0L)
+                }
+
+                if (resolvedProxyPath != null) {
+                    if (!_isPlaying.value && !_isRecordingDub.value) {
+                        applyProxySwapPreservingPlayhead(clipId, resolvedProxyPath)
+                    } else {
+                        pendingProxySwap = Pair(clipId, resolvedProxyPath)
+                        _perfTelemetry.value = _perfTelemetry.value.copy(
+                            proxyProgress = 1f,
+                            proxyStatusNote = "540p HW proxy ready (swaps on pause)"
+                        )
+                    }
+                } else {
                     _perfTelemetry.value = _perfTelemetry.value.copy(
                         isProxyReady = true,
-                        proxyProgress = 1f,
-                        usingProxy = (proxyFile != null)
+                        proxyProgress = 1f
                     )
-                    scheduleAudioCacheRebuild(updatedProject, debounceMs = 0L)
                 }
             } catch (_: CancellationException) {
             } catch (_: Exception) {
                 _perfTelemetry.value = _perfTelemetry.value.copy(
                     isProxyReady = true,
                     proxyProgress = 1f,
-                    usingProxy = false
+                    usingProxy = false,
+                    proxyStatusNote = "Original active"
                 )
                 _activeProject.value?.let { scheduleAudioCacheRebuild(it, debounceMs = 0L) }
             }
         }
+    }
+
+    private fun applyProxySwapPreservingPlayhead(clipId: String, proxyPath: String) {
+        val current = _activeProject.value ?: return
+        val savedPlayheadMs = _currentTimeMs.value
+        val updatedClips = current.effectiveVideoClips().map { c ->
+            if (c.id == clipId) c.copy(proxyFilePath = proxyPath) else c
+        }
+        val updated = current.copy(editState = current.editState.copy(videoClips = updatedClips))
+        _activeProject.value = updated
+        _currentTimeMs.value = savedPlayheadMs
+        _seekTrigger.value += 1
+        _perfTelemetry.value = _perfTelemetry.value.copy(
+            isProxyReady = true,
+            proxyProgress = 1f,
+            usingProxy = true,
+            proxyStatusNote = "540p CFR 30fps HW Proxy"
+        )
     }
 
     private fun scheduleAudioCacheRebuild(project: StudioProject, debounceMs: Long = DSP_CACHE_DEBOUNCE_MS) {
@@ -448,7 +524,7 @@ class StudioViewModel @Inject constructor(
         _isPlayerReady.value = project.mediaUri.isNullOrBlank() || project.mode == ProjectMode.AUDIO_ONLY
         _perfTelemetry.value = PerfTelemetryState(
             overlayVisible = _perfTelemetry.value.overlayVisible,
-            isProxyReady = (project.mode == ProjectMode.AUDIO_ONLY || project.mediaUri.isNullOrBlank())
+            isProxyReady = true
         )
         _isFullscreenPreview.value = false
 
@@ -760,6 +836,34 @@ class StudioViewModel @Inject constructor(
                     durationMs = result.durationMs,
                     waveformPeaks = peaks
                 )
+                val boostDb = _micBoostDb.value.coerceIn(0f, 24f)
+                val rawPcm48 = StudioDspEngine.readWavFileTo48kStereoFloat(
+                    wavFile = java.io.File(result.wavPath),
+                    trimStartRatio = 0f,
+                    trimEndRatio = 1f
+                )
+                if (rawPcm48 != null && rawPcm48.isNotEmpty()) {
+                    var peakAbs = 0f
+                    var sumSq = 0.0
+                    for (s in rawPcm48) {
+                        val a = kotlin.math.abs(s)
+                        if (a > peakAbs) peakAbs = a
+                        sumSq += s.toDouble() * s.toDouble()
+                    }
+                    val rmsVal = kotlin.math.sqrt(sumSq / rawPcm48.size).toFloat()
+                    val rawPeakDb = (20.0 * kotlin.math.log10(peakAbs.toDouble() + 1e-9)).toFloat()
+                    val rawRmsDb = (20.0 * kotlin.math.log10(rmsVal.toDouble() + 1e-9)).toFloat()
+                    android.util.Log.i(
+                        "NeuraDubRec",
+                        String.format(
+                            java.util.Locale.US,
+                            "Rec %d RAW: peak=%.1f dBFS, rms=%.1f dBFS | BOOST (+%.1f dB): peak=%.1f dBFS, rms=%.1f dBFS",
+                            recNumber, rawPeakDb, rawRmsDb, boostDb, rawPeakDb + boostDb, rawRmsDb + boostDb
+                        )
+                    )
+                }
+
+                // TASK 5: Raw recording — NO enhance/denoise/EQ/compressor applied automatically
                 val newRecClip = AudioClipItem(
                     id = UUID.randomUUID().toString(),
                     kind = ClipKind.RECORD,
@@ -770,14 +874,15 @@ class StudioViewModel @Inject constructor(
                     durationMs = result.durationMs,
                     laneIndex = freeLane,
                     volume = 1.0f,
-                    enhanceEngineEnabled = current.editState.enhanceEngineEnabled,
-                    voicePreset = current.editState.voicePreset,
-                    noiseGate = current.editState.noiseGate,
-                    deReverb = current.editState.deReverb,
-                    eqBass = current.editState.eqBass,
-                    eqPresence = current.editState.eqPresence,
-                    compressorDrive = current.editState.compressorDrive,
-                    pitchSemitones = current.editState.pitchSemitones,
+                    inputGainDb = boostDb,
+                    enhanceEngineEnabled = false,
+                    voicePreset = "Normal",
+                    noiseGate = 0f,
+                    deReverb = 0f,
+                    eqBass = 0f,
+                    eqPresence = 0f,
+                    compressorDrive = 0f,
+                    pitchSemitones = 0f,
                     waveformPeaks = peaks,
                     takes = listOf(firstTake),
                     activeTakeIndex = 0
@@ -1101,7 +1206,7 @@ class StudioViewModel @Inject constructor(
         val clips = current.effectiveVideoClips()
         val target = clips.find { it.id == clipId } ?: return
         if (target.isAudioExtracted) return
-        val clamped = volume.coerceIn(0f, 2f)
+        val clamped = volume.coerceIn(0f, 4f)
         val muted = clamped <= 0.005f
         masterAudioEngine.setLiveClipGain(clipId, clamped, muted)
         val updated = clips.map { c ->
@@ -1331,6 +1436,13 @@ class StudioViewModel @Inject constructor(
             updatedAt = System.currentTimeMillis()
         )
         _activeProject.value = updated
+        if (_selectedAudioClipId.value != null && previous.audioClips.none { it.id == _selectedAudioClipId.value }) {
+            _selectedAudioClipId.value = null
+            if (_dockLevel.value == DockLevel.TOOL_DETAIL) {
+                _activeAudioTool.value = null
+                _dockLevel.value = DockLevel.AUDIO_TOOLS
+            }
+        }
         scheduleDebouncedDraftSave(updated)
         scheduleAudioCacheRebuild(updated)
         return res.snapped
@@ -1587,6 +1699,21 @@ class StudioViewModel @Inject constructor(
             val synced = AudioFxEngine.applyFxToAllRecordings(current.editState.audioClips, target)
             updateEdit { it.copy(audioClips = synced) }
             showBanner("Applied voice FX to all recorded takes")
+        }
+    }
+
+    fun setMicBoostDb(db: Float) {
+        _micBoostDb.value = db.coerceIn(0f, 24f)
+    }
+
+    fun toggleHitTestOverlay() {
+        val cur = _perfTelemetry.value
+        _perfTelemetry.value = cur.copy(hitTestOverlayEnabled = !cur.hitTestOverlayEnabled)
+    }
+
+    fun reportHitTestTarget(info: String) {
+        if (_perfTelemetry.value.hitTestOverlayEnabled) {
+            _perfTelemetry.value = _perfTelemetry.value.copy(lastHitTestInfo = info)
         }
     }
 
@@ -1921,12 +2048,12 @@ class StudioViewModel @Inject constructor(
             return
         }
 
-        if (current.mode == ProjectMode.VIDEO && (!_perfTelemetry.value.isProxyReady || !_isPlayerReady.value)) {
+        if (current.mode == ProjectMode.VIDEO && !_isPlayerReady.value) {
             return
         }
 
         val totalDur = current.effectiveTotalDurationMs()
-        if (_currentTimeMs.value >= totalDur - 60L) {
+        if (_currentTimeMs.value >= totalDur - 50L) {
             _currentTimeMs.value = 0L
             _activeClipIndex.value = 0
             playbackController.seekLocalMsCoalesced(0)
