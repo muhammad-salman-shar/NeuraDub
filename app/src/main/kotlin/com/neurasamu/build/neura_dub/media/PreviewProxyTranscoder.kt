@@ -38,10 +38,10 @@ import kotlin.math.roundToInt
 
 object PreviewProxyTranscoder {
 
-    const val PROXY_MAX_HEIGHT = 960
+    const val PROXY_SHORT_SIDE_PX = 540
     const val PROXY_CFR_FPS = 30
     const val PROXY_KEYFRAME_INTERVAL_SEC = 0.5f
-    const val PROXY_BITRATE_BPS = 2_500_000
+    const val PROXY_BITRATE_BPS = 1_500_000
     private const val TIMEOUT_US = 10_000L
 
     /**

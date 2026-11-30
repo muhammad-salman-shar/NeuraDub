@@ -1436,13 +1436,6 @@ class StudioViewModel @Inject constructor(
             updatedAt = System.currentTimeMillis()
         )
         _activeProject.value = updated
-        if (_selectedAudioClipId.value != null && previous.audioClips.none { it.id == _selectedAudioClipId.value }) {
-            _selectedAudioClipId.value = null
-            if (_dockLevel.value == DockLevel.TOOL_DETAIL) {
-                _activeAudioTool.value = null
-                _dockLevel.value = DockLevel.AUDIO_TOOLS
-            }
-        }
         scheduleDebouncedDraftSave(updated)
         scheduleAudioCacheRebuild(updated)
         return res.snapped
@@ -2014,6 +2007,13 @@ class StudioViewModel @Inject constructor(
             updatedAt = System.currentTimeMillis()
         )
         _activeProject.value = updated
+        if (_selectedAudioClipId.value != null && previous.audioClips.none { it.id == _selectedAudioClipId.value }) {
+            _selectedAudioClipId.value = null
+            if (_dockLevel.value == DockLevel.TOOL_DETAIL) {
+                _activeAudioTool.value = null
+                _dockLevel.value = DockLevel.AUDIO_TOOLS
+            }
+        }
         scheduleDebouncedDraftSave(updated)
         scheduleAudioCacheRebuild(updated)
     }
