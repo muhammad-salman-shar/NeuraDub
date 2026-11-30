@@ -133,7 +133,8 @@ data class AudioClipItem(
     val waveformPeaks: List<Float> = emptyList(),
     val takes: List<DubTakeOption> = emptyList(),
     val activeTakeIndex: Int = 0,
-    val fx: ClipFxState = ClipFxState()
+    val fx: ClipFxState = ClipFxState(),
+    val inputGainDb: Float = 0f
 ) {
     fun effectiveDurationMs(): Long {
         val span = (trimEndRatio - trimStartRatio).coerceIn(0.005f, 1f)
