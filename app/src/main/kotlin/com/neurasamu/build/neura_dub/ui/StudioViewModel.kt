@@ -627,7 +627,7 @@ class StudioViewModel @Inject constructor(
         val clips = current.effectiveVideoClips()
         val reordered = AudioTimelineEngine.reorderVideoClips(clips, fromIndex, toIndex)
         if (reordered == clips) return
-        pushUndoSnapshot(current)
+        _undoStack.value = (_undoStack.value + current.editState).takeLast(40)
         var targetStartMs = 0L
         for (i in 0 until toIndex.coerceIn(0, reordered.lastIndex)) {
             targetStartMs += reordered[i].visibleDurationMs()

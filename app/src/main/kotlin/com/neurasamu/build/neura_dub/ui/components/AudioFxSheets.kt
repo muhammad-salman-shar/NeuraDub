@@ -117,31 +117,31 @@ fun ClipVolumeBottomSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Button(
-                    onClick = {
-                        val nextMute = !isMuted
-                        val nextVol = if (!nextMute && volume <= 0.01f) 1.0f else volume
-                        onVolumeChangeLive(nextVol, nextMute)
-                    },
-                    shape = RoundedCornerShape(8.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (isMuted) FxRose else FxCardBg
-                    )
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clickable {
+                            val nextMute = !isMuted
+                            val nextVol = if (!nextMute && volume <= 0.01f) 1.0f else volume
+                            onVolumeChangeLive(nextVol, nextMute)
+                        },
+                    contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = if (isMuted) StudioIcons.VolumeOff else StudioIcons.VolumeOn,
-                        contentDescription = "Mute Toggle",
-                        tint = Color.White,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = if (isMuted) "Unmute" else "Mute",
-                        color = Color.White,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(width = 28.dp, height = 25.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(if (isMuted) FxRose.copy(alpha = 0.25f) else FxCardBg)
+                            .border(1.dp, if (isMuted) FxRose else StudioBorder, RoundedCornerShape(7.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (isMuted) StudioIcons.VolumeOff else StudioIcons.VolumeOn,
+                            contentDescription = if (isMuted) "Unmute audio clip" else "Mute audio clip",
+                            tint = if (isMuted) FxRose.copy(alpha = 0.72f) else Color.White,
+                            modifier = Modifier.size(11.dp)
+                        )
+                    }
                 }
 
                 Box(
