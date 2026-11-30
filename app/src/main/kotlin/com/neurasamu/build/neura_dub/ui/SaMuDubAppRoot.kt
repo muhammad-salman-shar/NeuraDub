@@ -22,6 +22,7 @@ fun SaMuDubAppRoot(
     val editingAudioClipId by viewModel.editingAudioClipId.collectAsState()
     val isSoloEditPlaying by viewModel.isSoloEditPlaying.collectAsState()
     val soloEditTimeMs by viewModel.soloEditTimeMs.collectAsState()
+    val applyFxToAllRecordings by viewModel.applyFxToAllRecordings.collectAsState()
     val selectedVideoClipId by viewModel.selectedVideoClipId.collectAsState()
     val isVideoClipSelected by viewModel.isVideoClipSelected.collectAsState()
     val selectedAudioClipId by viewModel.selectedAudioClipId.collectAsState()
@@ -88,6 +89,7 @@ fun SaMuDubAppRoot(
                 editingAudioClipId = editingAudioClipId,
                 isSoloEditPlaying = isSoloEditPlaying,
                 soloEditTimeMs = soloEditTimeMs,
+                applyFxToAllRecordings = applyFxToAllRecordings,
                 selectedVideoClipId = selectedVideoClipId,
                 isVideoClipSelected = isVideoClipSelected,
                 selectedAudioClipId = selectedAudioClipId,
@@ -141,6 +143,17 @@ fun SaMuDubAppRoot(
                 onSeekSoloEditTimeMs = viewModel::seekSoloEditTimeMs,
                 onConfirmAudioEditSheet = viewModel::confirmAudioEditSheet,
                 onDiscardAudioEditSheet = viewModel::discardAudioEditSheet,
+                onSetApplyFxToAllRecordings = viewModel::setApplyFxToAllRecordings,
+                onSetAudioClipVolumeLive = viewModel::setAudioClipVolumeLive,
+                onSetAudioClipSpeed = viewModel::setAudioClipSpeed,
+                onSetAudioClipKeepPitch = viewModel::setAudioClipKeepPitch,
+                onSetVideoClipSpeed = viewModel::setVideoClipSpeed,
+                onSetVideoClipKeepPitch = viewModel::setVideoClipKeepPitch,
+                onApplyAudioPreset = viewModel::applyAudioPreset,
+                onUpdateSelectedAudioEqBand = viewModel::updateSelectedAudioEqBand,
+                onResetSelectedAudioEq = viewModel::resetSelectedAudioEq,
+                onUpdateSelectedAudioPitch = viewModel::updateSelectedAudioPitch,
+                onUpdateSelectedAudioFx = viewModel::updateSelectedAudioFx,
                 onOpenVideoEdit = viewModel::openVideoEditMenu,
                 onOpenAudioEdit = viewModel::openAudioEditMenu,
                 onSelectVideoTool = viewModel::selectVideoTool,

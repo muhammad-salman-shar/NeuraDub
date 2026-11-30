@@ -14,6 +14,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
@@ -38,6 +39,7 @@ class MasterAudioMixerEngine(private val context: Context) {
     }
 
     private data class PreparedAudioSegment(
+        val clipId: String,
         val startFrame: Long,
         val pcm48kStereo: FloatArray,
         val volume: Float,
@@ -50,6 +52,7 @@ class MasterAudioMixerEngine(private val context: Context) {
     @Volatile
     private var currentMasterDuckGain: Float = 1.0f
     private val segmentsRef = AtomicReference<List<PreparedAudioSegment>>(emptyList())
+    private val liveGainMap = ConcurrentHashMap<String, Pair<Float, Boolean>>()
     private val snapshotRef = AtomicReference<EditSnapshot?>(null)
 
     @Volatile
@@ -72,6 +75,10 @@ class MasterAudioMixerEngine(private val context: Context) {
 
     @Volatile
     private var playbackStartNano: Long = 0L
+
+    fun setLiveClipGain(clipId: String, volume: Float, isMuted: Boolean) {
+        liveGainMap[clipId] = Pair(volume.coerceIn(0f, 2f), isMuted)
+    }
 
     fun setMasterDuckForRecording(ducked: Boolean) {
         isMasterDuckedForRecording.set(ducked)
@@ -122,6 +129,7 @@ class MasterAudioMixerEngine(private val context: Context) {
                 val startFrame = ((adjStartMs / 1000.0) * SAMPLE_RATE).toLong().coerceAtLeast(0L)
                 built.add(
                     PreparedAudioSegment(
+                        clipId = aClip.id,
                         startFrame = startFrame,
                         pcm48kStereo = buf,
                         volume = aClip.volume.coerceIn(0f, 2f),
@@ -135,6 +143,7 @@ class MasterAudioMixerEngine(private val context: Context) {
         totalProjectFrames = ((project.effectiveTotalDurationMs() / 1000.0) * SAMPLE_RATE)
             .toLong()
             .coerceAtLeast(SAMPLE_RATE / 2L)
+        liveGainMap.clear()
         segmentsRef.set(built)
     }
 
@@ -309,13 +318,16 @@ class MasterAudioMixerEngine(private val context: Context) {
 
             for (sIdx in segments.indices) {
                 val seg = segments[sIdx]
-                if (seg.isMuted || seg.volume <= 0.001f) continue
+                val live = liveGainMap[seg.clipId]
+                val segVol = live?.first ?: seg.volume
+                val segMuted = live?.second ?: seg.isMuted
+                if (segMuted || segVol <= 0.001f) continue
                 val localFrame = globalFrame - seg.startFrame
                 val segFrames = seg.pcm48kStereo.size / CHANNELS
                 if (localFrame in 0 until segFrames) {
                     val base = (localFrame * CHANNELS).toInt()
-                    val l = seg.pcm48kStereo[base] * seg.volume
-                    val r = seg.pcm48kStereo[base + 1] * seg.volume
+                    val l = seg.pcm48kStereo[base] * segVol
+                    val r = seg.pcm48kStereo[base + 1] * segVol
                     if (seg.isVideoOriginal) {
                         bgL += l
                         bgR += r

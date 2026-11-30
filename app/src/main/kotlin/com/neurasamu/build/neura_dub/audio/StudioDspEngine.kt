@@ -76,7 +76,8 @@ object StudioDspEngine {
             clip.eqBands.joinToString(","),
             clip.compressorDrive,
             clip.fadeInSec,
-            clip.fadeOutSec
+            clip.fadeOutSec,
+            clip.fx.toString()
         ).joinToString("|")
 
         renderOnceCache[sig]?.let { return it }
@@ -101,7 +102,7 @@ object StudioDspEngine {
             interleaved48kStereo = raw48k,
             speed = clip.speed,
             keepPitch = clip.keepPitch,
-            pitchSemitones = if (clip.enhanceEngineEnabled) clip.pitchSemitones else 0f,
+            pitchSemitones = clip.pitchSemitones,
             enhanceEnabled = clip.enhanceEngineEnabled,
             noiseGate = clip.noiseGate,
             deReverb = clip.deReverb,
@@ -110,7 +111,8 @@ object StudioDspEngine {
             eq10Bands = clip.eqBands,
             compressorDrive = clip.compressorDrive,
             fadeInSec = clip.fadeInSec,
-            fadeOutSec = clip.fadeOutSec
+            fadeOutSec = clip.fadeOutSec,
+            fx = clip.fx
         )
 
         if (renderOnceCache.size > 32) {
@@ -129,7 +131,7 @@ object StudioDspEngine {
         globalSpeed: Float
     ): FloatArray? {
         val uriStr = clip.uriString ?: return null
-        val effSpeed = (clip.speed * globalSpeed).coerceIn(0.25f, 4.0f)
+        val effSpeed = (clip.speed * globalSpeed).coerceIn(0.1f, 4.0f)
         val sig = listOf(
             "video",
             clip.id,
@@ -141,7 +143,8 @@ object StudioDspEngine {
             clip.pitchSemitones,
             clip.eqBands.joinToString(","),
             clip.fadeInSec,
-            clip.fadeOutSec
+            clip.fadeOutSec,
+            clip.fx.toString()
         ).joinToString("|")
 
         renderOnceCache[sig]?.let { return it }
@@ -167,7 +170,8 @@ object StudioDspEngine {
             eq10Bands = clip.eqBands,
             compressorDrive = 0f,
             fadeInSec = clip.fadeInSec,
-            fadeOutSec = clip.fadeOutSec
+            fadeOutSec = clip.fadeOutSec,
+            fx = clip.fx
         )
 
         if (renderOnceCache.size > 32) {
@@ -195,17 +199,19 @@ object StudioDspEngine {
         eq10Bands: List<Float> = emptyList(),
         compressorDrive: Float = 0f,
         fadeInSec: Float = 0f,
-        fadeOutSec: Float = 0f
+        fadeOutSec: Float = 0f,
+        fx: ClipFxState = ClipFxState()
     ): FloatArray {
         val inFrames = interleaved48kStereo.size / MASTER_CHANNELS
         if (inFrames <= 4) return interleaved48kStereo
 
         var left = FloatArray(inFrames) { i -> interleaved48kStereo[i * 2] }
         var right = FloatArray(inFrames) { i -> interleaved48kStereo[i * 2 + 1] }
+        val fs = MASTER_SAMPLE_RATE.toFloat()
 
-        // 1. Speed & Keep-Pitch Processing
-        val safeSpeed = speed.coerceIn(0.25f, 4.0f)
-        if (abs(safeSpeed - 1.0f) > 0.01f) {
+        // 1. Speed & Keep-Pitch Processing (0.1x .. 4.0x)
+        val safeSpeed = speed.coerceIn(AudioFxConstants.MIN_SPEED, AudioFxConstants.MAX_SPEED)
+        if (abs(safeSpeed - 1.0f) > 0.005f) {
             if (keepPitch) {
                 left = timeStretchWsola(left, safeSpeed)
                 right = timeStretchWsola(right, safeSpeed)
@@ -215,8 +221,8 @@ object StudioDspEngine {
             }
         }
 
-        // 2. Duration-Preserving Pitch Shift (Semitones)
-        if (abs(pitchSemitones) >= 0.15f) {
+        // 2. Duration-Preserving Pitch Shift (-12..+12 semitones)
+        if (abs(pitchSemitones) >= 0.05f) {
             val clampedSt = pitchSemitones.coerceIn(-12f, 12f)
             left = pitchShiftPreserveDuration(left, clampedSt)
             right = pitchShiftPreserveDuration(right, clampedSt)
@@ -228,7 +234,25 @@ object StudioDspEngine {
             applyNoiseGateAndDeReverb(right, noiseGate, deReverb)
         }
 
-        // 4. 10-Band Studio Graphic EQ + Legacy Bass/Presence Shelves
+        // 4. HighPass / LowPass (Radio, Walkie-talkie, Megaphone, Monster, Underwater, Clear Voice)
+        if (fx.highPassHz >= 20f) {
+            val hpL = BiquadFilter.highPass(fs, fx.highPassHz.coerceIn(20f, 16000f), 0.707f)
+            val hpR = BiquadFilter.highPass(fs, fx.highPassHz.coerceIn(20f, 16000f), 0.707f)
+            for (i in left.indices) {
+                left[i] = hpL.process(left[i])
+                right[i] = hpR.process(right[i])
+            }
+        }
+        if (fx.lowPassHz >= 100f) {
+            val lpL = BiquadFilter.lowPass(fs, fx.lowPassHz.coerceIn(100f, 20000f), 0.707f)
+            val lpR = BiquadFilter.lowPass(fs, fx.lowPassHz.coerceIn(100f, 20000f), 0.707f)
+            for (i in left.indices) {
+                left[i] = lpL.process(left[i])
+                right[i] = lpR.process(right[i])
+            }
+        }
+
+        // 5. 10-Band Graphic EQ (end bands = lowShelf/highShelf, middle = peaking, ±12dB)
         val bands = FloatArray(10) { idx -> eq10Bands.getOrNull(idx) ?: 0f }
         if (enhanceEnabled) {
             bands[1] += eqBass * 0.65f
@@ -237,10 +261,19 @@ object StudioDspEngine {
             bands[8] += eqPresence * 0.35f
         }
         for (b in 0 until 10) {
-            val gainDb = bands[b].coerceIn(-15f, 15f)
-            if (abs(gainDb) >= 0.15f) {
-                val fL = BiquadFilter.peaking(MASTER_SAMPLE_RATE.toFloat(), EQ_10_FREQS[b], 1.4f, gainDb)
-                val fR = BiquadFilter.peaking(MASTER_SAMPLE_RATE.toFloat(), EQ_10_FREQS[b], 1.4f, gainDb)
+            val gainDb = bands[b].coerceIn(AudioFxConstants.EQ_MIN_DB, AudioFxConstants.EQ_MAX_DB)
+            if (abs(gainDb) >= 0.1f) {
+                val freq = AudioFxConstants.EQ_BAND_FREQS_HZ[b]
+                val fL = when (b) {
+                    0 -> BiquadFilter.lowShelf(fs, freq, 0.707f, gainDb)
+                    9 -> BiquadFilter.highShelf(fs, freq, 0.707f, gainDb)
+                    else -> BiquadFilter.peaking(fs, freq, 1.4f, gainDb)
+                }
+                val fR = when (b) {
+                    0 -> BiquadFilter.lowShelf(fs, freq, 0.707f, gainDb)
+                    9 -> BiquadFilter.highShelf(fs, freq, 0.707f, gainDb)
+                    else -> BiquadFilter.peaking(fs, freq, 1.4f, gainDb)
+                }
                 for (i in left.indices) {
                     left[i] = fL.process(left[i])
                     right[i] = fR.process(right[i])
@@ -248,13 +281,120 @@ object StudioDspEngine {
             }
         }
 
-        // 5. Studio Vocal Compressor (when Enhance DSP is enabled)
-        if (enhanceEnabled && compressorDrive > 0.02f) {
-            applyStudioCompressor(left, compressorDrive.coerceIn(0f, 1f))
-            applyStudioCompressor(right, compressorDrive.coerceIn(0f, 1f))
+        // 6. Bass Boost (lowshelf 200Hz) & Treble Boost (highshelf 5kHz)
+        if (abs(fx.bassBoostDb) >= 0.1f) {
+            val g = fx.bassBoostDb.coerceIn(-12f, 12f)
+            val bL = BiquadFilter.lowShelf(fs, 200f, 0.707f, g)
+            val bR = BiquadFilter.lowShelf(fs, 200f, 0.707f, g)
+            for (i in left.indices) {
+                left[i] = bL.process(left[i])
+                right[i] = bR.process(right[i])
+            }
+        }
+        if (abs(fx.trebleBoostDb) >= 0.1f) {
+            val g = fx.trebleBoostDb.coerceIn(-12f, 12f)
+            val tL = BiquadFilter.highShelf(fs, 5000f, 0.707f, g)
+            val tR = BiquadFilter.highShelf(fs, 5000f, 0.707f, g)
+            for (i in left.indices) {
+                left[i] = tL.process(left[i])
+                right[i] = tR.process(right[i])
+            }
         }
 
-        // 6. Smooth Fade-In & Fade-Out Envelope
+        // 7. Ring-Modulation & Comb Filter (Robot / Alien)
+        if (fx.ringMod > 0.01f) {
+            val mix = fx.ringMod.coerceIn(0f, 1f)
+            val modFreq = fx.ringModFreqHz.coerceIn(5f, 500f)
+            for (i in left.indices) {
+                val carrier = sin(2.0 * PI * modFreq * i / MASTER_SAMPLE_RATE).toFloat()
+                left[i] = left[i] * (1f - mix) + (left[i] * carrier) * mix
+                right[i] = right[i] * (1f - mix) + (right[i] * carrier) * mix
+            }
+        }
+        if (fx.combDelayMs >= 1f) {
+            val dSamples = ((fx.combDelayMs / 1000f) * MASTER_SAMPLE_RATE).toInt().coerceIn(8, 4800)
+            val fb = 0.55f
+            for (i in dSamples until left.size) {
+                left[i] = (left[i] + left[i - dSamples] * fb).coerceIn(-1.5f, 1.5f)
+                right[i] = (right[i] + right[i - dSamples] * fb).coerceIn(-1.5f, 1.5f)
+            }
+        }
+
+        // 8. Vibrato (Modulated Delay) & Tremolo
+        if (fx.vibrato > 0.01f) {
+            val depthSamples = (fx.vibrato.coerceIn(0f, 1f) * 0.004f * MASTER_SAMPLE_RATE)
+            val rate = fx.vibratoRateHz.coerceIn(0.5f, 15f)
+            val srcL = left.copyOf()
+            val srcR = right.copyOf()
+            for (i in left.indices) {
+                val mod = (sin(2.0 * PI * rate * i / MASTER_SAMPLE_RATE).toFloat() + 1f) * 0.5f * depthSamples
+                val pos = (i - mod).coerceIn(0f, (left.size - 1).toFloat())
+                val idx0 = pos.toInt()
+                val idx1 = (idx0 + 1).coerceAtMost(left.size - 1)
+                val frac = pos - idx0
+                left[i] = srcL[idx0] + frac * (srcL[idx1] - srcL[idx0])
+                right[i] = srcR[idx0] + frac * (srcR[idx1] - srcR[idx0])
+            }
+        }
+        if (fx.tremolo > 0.01f) {
+            val depth = fx.tremolo.coerceIn(0f, 1f) * 0.45f
+            for (i in left.indices) {
+                val mod = 1f - depth * (0.5f * (1f + sin(2.0 * PI * 5.5 * i / MASTER_SAMPLE_RATE).toFloat()))
+                left[i] *= mod
+                right[i] *= mod
+            }
+        }
+
+        // 9. Distortion (Soft-Clip Waveshaper)
+        if (fx.distortion > 0.01f) {
+            val drive = 1f + fx.distortion.coerceIn(0f, 1f) * 18f
+            val norm = kotlin.math.tanh(drive.toDouble()).toFloat().coerceAtLeast(0.1f)
+            for (i in left.indices) {
+                left[i] = kotlin.math.tanh((left[i] * drive).toDouble()).toFloat() / norm
+                right[i] = kotlin.math.tanh((right[i] * drive).toDouble()).toFloat() / norm
+            }
+        }
+
+        // 10. Echo (Feedback Delay ~220ms)
+        if (fx.echo > 0.01f) {
+            val wet = fx.echo.coerceIn(0f, 1f) * 0.6f
+            val delaySamples = (0.22f * MASTER_SAMPLE_RATE).toInt()
+            for (i in delaySamples until left.size) {
+                left[i] = (left[i] + left[i - delaySamples] * wet).coerceIn(-1.5f, 1.5f)
+                right[i] = (right[i] + right[i - delaySamples] * wet).coerceIn(-1.5f, 1.5f)
+            }
+        }
+
+        // 11. Reverb (Multi-tap Schroeder-style Stereo Diffusion)
+        if (fx.reverb > 0.01f) {
+            val wet = fx.reverb.coerceIn(0f, 1f) * 0.55f
+            val tapsL = intArrayOf(1307, 1987, 2903, 4127)
+            val tapsR = intArrayOf(1429, 2111, 3083, 4391)
+            val outL = left.copyOf()
+            val outR = right.copyOf()
+            for (t in tapsL.indices) {
+                val decay = wet * (0.65f - t * 0.12f)
+                val dL = tapsL[t]
+                val dR = tapsR[t]
+                for (i in dL until left.size) {
+                    outL[i] += left[i - dL] * decay
+                }
+                for (i in dR until right.size) {
+                    outR[i] += right[i - dR] * decay
+                }
+            }
+            left = outL
+            right = outR
+        }
+
+        // 12. Studio Vocal Compressor (Enhance DSP or FX Compressor toggle)
+        val effCompDrive = if (fx.compressorEnabled) max(compressorDrive, 0.55f) else if (enhanceEnabled) compressorDrive else 0f
+        if (effCompDrive > 0.02f) {
+            applyStudioCompressor(left, effCompDrive.coerceIn(0f, 1f))
+            applyStudioCompressor(right, effCompDrive.coerceIn(0f, 1f))
+        }
+
+        // 13. Smooth Fade-In & Fade-Out Envelope + Safety Soft Limiter
         val outFrames = left.size
         val fadeInFrames = (fadeInSec.coerceAtLeast(0f) * MASTER_SAMPLE_RATE).toInt().coerceIn(0, outFrames / 2)
         val fadeOutFrames = (fadeOutSec.coerceAtLeast(0f) * MASTER_SAMPLE_RATE).toInt().coerceIn(0, outFrames / 2)
@@ -274,8 +414,8 @@ object StudioDspEngine {
 
         val outInterleaved = FloatArray(outFrames * MASTER_CHANNELS)
         for (i in 0 until outFrames) {
-            outInterleaved[i * 2] = left[i]
-            outInterleaved[i * 2 + 1] = right[i]
+            outInterleaved[i * 2] = left[i].coerceIn(-1f, 1f)
+            outInterleaved[i * 2 + 1] = right[i].coerceIn(-1f, 1f)
         }
         return outInterleaved
     }
@@ -719,6 +859,62 @@ object StudioDspEngine {
                     (a1 / a0).toFloat(),
                     (a2 / a0).toFloat()
                 )
+            }
+
+            fun lowShelf(fs: Float, f0: Float, q: Float, gainDb: Float): BiquadFilter {
+                val a = 10.0.pow(gainDb.coerceIn(-15f, 15f) / 40.0)
+                val w0 = 2.0 * PI * (f0 / fs)
+                val cosW0 = cos(w0)
+                val alpha = sin(w0) / (2.0 * q)
+                val twoSqrtAAlpha = 2.0 * kotlin.math.sqrt(a) * alpha
+                val b0 = a * ((a + 1.0) - (a - 1.0) * cosW0 + twoSqrtAAlpha)
+                val b1 = 2.0 * a * ((a - 1.0) - (a + 1.0) * cosW0)
+                val b2 = a * ((a + 1.0) - (a - 1.0) * cosW0 - twoSqrtAAlpha)
+                val a0 = (a + 1.0) + (a - 1.0) * cosW0 + twoSqrtAAlpha
+                val a1 = -2.0 * ((a - 1.0) + (a + 1.0) * cosW0)
+                val a2 = (a + 1.0) + (a - 1.0) * cosW0 - twoSqrtAAlpha
+                return BiquadFilter((b0 / a0).toFloat(), (b1 / a0).toFloat(), (b2 / a0).toFloat(), (a1 / a0).toFloat(), (a2 / a0).toFloat())
+            }
+
+            fun highShelf(fs: Float, f0: Float, q: Float, gainDb: Float): BiquadFilter {
+                val a = 10.0.pow(gainDb.coerceIn(-15f, 15f) / 40.0)
+                val w0 = 2.0 * PI * (f0 / fs)
+                val cosW0 = cos(w0)
+                val alpha = sin(w0) / (2.0 * q)
+                val twoSqrtAAlpha = 2.0 * kotlin.math.sqrt(a) * alpha
+                val b0 = a * ((a + 1.0) + (a - 1.0) * cosW0 + twoSqrtAAlpha)
+                val b1 = -2.0 * a * ((a - 1.0) + (a + 1.0) * cosW0)
+                val b2 = a * ((a + 1.0) + (a - 1.0) * cosW0 - twoSqrtAAlpha)
+                val a0 = (a + 1.0) - (a - 1.0) * cosW0 + twoSqrtAAlpha
+                val a1 = 2.0 * ((a - 1.0) - (a + 1.0) * cosW0)
+                val a2 = (a + 1.0) - (a - 1.0) * cosW0 - twoSqrtAAlpha
+                return BiquadFilter((b0 / a0).toFloat(), (b1 / a0).toFloat(), (b2 / a0).toFloat(), (a1 / a0).toFloat(), (a2 / a0).toFloat())
+            }
+
+            fun lowPass(fs: Float, f0: Float, q: Float): BiquadFilter {
+                val w0 = 2.0 * PI * (f0 / fs)
+                val cosW0 = cos(w0)
+                val alpha = sin(w0) / (2.0 * q)
+                val b0 = (1.0 - cosW0) / 2.0
+                val b1 = 1.0 - cosW0
+                val b2 = (1.0 - cosW0) / 2.0
+                val a0 = 1.0 + alpha
+                val a1 = -2.0 * cosW0
+                val a2 = 1.0 - alpha
+                return BiquadFilter((b0 / a0).toFloat(), (b1 / a0).toFloat(), (b2 / a0).toFloat(), (a1 / a0).toFloat(), (a2 / a0).toFloat())
+            }
+
+            fun highPass(fs: Float, f0: Float, q: Float): BiquadFilter {
+                val w0 = 2.0 * PI * (f0 / fs)
+                val cosW0 = cos(w0)
+                val alpha = sin(w0) / (2.0 * q)
+                val b0 = (1.0 + cosW0) / 2.0
+                val b1 = -(1.0 + cosW0)
+                val b2 = (1.0 + cosW0) / 2.0
+                val a0 = 1.0 + alpha
+                val a1 = -2.0 * cosW0
+                val a2 = 1.0 - alpha
+                return BiquadFilter((b0 / a0).toFloat(), (b1 / a0).toFloat(), (b2 / a0).toFloat(), (a1 / a0).toFloat(), (a2 / a0).toFloat())
             }
         }
     }

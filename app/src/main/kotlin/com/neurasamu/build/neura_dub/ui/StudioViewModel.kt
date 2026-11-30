@@ -7,6 +7,10 @@ import androidx.lifecycle.viewModelScope
 import com.neurasamu.build.neura_dub.audio.MasterAudioMixerEngine
 import com.neurasamu.build.neura_dub.audio.WaveformPeakCache
 import com.neurasamu.build.neura_dub.audio.AudioTimelineEngine
+import com.neurasamu.build.neura_dub.audio.VoiceFxPreset
+import com.neurasamu.build.neura_dub.audio.ClipFxState
+import com.neurasamu.build.neura_dub.audio.AudioFxEngine
+import com.neurasamu.build.neura_dub.audio.AudioFxConstants
 import com.neurasamu.build.neura_dub.audio.AudioTimelineConstants
 import com.neurasamu.build.neura_dub.audio.AudioEditSheetSession
 import com.neurasamu.build.neura_dub.audio.StudioAudioRecorder
@@ -105,6 +109,9 @@ class StudioViewModel @Inject constructor(
 
     private val _soloEditTimeMs = MutableStateFlow(0L)
     val soloEditTimeMs: StateFlow<Long> = _soloEditTimeMs.asStateFlow()
+
+    private val _applyFxToAllRecordings = MutableStateFlow(false)
+    val applyFxToAllRecordings: StateFlow<Boolean> = _applyFxToAllRecordings.asStateFlow()
 
     private val _selectedVideoClipId = MutableStateFlow<String?>(null)
     val selectedVideoClipId: StateFlow<String?> = _selectedVideoClipId.asStateFlow()
@@ -1090,10 +1097,12 @@ class StudioViewModel @Inject constructor(
         val target = clips.find { it.id == clipId } ?: return
         if (target.isAudioExtracted) return
         val clamped = volume.coerceIn(0f, 2f)
+        val muted = clamped <= 0.005f
+        masterAudioEngine.setLiveClipGain(clipId, clamped, muted)
         val updated = clips.map { c ->
-            if (c.id == clipId) c.copy(volume = clamped, isMuted = clamped <= 0.005f) else c
+            if (c.id == clipId) c.copy(volume = clamped, isMuted = muted) else c
         }
-        updateEdit { it.copy(videoClips = updated) }
+        updateEdit(rebuildAudio = false) { it.copy(videoClips = updated) }
     }
 
     fun extractAudioFromVideoClip(videoClipId: String) {
@@ -1560,6 +1569,129 @@ class StudioViewModel @Inject constructor(
         val targetId = _selectedAudioClipId.value ?: return
         val updatedClips = current.editState.audioClips.map { ac ->
             if (ac.id == targetId) transform(ac) else ac
+        }
+        updateEdit { it.copy(audioClips = updatedClips) }
+    }
+
+    fun setApplyFxToAllRecordings(enabled: Boolean) {
+        _applyFxToAllRecordings.value = enabled
+        if (enabled) {
+            val current = _activeProject.value ?: return
+            val targetId = _selectedAudioClipId.value ?: return
+            val target = current.editState.audioClips.find { it.id == targetId } ?: return
+            val synced = AudioFxEngine.applyFxToAllRecordings(current.editState.audioClips, target)
+            updateEdit { it.copy(audioClips = synced) }
+            showBanner("Applied voice FX to all recorded takes")
+        }
+    }
+
+    fun setAudioClipVolumeLive(volume: Float, isMuted: Boolean) {
+        val current = _activeProject.value ?: return
+        val targetId = _selectedAudioClipId.value ?: return
+        val clamped = volume.coerceIn(0f, 2f)
+        masterAudioEngine.setLiveClipGain(targetId, clamped, isMuted)
+        val updatedClips = current.editState.audioClips.map { ac ->
+            if (ac.id == targetId) ac.copy(volume = clamped, isMuted = isMuted) else ac
+        }
+        updateEdit(rebuildAudio = false) { it.copy(audioClips = updatedClips) }
+    }
+
+    fun setAudioClipSpeed(requestedSpeed: Float) {
+        val current = _activeProject.value ?: return
+        val targetId = _selectedAudioClipId.value ?: return
+        val clips = current.editState.audioClips
+        val target = clips.find { it.id == targetId } ?: return
+        val res = AudioFxEngine.updateAudioClipSpeed(target, requestedSpeed, clips)
+        val updatedClips = clips.map { if (it.id == targetId) res.clip else it }
+        updateEdit { it.copy(audioClips = updatedClips) }
+        if (res.clampedByOverlap) {
+            showBanner("Speed clamped to avoid overlap with next clip")
+        }
+    }
+
+    fun setAudioClipKeepPitch(keepPitch: Boolean) {
+        updateSelectedAudioClipWithOptionalRecordSync { it.copy(keepPitch = keepPitch) }
+    }
+
+    fun setVideoClipSpeed(requestedSpeed: Float) {
+        val current = _activeProject.value ?: return
+        val clamped = requestedSpeed.coerceIn(AudioFxConstants.MIN_SPEED, AudioFxConstants.MAX_SPEED)
+        val clips = current.effectiveVideoClips()
+        val targetId = _selectedVideoClipId.value ?: clips.firstOrNull()?.id ?: return
+        val updatedClips = clips.map { c ->
+            if (c.id == targetId) c.copy(speed = clamped) else c
+        }
+        val newTotalDur = updatedClips.sumOf { it.visibleDurationMs() }.coerceAtLeast(100L)
+        updateEdit { it.copy(videoClips = updatedClips) }
+        val latest = _activeProject.value
+        if (latest != null) {
+            _activeProject.value = latest.copy(durationMs = newTotalDur)
+            if (_currentTimeMs.value > newTotalDur) {
+                _currentTimeMs.value = newTotalDur
+            }
+        }
+    }
+
+    fun setVideoClipKeepPitch(keepPitch: Boolean) {
+        val current = _activeProject.value ?: return
+        val clips = current.effectiveVideoClips()
+        val targetId = _selectedVideoClipId.value ?: clips.firstOrNull()?.id ?: return
+        val updatedClips = clips.map { c ->
+            if (c.id == targetId) c.copy(keepPitch = keepPitch) else c
+        }
+        updateEdit { it.copy(videoClips = updatedClips) }
+    }
+
+    fun applyAudioPreset(preset: VoiceFxPreset) {
+        updateSelectedAudioClipWithOptionalRecordSync { ac ->
+            AudioFxEngine.applyPreset(ac, preset)
+        }
+        showBanner("Preset: ${preset.displayName}")
+    }
+
+    fun updateSelectedAudioEqBand(bandIdx: Int, gainDb: Float) {
+        if (bandIdx !in 0..9) return
+        val clamped = gainDb.coerceIn(AudioFxConstants.EQ_MIN_DB, AudioFxConstants.EQ_MAX_DB)
+        updateSelectedAudioClipWithOptionalRecordSync { ac ->
+            val nextBands = List(10) { i -> if (i == bandIdx) clamped else (ac.eqBands.getOrNull(i) ?: 0f) }
+            ac.copy(eqBands = nextBands, fx = ac.fx.copy(presetName = "Custom"))
+        }
+    }
+
+    fun resetSelectedAudioEq() {
+        updateSelectedAudioClipWithOptionalRecordSync { ac ->
+            ac.copy(eqBands = List(10) { 0f })
+        }
+        showBanner("10-Band EQ reset")
+    }
+
+    fun updateSelectedAudioPitch(semitones: Float) {
+        val clamped = semitones.coerceIn(AudioFxConstants.PITCH_MIN_SEMITONES, AudioFxConstants.PITCH_MAX_SEMITONES)
+        updateSelectedAudioClipWithOptionalRecordSync { ac ->
+            ac.copy(pitchSemitones = clamped, fx = ac.fx.copy(presetName = "Custom"))
+        }
+    }
+
+    fun updateSelectedAudioFx(transform: (ClipFxState) -> ClipFxState) {
+        updateSelectedAudioClipWithOptionalRecordSync { ac ->
+            ac.copy(fx = transform(ac.fx))
+        }
+    }
+
+    private fun updateSelectedAudioClipWithOptionalRecordSync(transform: (AudioClipItem) -> AudioClipItem) {
+        val current = _activeProject.value ?: return
+        val targetId = _selectedAudioClipId.value ?: return
+        var modifiedTarget: AudioClipItem? = null
+        var updatedClips = current.editState.audioClips.map { ac ->
+            if (ac.id == targetId) {
+                val next = transform(ac)
+                modifiedTarget = next
+                next
+            } else ac
+        }
+        val mt = modifiedTarget ?: return
+        if (_applyFxToAllRecordings.value) {
+            updatedClips = AudioFxEngine.applyFxToAllRecordings(updatedClips, mt)
         }
         updateEdit { it.copy(audioClips = updatedClips) }
     }

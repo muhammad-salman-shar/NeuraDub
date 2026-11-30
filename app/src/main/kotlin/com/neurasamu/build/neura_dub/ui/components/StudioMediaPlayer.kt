@@ -132,7 +132,7 @@ fun resolveGlobalTimeMsToClip(
         val effDur = c.visibleDurationMs()
         if (globalTimeMs < accMs + effDur || idx == safeClips.lastIndex) {
             val offsetInClip = (globalTimeMs - accMs).coerceIn(0L, effDur)
-            val sourceOffset = (offsetInClip * c.speed.coerceIn(0.25f, 4.0f)).toLong()
+            val sourceOffset = (offsetInClip * c.speed.coerceIn(0.1f, 4.0f)).toLong()
             val localMs = ((c.trimStartRatio * c.durationMs).toLong() + sourceOffset)
                 .toInt()
                 .coerceAtLeast(0)
@@ -185,7 +185,7 @@ fun StudioVideoSurfacePlayer(
     }
     val trimStartMs = (activeClip.trimStartRatio * activeClip.durationMs).toInt().coerceAtLeast(0)
     val trimEndMs = (activeClip.trimEndRatio * activeClip.durationMs).toInt().coerceAtLeast(trimStartMs + 100)
-    val clipSpeed = (activeClip.speed * editState.playbackSpeed).coerceIn(0.25f, 4.0f)
+    val clipSpeed = (activeClip.speed * editState.playbackSpeed).coerceIn(0.1f, 4.0f)
 
     var mediaPlayer by remember(activeSource) { mutableStateOf<MediaPlayer?>(null) }
     var isPrepared by remember(activeSource) { mutableStateOf(false) }
@@ -383,9 +383,9 @@ fun StudioVideoSurfacePlayer(
                     } else {
                         val targetRate = when {
                             driftMs > SyncEngineConstants.DRIFT_NUDGE_THRESHOLD_MS ->
-                                (latestClipSpeed * (1f - SyncEngineConstants.DRIFT_NUDGE_RATE_DELTA)).coerceIn(0.25f, 4.0f)
+                                (latestClipSpeed * (1f - SyncEngineConstants.DRIFT_NUDGE_RATE_DELTA)).coerceIn(0.1f, 4.0f)
                             driftMs < -SyncEngineConstants.DRIFT_NUDGE_THRESHOLD_MS ->
-                                (latestClipSpeed * (1f + SyncEngineConstants.DRIFT_NUDGE_RATE_DELTA)).coerceIn(0.25f, 4.0f)
+                                (latestClipSpeed * (1f + SyncEngineConstants.DRIFT_NUDGE_RATE_DELTA)).coerceIn(0.1f, 4.0f)
                             else -> latestClipSpeed
                         }
                         if (abs(targetRate - lastRateApplied) > 0.005f) {
@@ -418,12 +418,12 @@ fun StudioVideoSurfacePlayer(
         val boxWpx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
         val boxHpx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
 
-        val videoRatio = (nativeVideoWidth.toFloat() / nativeVideoHeight.toFloat()).coerceIn(0.25f, 4.0f)
-        val safeCanvasRatio = canvasAspectRatio.coerceIn(0.25f, 4.0f)
+        val videoRatio = (nativeVideoWidth.toFloat() / nativeVideoHeight.toFloat()).coerceIn(0.1f, 4.0f)
+        val safeCanvasRatio = canvasAspectRatio.coerceIn(0.1f, 4.0f)
 
         val fillScaleX = if (videoRatio > safeCanvasRatio) (videoRatio / safeCanvasRatio) else 1.0f
         val fillScaleY = if (videoRatio < safeCanvasRatio) (safeCanvasRatio / videoRatio) else 1.0f
-        val userZoom = editState.canvasZoom.coerceIn(0.25f, 4.0f)
+        val userZoom = editState.canvasZoom.coerceIn(0.1f, 4.0f)
 
         val finalScaleX = fillScaleX * userZoom
         val finalScaleY = fillScaleY * userZoom
@@ -435,7 +435,7 @@ fun StudioVideoSurfacePlayer(
                 .fillMaxSize()
                 .pointerInput(boxWpx, boxHpx) {
                     detectTransformGestures { _, pan, zoomChange, _ ->
-                        val nextZoom = (latestEditState.canvasZoom * zoomChange).coerceIn(0.25f, 4.0f)
+                        val nextZoom = (latestEditState.canvasZoom * zoomChange).coerceIn(0.1f, 4.0f)
                         val nextPanX = (latestEditState.canvasPanX + (pan.x / boxWpx)).coerceIn(-1.2f, 1.2f)
                         val nextPanY = (latestEditState.canvasPanY + (pan.y / boxHpx)).coerceIn(-1.2f, 1.2f)
                         latestOnTransform(nextZoom, nextPanX, nextPanY)

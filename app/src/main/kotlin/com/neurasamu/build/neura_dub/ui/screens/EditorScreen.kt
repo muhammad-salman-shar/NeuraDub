@@ -95,6 +95,11 @@ import com.neurasamu.build.neura_dub.model.VideoClipItem
 import com.neurasamu.build.neura_dub.model.VideoTool
 import com.neurasamu.build.neura_dub.ui.components.AddMusicBottomSheet
 import com.neurasamu.build.neura_dub.ui.components.AudioEditSheet
+import com.neurasamu.build.neura_dub.ui.components.ClipVolumeBottomSheet
+import com.neurasamu.build.neura_dub.ui.components.ClipSpeedBottomSheet
+import com.neurasamu.build.neura_dub.ui.components.AudioEqFxPanel
+import com.neurasamu.build.neura_dub.audio.VoiceFxPreset
+import com.neurasamu.build.neura_dub.audio.ClipFxState
 import com.neurasamu.build.neura_dub.audio.AudioTimelineEngine
 import com.neurasamu.build.neura_dub.ui.components.CanvasToolPanel
 import com.neurasamu.build.neura_dub.ui.components.InAppMediaPickerWindow
@@ -134,6 +139,7 @@ fun EditorScreen(
     editingAudioClipId: String?,
     isSoloEditPlaying: Boolean,
     soloEditTimeMs: Long,
+    applyFxToAllRecordings: Boolean,
     selectedVideoClipId: String?,
     isVideoClipSelected: Boolean,
     selectedAudioClipId: String?,
@@ -185,6 +191,17 @@ fun EditorScreen(
     onSeekSoloEditTimeMs: (Long) -> Unit,
     onConfirmAudioEditSheet: () -> Unit,
     onDiscardAudioEditSheet: () -> Unit,
+    onSetApplyFxToAllRecordings: (Boolean) -> Unit,
+    onSetAudioClipVolumeLive: (Float, Boolean) -> Unit,
+    onSetAudioClipSpeed: (Float) -> Unit,
+    onSetAudioClipKeepPitch: (Boolean) -> Unit,
+    onSetVideoClipSpeed: (Float) -> Unit,
+    onSetVideoClipKeepPitch: (Boolean) -> Unit,
+    onApplyAudioPreset: (VoiceFxPreset) -> Unit,
+    onUpdateSelectedAudioEqBand: (Int, Float) -> Unit,
+    onResetSelectedAudioEq: () -> Unit,
+    onUpdateSelectedAudioPitch: (Float) -> Unit,
+    onUpdateSelectedAudioFx: ((ClipFxState) -> ClipFxState) -> Unit,
     onOpenVideoEdit: () -> Unit,
     onOpenAudioEdit: () -> Unit,
     onSelectVideoTool: (VideoTool) -> Unit,
@@ -441,6 +458,18 @@ fun EditorScreen(
                     onSelectCanvasPreset = onSelectCanvasPreset,
                     onSetCanvasZoom = onSetCanvasZoom,
                     onResetCanvasFraming = onResetCanvasFraming,
+                    applyFxToAllRecordings = applyFxToAllRecordings,
+                    onSetApplyFxToAllRecordings = onSetApplyFxToAllRecordings,
+                    onSetAudioClipVolumeLive = onSetAudioClipVolumeLive,
+                    onSetAudioClipSpeed = onSetAudioClipSpeed,
+                    onSetAudioClipKeepPitch = onSetAudioClipKeepPitch,
+                    onSetVideoClipSpeed = onSetVideoClipSpeed,
+                    onSetVideoClipKeepPitch = onSetVideoClipKeepPitch,
+                    onApplyAudioPreset = onApplyAudioPreset,
+                    onUpdateSelectedAudioEqBand = onUpdateSelectedAudioEqBand,
+                    onResetSelectedAudioEq = onResetSelectedAudioEq,
+                    onUpdateSelectedAudioPitch = onUpdateSelectedAudioPitch,
+                    onUpdateSelectedAudioFx = onUpdateSelectedAudioFx,
                     onUpdateSelectedAudioClip = onUpdateSelectedAudioClip
                 )
             }
@@ -1172,6 +1201,18 @@ private fun StudioToolsRibbon(
     onSelectCanvasPreset: (String, String) -> Unit,
     onSetCanvasZoom: (Float) -> Unit,
     onResetCanvasFraming: () -> Unit,
+    applyFxToAllRecordings: Boolean,
+    onSetApplyFxToAllRecordings: (Boolean) -> Unit,
+    onSetAudioClipVolumeLive: (Float, Boolean) -> Unit,
+    onSetAudioClipSpeed: (Float) -> Unit,
+    onSetAudioClipKeepPitch: (Boolean) -> Unit,
+    onSetVideoClipSpeed: (Float) -> Unit,
+    onSetVideoClipKeepPitch: (Boolean) -> Unit,
+    onApplyAudioPreset: (VoiceFxPreset) -> Unit,
+    onUpdateSelectedAudioEqBand: (Int, Float) -> Unit,
+    onResetSelectedAudioEq: () -> Unit,
+    onUpdateSelectedAudioPitch: (Float) -> Unit,
+    onUpdateSelectedAudioFx: ((ClipFxState) -> ClipFxState) -> Unit,
     onUpdateSelectedAudioClip: ((AudioClipItem) -> AudioClipItem) -> Unit
 ) {
     Surface(
@@ -1318,6 +1359,8 @@ private fun StudioToolsRibbon(
                             onSelectCanvasPreset = onSelectCanvasPreset,
                             onSetCanvasZoom = onSetCanvasZoom,
                             onResetCanvasFraming = onResetCanvasFraming,
+                            onSetVideoClipSpeed = onSetVideoClipSpeed,
+                            onSetVideoClipKeepPitch = onSetVideoClipKeepPitch,
                             onCloseToolDetail = onDockBackClick,
                             onUpdateEdit = onUpdateEdit
                         )
@@ -1342,6 +1385,16 @@ private fun StudioToolsRibbon(
                             onStopDubRecording = onStopDubRecording,
                             onMicPermissionDenied = onMicPermissionDenied,
                             onClosePanel = onDockBackClick,
+                            applyFxToAllRecordings = applyFxToAllRecordings,
+                            onSetApplyFxToAllRecordings = onSetApplyFxToAllRecordings,
+                            onSetAudioClipVolumeLive = onSetAudioClipVolumeLive,
+                            onSetAudioClipSpeed = onSetAudioClipSpeed,
+                            onSetAudioClipKeepPitch = onSetAudioClipKeepPitch,
+                            onApplyAudioPreset = onApplyAudioPreset,
+                            onUpdateSelectedAudioEqBand = onUpdateSelectedAudioEqBand,
+                            onResetSelectedAudioEq = onResetSelectedAudioEq,
+                            onUpdateSelectedAudioPitch = onUpdateSelectedAudioPitch,
+                            onUpdateSelectedAudioFx = onUpdateSelectedAudioFx,
                             onToggleSelectedClipEnhance = onToggleSelectedClipEnhance,
                             onUpdateSelectedClip = onUpdateSelectedAudioClip
                         )
@@ -1445,6 +1498,8 @@ private fun VideoToolDetailPanel(
     onSelectCanvasPreset: (String, String) -> Unit,
     onSetCanvasZoom: (Float) -> Unit,
     onResetCanvasFraming: () -> Unit,
+    onSetVideoClipSpeed: (Float) -> Unit,
+    onSetVideoClipKeepPitch: (Boolean) -> Unit,
     onCloseToolDetail: () -> Unit,
     onUpdateEdit: ((EditSnapshot) -> EditSnapshot) -> Unit
 ) {
@@ -1509,19 +1564,16 @@ private fun VideoToolDetailPanel(
             }
 
             VideoTool.SPEED -> {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    listOf(0.5f, 0.75f, 1.0f, 1.5f, 2.0f).forEach { spd ->
-                        ChoiceChipPill(
-                            label = "${spd}x",
-                            selected = state.playbackSpeed == spd,
-                            accent = StudioCyan,
-                            onClick = { onUpdateEdit { it.copy(playbackSpeed = spd) } }
-                        )
-                    }
-                }
+                val clipSpeed = activeVideoClip?.speed ?: state.playbackSpeed
+                val clipKeepPitch = activeVideoClip?.keepPitch ?: true
+                ClipSpeedBottomSheet(
+                    title = activeVideoClip?.label ?: "Video Speed",
+                    speed = clipSpeed,
+                    keepPitch = clipKeepPitch,
+                    onSpeedChange = onSetVideoClipSpeed,
+                    onKeepPitchToggle = onSetVideoClipKeepPitch,
+                    onConfirm = onCloseToolDetail
+                )
             }
 
             else -> {}
@@ -1550,6 +1602,16 @@ private fun AudioToolDetailPanel(
     onStopDubRecording: () -> Unit,
     onMicPermissionDenied: () -> Unit,
     onClosePanel: () -> Unit,
+    applyFxToAllRecordings: Boolean,
+    onSetApplyFxToAllRecordings: (Boolean) -> Unit,
+    onSetAudioClipVolumeLive: (Float, Boolean) -> Unit,
+    onSetAudioClipSpeed: (Float) -> Unit,
+    onSetAudioClipKeepPitch: (Boolean) -> Unit,
+    onApplyAudioPreset: (VoiceFxPreset) -> Unit,
+    onUpdateSelectedAudioEqBand: (Int, Float) -> Unit,
+    onResetSelectedAudioEq: () -> Unit,
+    onUpdateSelectedAudioPitch: (Float) -> Unit,
+    onUpdateSelectedAudioFx: ((ClipFxState) -> ClipFxState) -> Unit,
     onToggleSelectedClipEnhance: () -> Unit,
     onUpdateSelectedClip: ((AudioClipItem) -> AudioClipItem) -> Unit
 ) {
@@ -1634,108 +1696,42 @@ private fun AudioToolDetailPanel(
 
         AudioTool.VOLUME -> {
             val clip = selectedClip ?: return
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "${clip.title} • ${if (clip.isMuted) "MUTED" else "${(clip.volume * 100).roundToInt()}%"}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (clip.isMuted) StudioRose else TextPrimary,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Button(
-                        onClick = {
-                            onUpdateSelectedClip {
-                                val nextMute = !it.isMuted
-                                it.copy(isMuted = nextMute, volume = if (!nextMute && it.volume <= 0.01f) 1.0f else it.volume)
-                            }
-                        },
-                        shape = RoundedCornerShape(8.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 3.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (clip.isMuted) StudioRose else StudioSurfaceHighest
-                        )
-                    ) {
-                        Icon(
-                            imageVector = if (clip.isMuted) StudioIcons.VolumeOff else StudioIcons.VolumeOn,
-                            contentDescription = "Mute",
-                            tint = Color.White,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text(if (clip.isMuted) "Unmute" else "Mute", style = MaterialTheme.typography.labelSmall, color = Color.White)
-                    }
-                }
-                Slider(
-                    value = if (clip.isMuted) 0f else clip.volume.coerceIn(0f, 2f),
-                    onValueChange = { v -> onUpdateSelectedClip { it.copy(volume = v, isMuted = v <= 0.01f) } },
-                    valueRange = 0f..2f,
-                    modifier = Modifier.height(26.dp),
-                    colors = SliderDefaults.colors(
-                        thumbColor = StudioAmber,
-                        activeTrackColor = StudioAmber,
-                        inactiveTrackColor = StudioSurfaceHighest
-                    )
-                )
-            }
+            ClipVolumeBottomSheet(
+                title = clip.title,
+                volume = clip.volume,
+                isMuted = clip.isMuted,
+                onVolumeChangeLive = onSetAudioClipVolumeLive,
+                onConfirm = onClosePanel
+            )
         }
 
         AudioTool.SPEED -> {
             val clip = selectedClip ?: return
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Speed: ${String.format("%.2fx", clip.speed)}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = TextPrimary,
-                        fontWeight = FontWeight.Bold
-                    )
-                    ChoiceChipPill(
-                        label = if (clip.keepPitch) "Keep Pitch: ON" else "Keep Pitch: OFF",
-                        selected = clip.keepPitch,
-                        accent = StudioCyan,
-                        onClick = { onUpdateSelectedClip { it.copy(keepPitch = !it.keepPitch) } }
-                    )
-                }
-                Slider(
-                    value = clip.speed.coerceIn(0.5f, 2.0f),
-                    onValueChange = { v -> onUpdateSelectedClip { it.copy(speed = v) } },
-                    valueRange = 0.5f..2.0f,
-                    modifier = Modifier.height(26.dp),
-                    colors = SliderDefaults.colors(
-                        thumbColor = StudioCyan,
-                        activeTrackColor = StudioCyan,
-                        inactiveTrackColor = StudioSurfaceHighest
-                    )
-                )
-            }
+            ClipSpeedBottomSheet(
+                title = clip.title,
+                speed = clip.speed,
+                keepPitch = clip.keepPitch,
+                onSpeedChange = onSetAudioClipSpeed,
+                onKeepPitchToggle = onSetAudioClipKeepPitch,
+                onConfirm = onClosePanel
+            )
         }
 
         AudioTool.EQ -> {
             val clip = selectedClip ?: return
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                StudioSliderRow(
-                    label = "Bass Boost (${clip.eqBass.roundToInt()} dB)",
-                    value = clip.eqBass,
-                    range = -12f..12f,
-                    accent = StudioAmber,
-                    onValueChange = { v -> onUpdateSelectedClip { it.copy(eqBass = v, enhanceEngineEnabled = true) } }
-                )
-                StudioSliderRow(
-                    label = "Vocal Presence (${clip.eqPresence.roundToInt()} dB) • Pitch (${clip.pitchSemitones.roundToInt()} st)",
-                    value = clip.pitchSemitones,
-                    range = -12f..12f,
-                    accent = StudioCyan,
-                    onValueChange = { v -> onUpdateSelectedClip { it.copy(pitchSemitones = v, enhanceEngineEnabled = true) } }
-                )
-            }
+            AudioEqFxPanel(
+                clip = clip,
+                applyToAllRecordings = applyFxToAllRecordings,
+                onToggleApplyToAllRecordings = onSetApplyFxToAllRecordings,
+                onSelectPreset = onApplyAudioPreset,
+                onUpdateEqBand = onUpdateSelectedAudioEqBand,
+                onResetEq = onResetSelectedAudioEq,
+                onPitchChange = onUpdateSelectedAudioPitch,
+                onSpeedChange = onSetAudioClipSpeed,
+                onKeepPitchToggle = onSetAudioClipKeepPitch,
+                onUpdateFx = onUpdateSelectedAudioFx,
+                onConfirm = onClosePanel
+            )
         }
 
         else -> {}

@@ -1,5 +1,6 @@
 package com.neurasamu.build.neura_dub.model
 
+import com.neurasamu.build.neura_dub.audio.ClipFxState
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -65,7 +66,8 @@ data class VideoClipItem(
     val preset: String = "Flat",
     val isMuted: Boolean = false,
     val isAudioExtracted: Boolean = false,
-    val extractedAudioWavPath: String? = null
+    val extractedAudioWavPath: String? = null,
+    val fx: ClipFxState = ClipFxState()
 ) {
     fun nativeAspectRatio(): Float {
         val w = width.coerceAtLeast(1).toFloat()
@@ -75,7 +77,7 @@ data class VideoClipItem(
 
     fun visibleDurationMs(): Long {
         val span = (trimEndRatio - trimStartRatio).coerceIn(0.005f, 1f)
-        val spd = speed.coerceIn(0.25f, 4.0f)
+        val spd = speed.coerceIn(0.1f, 4.0f)
         return ((durationMs * span) / spd).toLong().coerceAtLeast(100L)
     }
 
@@ -122,11 +124,12 @@ data class AudioClipItem(
     val pitchSemitones: Float = 0f,
     val waveformPeaks: List<Float> = emptyList(),
     val takes: List<DubTakeOption> = emptyList(),
-    val activeTakeIndex: Int = 0
+    val activeTakeIndex: Int = 0,
+    val fx: ClipFxState = ClipFxState()
 ) {
     fun effectiveDurationMs(): Long {
         val span = (trimEndRatio - trimStartRatio).coerceIn(0.005f, 1f)
-        val spd = speed.coerceIn(0.25f, 4.0f)
+        val spd = speed.coerceIn(0.1f, 4.0f)
         return ((durationMs * span) / spd).toLong().coerceAtLeast(100L)
     }
 

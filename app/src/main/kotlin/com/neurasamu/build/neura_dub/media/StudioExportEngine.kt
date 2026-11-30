@@ -71,7 +71,7 @@ object StudioExportEngine {
         settings: ExportSettings
     ): Long {
         val durSec = (project.effectiveTotalDurationMs() / 1000.0) /
-            project.editState.playbackSpeed.coerceIn(0.25f, 4.0f)
+            project.editState.playbackSpeed.coerceIn(0.1f, 4.0f)
         val safeSec = durSec.coerceAtLeast(0.5)
 
         if (settings.format.isAudioOutput) {
@@ -274,15 +274,17 @@ object StudioExportEngine {
         val baseSegments = mutableListOf<FloatArray>()
         val videoClips = project.effectiveVideoClips()
         videoClips.forEachIndexed { idx, clip ->
-            val segStereoFloat = StudioDspEngine.getOrRenderVideoClipAudio48kStereo(
-                context = context,
-                clip = clip,
-                globalSpeed = state.playbackSpeed
-            )
-            if (segStereoFloat != null && segStereoFloat.isNotEmpty()) {
-                val clipGain = if (clip.isMuted) 0f else clip.volume.coerceIn(0f, 2f)
-                val scaled = FloatArray(segStereoFloat.size) { i -> segStereoFloat[i] * clipGain }
-                baseSegments.add(scaled)
+            if (!clip.isAudioExtracted) {
+                val segStereoFloat = StudioDspEngine.getOrRenderVideoClipAudio48kStereo(
+                    context = context,
+                    clip = clip,
+                    globalSpeed = state.playbackSpeed
+                )
+                if (segStereoFloat != null && segStereoFloat.isNotEmpty()) {
+                    val clipGain = if (clip.isMuted) 0f else clip.volume.coerceIn(0f, 2f)
+                    val scaled = FloatArray(segStereoFloat.size) { i -> segStereoFloat[i] * clipGain }
+                    baseSegments.add(scaled)
+                }
             }
             onSubProgress(0.50f * ((idx + 1).toFloat() / max(1, videoClips.size)))
         }
@@ -519,7 +521,7 @@ object StudioExportEngine {
             }
 
             // Linearly resample to 48,000 Hz Stereo
-            val effectiveRate = srcSampleRate * playbackSpeed.coerceIn(0.25f, 4.0f)
+            val effectiveRate = srcSampleRate * playbackSpeed.coerceIn(0.1f, 4.0f)
             val step = effectiveRate / MASTER_SAMPLE_RATE.toFloat()
             val outFrames = (totalFrames / step).toInt().coerceAtLeast(1)
             val stereo48k = FloatArray(outFrames * MASTER_CHANNELS)
@@ -879,7 +881,8 @@ object StudioExportEngine {
             var audEncDone = false
             var audioSampleCursor = 0
             var lastVideoPtsUs = -1L
-            val speed = state.playbackSpeed.coerceIn(0.25f, 4.0f)
+            val clipSpd = project.effectiveVideoClips().firstOrNull()?.speed ?: 1.0f
+            val speed = (clipSpd * state.playbackSpeed).coerceIn(0.1f, 4.0f)
             val minFrameStepUs = (1_000_000L / targetFps).coerceAtLeast(8_000L)
 
             while (!vidEncDone || !audEncDone) {
@@ -1303,7 +1306,7 @@ object StudioExportEngine {
 
     private fun computeAlignedDimensions(canvasRatio: Float, targetHeight: Int): Pair<Int, Int> {
         val h = (((targetHeight.coerceIn(120, 1440) + 8) / 16) * 16).coerceAtLeast(128)
-        val rawW = (h * canvasRatio.coerceIn(0.25f, 4.0f)).roundToInt()
+        val rawW = (h * canvasRatio.coerceIn(0.1f, 4.0f)).roundToInt()
         val w = (((rawW + 8) / 16) * 16).coerceAtLeast(128)
         return w to h
     }
@@ -1434,12 +1437,12 @@ object StudioExportEngine {
         init {
             val flipX = if (state.flipHorizontal) -1f else 1f
             val rot = ((state.rotationDeg % 360) + 360) % 360
-            val outRatio = (width.toFloat() / height.coerceAtLeast(1).toFloat()).coerceIn(0.25f, 4.0f)
-            val safeVidRatio = sourceVideoRatio.coerceIn(0.25f, 4.0f)
+            val outRatio = (width.toFloat() / height.coerceAtLeast(1).toFloat()).coerceIn(0.1f, 4.0f)
+            val safeVidRatio = sourceVideoRatio.coerceIn(0.1f, 4.0f)
 
             val fillScaleX = if (safeVidRatio > outRatio) (safeVidRatio / outRatio) else 1.0f
             val fillScaleY = if (safeVidRatio < outRatio) (outRatio / safeVidRatio) else 1.0f
-            val userZoom = state.canvasZoom.coerceIn(0.25f, 4.0f)
+            val userZoom = state.canvasZoom.coerceIn(0.1f, 4.0f)
             val sx = fillScaleX * userZoom
             val sy = fillScaleY * userZoom
             val tx = (state.canvasPanX.coerceIn(-1.2f, 1.2f) * 2f)
