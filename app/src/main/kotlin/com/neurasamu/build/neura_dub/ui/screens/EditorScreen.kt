@@ -184,6 +184,7 @@ fun EditorScreen(
     onSelectAudioClip: (String?) -> Unit,
     onLiveTrimAudioClipLeft: (String, Long, Float) -> Boolean,
     onLiveTrimAudioClipRight: (String, Long, Float) -> Boolean,
+    onReorderVideoClips: (Int, Int) -> Unit = { _, _ -> },
     onMoveAudioClipToTimeAndLane: (String, Long, Int, Float) -> Boolean,
     onSetVideoClipVolume: (String, Float) -> Unit,
     onExtractAudioFromVideoClip: (String) -> Unit,
@@ -497,6 +498,11 @@ fun EditorScreen(
                 onDeselectAllClips = onDeselectAllClips,
                 onLiveTrimVideoClip = onLiveTrimVideoClip,
                 onCommitTrimSnapshot = onCommitTrimSnapshot,
+                proxyStatusChipText = if (perfTelemetry.proxyProgress in 0.01f..0.98f) {
+                    "Optimizing ${(perfTelemetry.proxyProgress * 100).roundToInt()}%"
+                } else null,
+                onHitTestReport = onReportHitTestTarget,
+                onReorderVideoClips = onReorderVideoClips,
                 onSelectAudioClip = onSelectAudioClip,
                 onLiveTrimAudioClipLeft = onLiveTrimAudioClipLeft,
                 onLiveTrimAudioClipRight = onLiveTrimAudioClipRight,

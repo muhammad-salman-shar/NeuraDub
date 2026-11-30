@@ -132,7 +132,7 @@ fun ClipVolumeBottomSheet(
                             .size(width = 28.dp, height = 25.dp)
                             .clip(RoundedCornerShape(7.dp))
                             .background(if (isMuted) FxRose.copy(alpha = 0.25f) else FxCardBg)
-                            .border(1.dp, if (isMuted) FxRose else StudioBorder, RoundedCornerShape(7.dp)),
+                            .border(1.dp, if (isMuted) FxRose else Color(0xFF4A4068), RoundedCornerShape(7.dp)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
