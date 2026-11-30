@@ -63,7 +63,9 @@ data class VideoClipItem(
     val fadeOutSec: Float = 0f,
     val eqBands: List<Float> = listOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f),
     val preset: String = "Flat",
-    val isMuted: Boolean = false
+    val isMuted: Boolean = false,
+    val isAudioExtracted: Boolean = false,
+    val extractedAudioWavPath: String? = null
 ) {
     fun nativeAspectRatio(): Float {
         val w = width.coerceAtLeast(1).toFloat()
@@ -123,10 +125,16 @@ data class AudioClipItem(
     val activeTakeIndex: Int = 0
 ) {
     fun effectiveDurationMs(): Long {
-        val span = (trimEndRatio - trimStartRatio).coerceIn(0.01f, 1f)
+        val span = (trimEndRatio - trimStartRatio).coerceIn(0.005f, 1f)
         val spd = speed.coerceIn(0.25f, 4.0f)
         return ((durationMs * span) / spd).toLong().coerceAtLeast(100L)
     }
+
+    fun endMs(): Long = startMs + effectiveDurationMs()
+
+    fun inMs(): Long = (durationMs * trimStartRatio.coerceIn(0f, 1f)).toLong()
+
+    fun outMs(): Long = (durationMs * trimEndRatio.coerceIn(0f, 1f)).toLong()
 }
 
 @Serializable

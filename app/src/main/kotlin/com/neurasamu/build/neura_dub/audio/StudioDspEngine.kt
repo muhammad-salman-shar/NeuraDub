@@ -722,4 +722,36 @@ object StudioDspEngine {
             }
         }
     }
+
+    /**
+     * Decodes a video clip's full audio track once into app cache as a 48kHz stereo WAV
+     * so "Extract Audio" is instantaneous and non-destructive.
+     */
+    fun getOrExtractVideoAudioWav(
+        context: Context,
+        clipId: String,
+        uriString: String,
+        durationMs: Long
+    ): File? {
+        return try {
+            val cacheDir = File(context.cacheDir, "extracted_video_audio").apply { mkdirs() }
+            val safeKey = (clipId + "_" + uriString.hashCode().toString()).replace(Regex("[^A-Za-z0-9_-]"), "_")
+            val outFile = File(cacheDir, "va_${safeKey}.wav")
+            if (outFile.exists() && outFile.length() > 1024L) {
+                return outFile
+            }
+            val pcm = decodeUriTo48kStereoFloat(
+                context = context,
+                uri = Uri.parse(uriString),
+                trimStartRatio = 0f,
+                trimEndRatio = 1f,
+                totalDurationMs = durationMs.coerceAtLeast(500L)
+            ) ?: return null
+            if (pcm.size < 4) return null
+            write48kStereoFloatToWav(outFile, pcm)
+            outFile
+        } catch (_: Exception) {
+            null
+        }
+    }
 }

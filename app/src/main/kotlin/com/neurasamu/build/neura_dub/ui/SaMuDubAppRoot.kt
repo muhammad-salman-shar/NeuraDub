@@ -19,6 +19,9 @@ fun SaMuDubAppRoot(
     val activeVideoTool by viewModel.activeVideoTool.collectAsState()
     val activeAudioTool by viewModel.activeAudioTool.collectAsState()
     val showAddMusicSheet by viewModel.showAddMusicSheet.collectAsState()
+    val editingAudioClipId by viewModel.editingAudioClipId.collectAsState()
+    val isSoloEditPlaying by viewModel.isSoloEditPlaying.collectAsState()
+    val soloEditTimeMs by viewModel.soloEditTimeMs.collectAsState()
     val selectedVideoClipId by viewModel.selectedVideoClipId.collectAsState()
     val isVideoClipSelected by viewModel.isVideoClipSelected.collectAsState()
     val selectedAudioClipId by viewModel.selectedAudioClipId.collectAsState()
@@ -82,6 +85,9 @@ fun SaMuDubAppRoot(
                 activeVideoTool = activeVideoTool,
                 activeAudioTool = activeAudioTool,
                 showAddMusicSheet = showAddMusicSheet,
+                editingAudioClipId = editingAudioClipId,
+                isSoloEditPlaying = isSoloEditPlaying,
+                soloEditTimeMs = soloEditTimeMs,
                 selectedVideoClipId = selectedVideoClipId,
                 isVideoClipSelected = isVideoClipSelected,
                 selectedAudioClipId = selectedAudioClipId,
@@ -125,7 +131,16 @@ fun SaMuDubAppRoot(
                 onBrowseMusicPicked = viewModel::importMusicUriToLibrary,
                 onUseMusicLibraryItem = viewModel::useMusicLibraryItem,
                 onSelectAudioClip = viewModel::selectAudioClip,
-                onMoveAudioClip = viewModel::moveAudioClip,
+                onLiveTrimAudioClipLeft = viewModel::liveTrimAudioClipLeft,
+                onLiveTrimAudioClipRight = viewModel::liveTrimAudioClipRight,
+                onMoveAudioClipToTimeAndLane = viewModel::moveAudioClipToTimeAndLane,
+                onSetVideoClipVolume = viewModel::setVideoClipVolume,
+                onExtractAudioFromVideoClip = viewModel::extractAudioFromVideoClip,
+                onUpdateEditingAudioClipLive = viewModel::updateEditingAudioClipLive,
+                onToggleSoloEditPlayback = viewModel::toggleSoloEditPlayback,
+                onSeekSoloEditTimeMs = viewModel::seekSoloEditTimeMs,
+                onConfirmAudioEditSheet = viewModel::confirmAudioEditSheet,
+                onDiscardAudioEditSheet = viewModel::discardAudioEditSheet,
                 onOpenVideoEdit = viewModel::openVideoEditMenu,
                 onOpenAudioEdit = viewModel::openAudioEditMenu,
                 onSelectVideoTool = viewModel::selectVideoTool,

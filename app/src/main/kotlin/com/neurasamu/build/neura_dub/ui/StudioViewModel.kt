@@ -5,6 +5,10 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.neurasamu.build.neura_dub.audio.MasterAudioMixerEngine
+import com.neurasamu.build.neura_dub.audio.WaveformPeakCache
+import com.neurasamu.build.neura_dub.audio.AudioTimelineEngine
+import com.neurasamu.build.neura_dub.audio.AudioTimelineConstants
+import com.neurasamu.build.neura_dub.audio.AudioEditSheetSession
 import com.neurasamu.build.neura_dub.audio.StudioAudioRecorder
 import com.neurasamu.build.neura_dub.data.DraftRepository
 import com.neurasamu.build.neura_dub.data.MediaMetadataHelper
@@ -73,7 +77,7 @@ class StudioViewModel @Inject constructor(
     private var audioOnlyClockJob: Job? = null
     private var countdownJob: Job? = null
     private var lastGestureUndoMs: Long = 0L
-    private var copiedAudioClip: AudioClipItem? = null
+    private var audioEditSession: AudioEditSheetSession? = null
 
     val drafts: StateFlow<List<StudioProject>> = draftRepository.drafts
     val musicLibrary: StateFlow<List<MusicLibraryItem>> = musicLibraryRepository.libraryItems
@@ -92,6 +96,15 @@ class StudioViewModel @Inject constructor(
 
     private val _showAddMusicSheet = MutableStateFlow(false)
     val showAddMusicSheet: StateFlow<Boolean> = _showAddMusicSheet.asStateFlow()
+
+    private val _editingAudioClipId = MutableStateFlow<String?>(null)
+    val editingAudioClipId: StateFlow<String?> = _editingAudioClipId.asStateFlow()
+
+    private val _isSoloEditPlaying = MutableStateFlow(false)
+    val isSoloEditPlaying: StateFlow<Boolean> = _isSoloEditPlaying.asStateFlow()
+
+    private val _soloEditTimeMs = MutableStateFlow(0L)
+    val soloEditTimeMs: StateFlow<Long> = _soloEditTimeMs.asStateFlow()
 
     private val _selectedVideoClipId = MutableStateFlow<String?>(null)
     val selectedVideoClipId: StateFlow<String?> = _selectedVideoClipId.asStateFlow()
@@ -324,12 +337,30 @@ class StudioViewModel @Inject constructor(
                     }
                 )
 
+                val extractedWav = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    StudioDspEngine.getOrExtractVideoAudioWav(
+                        context = appContext,
+                        clipId = clipId,
+                        uriString = uri.toString(),
+                        durationMs = meta.durationMs.coerceAtLeast(1000L)
+                    )
+                }
+                if (extractedWav != null) {
+                    WaveformPeakCache.getOrExtractPeaks(
+                        context = appContext,
+                        sourcePathOrUri = extractedWav.absolutePath,
+                        isUri = false,
+                        durationMs = meta.durationMs.coerceAtLeast(1000L)
+                    )
+                }
+
                 val cur = _activeProject.value
                 if (cur != null) {
                     val updatedClips = cur.effectiveVideoClips().map { c ->
                         if (c.id == clipId) {
                             c.copy(
                                 proxyFilePath = proxyFile?.absolutePath,
+                                extractedAudioWavPath = extractedWav?.absolutePath ?: c.extractedAudioWavPath,
                                 width = if (meta.width > 0) meta.width else c.width,
                                 height = if (meta.height > 0) meta.height else c.height,
                                 durationMs = if (meta.durationMs > 0L) meta.durationMs else c.durationMs
@@ -542,6 +573,7 @@ class StudioViewModel @Inject constructor(
         updateEdit { it.copy(audioClips = it.audioClips + newMusicClip) }
         _selectedAudioClipId.value = newMusicClip.id
         _isVideoClipSelected.value = false
+        ensureWaveformPeaksCachedForClip(newMusicClip)
         showBanner("Added '${item.title}' on Track ${freeLane + 1}")
     }
 
@@ -757,31 +789,65 @@ class StudioViewModel @Inject constructor(
         showBanner("Microphone permission required — tap Settings to enable")
     }
 
-    // --- COPY & DUPLICATE AUDIO CLIPS ---
+    // --- COPY (UP TRACK) & DUPLICATE (RIGHT ON SAME TRACK) ---
     fun copySelectedAudioClip() {
         val current = _activeProject.value ?: return
-        val selId = _selectedAudioClipId.value ?: return
-        val target = current.editState.audioClips.find { it.id == selId } ?: return
-        copiedAudioClip = target
-        showBanner("Copied '${target.title}'")
+        val res = AudioTimelineEngine.copyAudioClipUp(
+            audioClips = current.editState.audioClips,
+            selectedClipId = _selectedAudioClipId.value
+        )
+        if (!res.changed) {
+            res.message?.let { showBanner(it) }
+            return
+        }
+        updateEdit { it.copy(audioClips = res.clips) }
+        _selectedAudioClipId.value = res.selectedClipId
+        _isVideoClipSelected.value = false
+        res.message?.let { showBanner(it) }
     }
 
     fun duplicateSelectedAudioClip() {
         val current = _activeProject.value ?: return
-        val selId = _selectedAudioClipId.value ?: return
-        val target = current.editState.audioClips.find { it.id == selId } ?: return
-        val effDur = target.effectiveDurationMs()
-        val newStart = target.startMs + effDur
-        val freeLane = findFirstFreeAudioLane(current.editState.audioClips, newStart, effDur)
-        val clone = target.copy(
-            id = UUID.randomUUID().toString(),
-            title = "${target.title} (Copy)",
-            startMs = newStart,
-            laneIndex = freeLane
+        val res = AudioTimelineEngine.duplicateAudioClipRight(
+            audioClips = current.editState.audioClips,
+            selectedClipId = _selectedAudioClipId.value
         )
-        updateEdit { it.copy(audioClips = it.audioClips + clone) }
-        _selectedAudioClipId.value = clone.id
-        showBanner("Duplicated '${target.title}' on Track ${freeLane + 1}")
+        if (!res.changed) {
+            res.message?.let { showBanner(it) }
+            return
+        }
+        updateEdit { it.copy(audioClips = res.clips) }
+        _selectedAudioClipId.value = res.selectedClipId
+        _isVideoClipSelected.value = false
+        res.message?.let { showBanner(it) }
+    }
+
+    fun ensureWaveformPeaksCachedForClip(clip: AudioClipItem) {
+        val cached = WaveformPeakCache.getCached(clip.sourcePathOrUri)
+        if (cached != null) {
+            applyCachedPeaksToSource(clip.sourcePathOrUri, cached)
+            return
+        }
+        viewModelScope.launch {
+            val peaks = WaveformPeakCache.getOrExtractPeaks(
+                context = appContext,
+                sourcePathOrUri = clip.sourcePathOrUri,
+                isUri = clip.isUri,
+                durationMs = clip.durationMs
+            )
+            if (peaks.isNotEmpty()) {
+                applyCachedPeaksToSource(clip.sourcePathOrUri, peaks)
+            }
+        }
+    }
+
+    private fun applyCachedPeaksToSource(sourceKey: String, peaks: List<Float>) {
+        val cur = _activeProject.value ?: return
+        if (cur.editState.audioClips.none { it.sourcePathOrUri == sourceKey }) return
+        val updated = cur.editState.audioClips.map { c ->
+            if (c.sourcePathOrUri == sourceKey) c.copy(waveformPeaks = peaks) else c
+        }
+        _activeProject.value = cur.copy(editState = cur.editState.copy(audioClips = updated))
     }
 
     // --- PLAYBACK, SCRUBBING, TRIM, SPLIT, DELETE ---
@@ -1004,6 +1070,10 @@ class StudioViewModel @Inject constructor(
         val clips = current.effectiveVideoClips()
         val targetId = _selectedVideoClipId.value ?: clips.firstOrNull()?.id ?: return
         val target = clips.find { it.id == targetId } ?: return
+        if (target.isAudioExtracted) {
+            showBanner("Audio extracted — original video audio is locked at 0%")
+            return
+        }
         val nextMute = !target.isMuted
         updateSelectedVideoClip {
             it.copy(
@@ -1014,10 +1084,92 @@ class StudioViewModel @Inject constructor(
         showBanner(if (nextMute) "Original Video Audio Muted" else "Original Video Audio Unmuted")
     }
 
+    fun setVideoClipVolume(clipId: String, volume: Float) {
+        val current = _activeProject.value ?: return
+        val clips = current.effectiveVideoClips()
+        val target = clips.find { it.id == clipId } ?: return
+        if (target.isAudioExtracted) return
+        val clamped = volume.coerceIn(0f, 2f)
+        val updated = clips.map { c ->
+            if (c.id == clipId) c.copy(volume = clamped, isMuted = clamped <= 0.005f) else c
+        }
+        updateEdit { it.copy(videoClips = updated) }
+    }
+
+    fun extractAudioFromVideoClip(videoClipId: String) {
+        val current = _activeProject.value ?: return
+        val clips = current.effectiveVideoClips()
+        val target = clips.find { it.id == videoClipId } ?: return
+        if (target.isAudioExtracted) {
+            showBanner("Audio already extracted")
+            return
+        }
+
+        val cachedWavPath = target.extractedAudioWavPath?.takeIf { File(it).exists() }
+        if (cachedWavPath != null) {
+            commitExtractAudioWithPath(current, clips, target.id, cachedWavPath, isUri = false)
+            return
+        }
+
+        // Fallback: extract WAV on IO thread if import pre-extraction is still running
+        val uriStr = target.uriString
+        if (uriStr.isNullOrBlank()) {
+            showBanner("No audio track found in video clip")
+            return
+        }
+        viewModelScope.launch {
+            val wavFile = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                StudioDspEngine.getOrExtractVideoAudioWav(
+                    context = appContext,
+                    clipId = target.id,
+                    uriString = uriStr,
+                    durationMs = target.durationMs
+                )
+            }
+            val latest = _activeProject.value ?: return@launch
+            val latestClips = latest.effectiveVideoClips()
+            if (wavFile != null) {
+                commitExtractAudioWithPath(latest, latestClips, target.id, wavFile.absolutePath, isUri = false)
+            } else {
+                commitExtractAudioWithPath(latest, latestClips, target.id, uriStr, isUri = true)
+            }
+        }
+    }
+
+    private fun commitExtractAudioWithPath(
+        current: StudioProject,
+        effectiveVideos: List<VideoClipItem>,
+        videoClipId: String,
+        audioSourcePath: String,
+        isUri: Boolean
+    ) {
+        val baseSnapshot = current.editState.copy(videoClips = effectiveVideos)
+        val cachedPeaks = WaveformPeakCache.getCached(audioSourcePath)
+            ?: MediaMetadataHelper.generateDefaultWaveformPeaks(7)
+        val result = AudioTimelineEngine.extractAudioFromVideoClip(
+            snapshot = baseSnapshot,
+            videoClipId = videoClipId,
+            extractedAudioPath = audioSourcePath,
+            isUri = isUri,
+            waveformPeaks = cachedPeaks
+        )
+        val extracted = result.extractedClip
+        if (extracted == null) {
+            showBanner("Cannot extract audio (max ${AudioTimelineConstants.MAX_AUDIO_TRACKS} tracks reached)")
+            return
+        }
+        updateEdit { result.snapshot }
+        _selectedAudioClipId.value = extracted.id
+        _isVideoClipSelected.value = false
+        ensureWaveformPeaksCachedForClip(extracted)
+        showBanner("Extracted audio to Track ${extracted.laneIndex + 1}")
+    }
+
     fun setAllVideoClipsVolume(volume: Float, mute: Boolean) {
         val current = _activeProject.value ?: return
         val updatedClips = current.effectiveVideoClips().map { c ->
-            c.copy(volume = volume.coerceIn(0f, 2f), isMuted = mute)
+            if (c.isAudioExtracted) c.copy(volume = 0f, isMuted = true)
+            else c.copy(volume = volume.coerceIn(0f, 2f), isMuted = mute)
         }
         updateEdit { it.copy(videoClips = updatedClips) }
     }
@@ -1143,19 +1295,23 @@ class StudioViewModel @Inject constructor(
         }
     }
 
-    fun moveAudioClip(clipId: String, deltaRatio: Float) {
-        val current = _activeProject.value ?: return
-        val totalDur = current.effectiveTotalDurationMs()
-        val deltaMs = (deltaRatio * totalDur).toLong()
-        if (deltaMs == 0L) return
-        val updatedClips = current.editState.audioClips.map { ac ->
-            if (ac.id == clipId) {
-                val maxStart = (totalDur - 200L).coerceAtLeast(0L)
-                ac.copy(startMs = (ac.startMs + deltaMs).coerceIn(0L, maxStart))
-            } else {
-                ac
-            }
-        }
+    fun liveTrimAudioClipLeft(
+        clipId: String,
+        requestedTimelineDeltaMs: Long,
+        pxPerSec: Float
+    ): Boolean {
+        val current = _activeProject.value ?: return false
+        val clips = current.editState.audioClips
+        val target = clips.find { it.id == clipId } ?: return false
+        val res = AudioTimelineEngine.trimAudioClipLeft(
+            clip = target,
+            requestedTimelineDeltaMs = requestedTimelineDeltaMs,
+            allClips = clips,
+            playheadMs = _currentTimeMs.value,
+            videoEndMs = current.effectiveTotalDurationMs(),
+            pxPerSec = pxPerSec
+        )
+        val updatedClips = clips.map { if (it.id == clipId) res.clip else it }
         val updated = current.copy(
             editState = current.editState.copy(audioClips = updatedClips),
             updatedAt = System.currentTimeMillis()
@@ -1163,48 +1319,102 @@ class StudioViewModel @Inject constructor(
         _activeProject.value = updated
         scheduleDebouncedDraftSave(updated)
         scheduleAudioCacheRebuild(updated)
+        return res.snapped
+    }
+
+    fun liveTrimAudioClipRight(
+        clipId: String,
+        requestedTimelineDeltaMs: Long,
+        pxPerSec: Float
+    ): Boolean {
+        val current = _activeProject.value ?: return false
+        val clips = current.editState.audioClips
+        val target = clips.find { it.id == clipId } ?: return false
+        val res = AudioTimelineEngine.trimAudioClipRight(
+            clip = target,
+            requestedTimelineDeltaMs = requestedTimelineDeltaMs,
+            allClips = clips,
+            playheadMs = _currentTimeMs.value,
+            videoEndMs = current.effectiveTotalDurationMs(),
+            pxPerSec = pxPerSec
+        )
+        val updatedClips = clips.map { if (it.id == clipId) res.clip else it }
+        val updated = current.copy(
+            editState = current.editState.copy(audioClips = updatedClips),
+            updatedAt = System.currentTimeMillis()
+        )
+        _activeProject.value = updated
+        scheduleDebouncedDraftSave(updated)
+        scheduleAudioCacheRebuild(updated)
+        return res.snapped
+    }
+
+    fun moveAudioClipToTimeAndLane(
+        clipId: String,
+        requestedStartMs: Long,
+        requestedLaneIndex: Int,
+        pxPerSec: Float
+    ): Boolean {
+        val current = _activeProject.value ?: return false
+        val clips = current.editState.audioClips
+        val target = clips.find { it.id == clipId } ?: return false
+        val res = AudioTimelineEngine.moveAudioClip(
+            clip = target,
+            requestedStartMs = requestedStartMs,
+            requestedLaneIndex = requestedLaneIndex,
+            allClips = clips,
+            playheadMs = _currentTimeMs.value,
+            videoEndMs = current.effectiveTotalDurationMs(),
+            pxPerSec = pxPerSec
+        )
+        if (!res.accepted) return false
+        val updatedClips = clips.map { if (it.id == clipId) res.clip else it }
+        val updated = current.copy(
+            editState = current.editState.copy(audioClips = updatedClips),
+            updatedAt = System.currentTimeMillis()
+        )
+        _activeProject.value = updated
+        scheduleDebouncedDraftSave(updated)
+        scheduleAudioCacheRebuild(updated)
+        return res.snapped
+    }
+
+    fun canSplitAudioAtPlayhead(): Boolean {
+        val current = _activeProject.value ?: return false
+        return AudioTimelineEngine.resolveSplittableClip(
+            audioClips = current.editState.audioClips,
+            selectedClipId = _selectedAudioClipId.value,
+            playheadMs = _currentTimeMs.value
+        ) != null
     }
 
     fun splitSelectedAudioClipAtPlayhead() {
         val current = _activeProject.value ?: return
-        val selId = _selectedAudioClipId.value ?: return
-        val target = current.editState.audioClips.find { it.id == selId } ?: return
-        val playheadMs = _currentTimeMs.value
-
-        val effDur = target.effectiveDurationMs()
-        val relOffset = playheadMs - target.startMs
-        if (relOffset < MIN_SPLIT_EDGE_MS || relOffset > effDur - MIN_SPLIT_EDGE_MS) {
-            showBanner("Move playhead inside the selected audio clip to split")
+        val res = AudioTimelineEngine.splitAudioClip(
+            audioClips = current.editState.audioClips,
+            selectedClipId = _selectedAudioClipId.value,
+            playheadMs = _currentTimeMs.value
+        )
+        if (res == null) {
+            showBanner("Move playhead at least 0.1s inside an audio clip to split")
             return
         }
-
-        val srcRelMs = relOffset * target.speed.coerceIn(0.25f, 4.0f)
-        val splitRatio = (target.trimStartRatio + (srcRelMs / target.durationMs.toFloat()))
-            .coerceIn(target.trimStartRatio + 0.005f, target.trimEndRatio - 0.005f)
-        val firstHalf = target.copy(trimEndRatio = splitRatio)
-        val secondHalf = target.copy(
-            id = UUID.randomUUID().toString(),
-            title = "${target.title} (2)",
-            startMs = playheadMs,
-            trimStartRatio = splitRatio,
-            laneIndex = target.laneIndex
-        )
-        val newList = current.editState.audioClips.flatMap { ac ->
-            if (ac.id == selId) listOf(firstHalf, secondHalf) else listOf(ac)
-        }
-        updateEdit { it.copy(audioClips = newList) }
-        _selectedAudioClipId.value = secondHalf.id
+        updateEdit { it.copy(audioClips = res.clips) }
+        _selectedAudioClipId.value = res.secondHalf.id
         showBanner("Split audio clip at playhead")
     }
 
     fun deleteSelectedAudioClip() {
         val current = _activeProject.value ?: return
-        val selId = _selectedAudioClipId.value ?: return
-        val filtered = current.editState.audioClips.filterNot { it.id == selId }
+        val res = AudioTimelineEngine.deleteAudioClip(
+            audioClips = current.editState.audioClips,
+            selectedClipId = _selectedAudioClipId.value
+        )
+        if (!res.changed) return
         updateEdit {
             it.copy(
-                audioClips = filtered,
-                latestDubWavPath = filtered.lastOrNull { c -> !c.isUri }?.sourcePathOrUri
+                audioClips = res.clips,
+                latestDubWavPath = res.clips.lastOrNull { c -> !c.isUri }?.sourcePathOrUri
             )
         }
         _selectedAudioClipId.value = null
@@ -1212,7 +1422,128 @@ class StudioViewModel @Inject constructor(
             _activeAudioTool.value = null
             _dockLevel.value = DockLevel.AUDIO_TOOLS
         }
-        showBanner("Audio clip deleted")
+        res.message?.let { showBanner(it) }
+    }
+
+    // --- AUDIO EDIT SHEET (LIVE TRIM / FADE / VOLUME / SOLO PLAY / CONFIRM / DISCARD) ---
+    fun openAudioEditSheet(clipId: String? = _selectedAudioClipId.value) {
+        val current = _activeProject.value ?: return
+        val targetId = clipId ?: return
+        val clip = current.editState.audioClips.find { it.id == targetId } ?: return
+        pausePlayback()
+        masterAudioEngine.stopSolo()
+        audioEditSession = AudioEditSheetSession(clipId = targetId, initialSnapshot = current.editState)
+        _selectedAudioClipId.value = targetId
+        _editingAudioClipId.value = targetId
+        _isSoloEditPlaying.value = false
+        _soloEditTimeMs.value = 0L
+        ensureWaveformPeaksCachedForClip(clip)
+    }
+
+    fun updateEditingAudioClipLive(transform: (AudioClipItem) -> AudioClipItem) {
+        val current = _activeProject.value ?: return
+        val editId = _editingAudioClipId.value ?: return
+        var updatedClip: AudioClipItem? = null
+        val updatedClips = current.editState.audioClips.map { ac ->
+            if (ac.id == editId) {
+                val next = transform(ac).let { c ->
+                    val maxFade = AudioTimelineEngine.maxFadeSecForClip(c)
+                    c.copy(
+                        fadeInSec = c.fadeInSec.coerceIn(0f, maxFade),
+                        fadeOutSec = c.fadeOutSec.coerceIn(0f, maxFade)
+                    )
+                }
+                updatedClip = next
+                next
+            } else ac
+        }
+        val nextProject = current.copy(
+            editState = current.editState.copy(audioClips = updatedClips),
+            updatedAt = System.currentTimeMillis()
+        )
+        _activeProject.value = nextProject
+        updatedClip?.let {
+            masterAudioEngine.updateSoloLiveClip(it)
+            if (_soloEditTimeMs.value > it.effectiveDurationMs()) {
+                _soloEditTimeMs.value = it.effectiveDurationMs()
+            }
+        }
+    }
+
+    fun toggleSoloEditPlayback() {
+        val current = _activeProject.value ?: return
+        val editId = _editingAudioClipId.value ?: return
+        val clip = current.editState.audioClips.find { it.id == editId } ?: return
+        if (_isSoloEditPlaying.value) {
+            masterAudioEngine.stopSolo()
+            _isSoloEditPlaying.value = false
+            return
+        }
+        val startMs = if (_soloEditTimeMs.value >= clip.effectiveDurationMs() - 60L) 0L else _soloEditTimeMs.value
+        _soloEditTimeMs.value = startMs
+        _isSoloEditPlaying.value = true
+        masterAudioEngine.startSoloClip(
+            initialClip = clip,
+            globalSnapshot = current.editState,
+            startLocalMs = startMs,
+            scope = viewModelScope,
+            onTimeUpdate = { localMs -> _soloEditTimeMs.value = localMs },
+            onCompleted = { _isSoloEditPlaying.value = false }
+        )
+    }
+
+    fun seekSoloEditTimeMs(localMs: Long) {
+        val current = _activeProject.value ?: return
+        val editId = _editingAudioClipId.value ?: return
+        val clip = current.editState.audioClips.find { it.id == editId } ?: return
+        val clamped = localMs.coerceIn(0L, clip.effectiveDurationMs())
+        _soloEditTimeMs.value = clamped
+        if (_isSoloEditPlaying.value) {
+            masterAudioEngine.startSoloClip(
+                initialClip = clip,
+                globalSnapshot = current.editState,
+                startLocalMs = clamped,
+                scope = viewModelScope,
+                onTimeUpdate = { t -> _soloEditTimeMs.value = t },
+                onCompleted = { _isSoloEditPlaying.value = false }
+            )
+        }
+    }
+
+    fun confirmAudioEditSheet() {
+        val current = _activeProject.value ?: return
+        val session = audioEditSession
+        masterAudioEngine.stopSolo()
+        _isSoloEditPlaying.value = false
+        if (session != null) {
+            val undoSnap = session.buildCommitUndoSnapshot(current.editState)
+            if (undoSnap != null) {
+                _undoStack.value = (_undoStack.value + undoSnap).takeLast(40)
+                _redoStack.value = emptyList()
+            }
+        }
+        audioEditSession = null
+        _editingAudioClipId.value = null
+        scheduleDebouncedDraftSave(current)
+        scheduleAudioCacheRebuild(current, debounceMs = 0L)
+    }
+
+    fun discardAudioEditSheet() {
+        val current = _activeProject.value ?: return
+        val session = audioEditSession
+        masterAudioEngine.stopSolo()
+        _isSoloEditPlaying.value = false
+        if (session != null) {
+            val restored = current.copy(
+                editState = session.discardSnapshot(),
+                updatedAt = System.currentTimeMillis()
+            )
+            _activeProject.value = restored
+            scheduleDebouncedDraftSave(restored)
+            scheduleAudioCacheRebuild(restored, debounceMs = 0L)
+        }
+        audioEditSession = null
+        _editingAudioClipId.value = null
     }
 
     fun toggleSelectedClipEnhanceEngine() {
@@ -1261,10 +1592,14 @@ class StudioViewModel @Inject constructor(
     }
 
     fun selectAudioTool(tool: AudioTool) {
+        if (tool == AudioTool.SPLIT) {
+            splitSelectedAudioClipAtPlayhead()
+            return
+        }
         if (tool.requiresClip && _selectedAudioClipId.value == null) return
         when (tool) {
             AudioTool.MUSIC -> openAddMusicSheet()
-            AudioTool.SPLIT -> splitSelectedAudioClipAtPlayhead()
+            AudioTool.EDIT -> openAudioEditSheet(_selectedAudioClipId.value)
             AudioTool.DELETE -> deleteSelectedAudioClip()
             AudioTool.COPY -> copySelectedAudioClip()
             AudioTool.DUPLICATE -> duplicateSelectedAudioClip()
@@ -1278,6 +1613,10 @@ class StudioViewModel @Inject constructor(
 
     fun navigateDockBack(): Boolean {
         val currentProject = _activeProject.value ?: return false
+        if (_editingAudioClipId.value != null) {
+            discardAudioEditSheet()
+            return true
+        }
         if (_showAddMusicSheet.value) {
             _showAddMusicSheet.value = false
             return true

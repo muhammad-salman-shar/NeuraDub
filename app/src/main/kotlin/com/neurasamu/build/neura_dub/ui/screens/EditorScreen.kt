@@ -94,6 +94,8 @@ import com.neurasamu.build.neura_dub.model.StudioProject
 import com.neurasamu.build.neura_dub.model.VideoClipItem
 import com.neurasamu.build.neura_dub.model.VideoTool
 import com.neurasamu.build.neura_dub.ui.components.AddMusicBottomSheet
+import com.neurasamu.build.neura_dub.ui.components.AudioEditSheet
+import com.neurasamu.build.neura_dub.audio.AudioTimelineEngine
 import com.neurasamu.build.neura_dub.ui.components.CanvasToolPanel
 import com.neurasamu.build.neura_dub.ui.components.InAppMediaPickerWindow
 import com.neurasamu.build.neura_dub.ui.components.InShotCenterTimeline
@@ -129,6 +131,9 @@ fun EditorScreen(
     activeVideoTool: VideoTool?,
     activeAudioTool: AudioTool?,
     showAddMusicSheet: Boolean,
+    editingAudioClipId: String?,
+    isSoloEditPlaying: Boolean,
+    soloEditTimeMs: Long,
     selectedVideoClipId: String?,
     isVideoClipSelected: Boolean,
     selectedAudioClipId: String?,
@@ -170,7 +175,16 @@ fun EditorScreen(
     onBrowseMusicPicked: (Uri) -> Unit,
     onUseMusicLibraryItem: (MusicLibraryItem) -> Unit,
     onSelectAudioClip: (String?) -> Unit,
-    onMoveAudioClip: (String, Float) -> Unit,
+    onLiveTrimAudioClipLeft: (String, Long, Float) -> Boolean,
+    onLiveTrimAudioClipRight: (String, Long, Float) -> Boolean,
+    onMoveAudioClipToTimeAndLane: (String, Long, Int, Float) -> Boolean,
+    onSetVideoClipVolume: (String, Float) -> Unit,
+    onExtractAudioFromVideoClip: (String) -> Unit,
+    onUpdateEditingAudioClipLive: ((AudioClipItem) -> AudioClipItem) -> Unit,
+    onToggleSoloEditPlayback: () -> Unit,
+    onSeekSoloEditTimeMs: (Long) -> Unit,
+    onConfirmAudioEditSheet: () -> Unit,
+    onDiscardAudioEditSheet: () -> Unit,
     onOpenVideoEdit: () -> Unit,
     onOpenAudioEdit: () -> Unit,
     onSelectVideoTool: (VideoTool) -> Unit,
@@ -366,42 +380,70 @@ fun EditorScreen(
         )
 
         if (!isFullscreenPreview) {
-            StudioToolsRibbon(
-                dockLevel = dockLevel,
-                activeVideoTool = activeVideoTool,
-                activeAudioTool = activeAudioTool,
-                activeVideoClip = activeVideoClip,
-                selectedAudioClip = selectedAudioClip,
-                isVideoClipSelected = isVideoClipSelected,
-                project = project,
-                isMicWarmed = isMicWarmed,
-                isRecordingDub = isRecordingDub,
-                countdownSeconds = countdownSeconds,
-                recordTimerEnabled = recordTimerEnabled,
-                muteOthersWhileRecording = muteOthersWhileRecording,
-                globalSyncOffsetMs = globalSyncOffsetMs,
-                onOpenVideoEdit = onOpenVideoEdit,
-                onOpenAudioEdit = onOpenAudioEdit,
-                onSelectVideoTool = onSelectVideoTool,
-                onSelectAudioTool = onSelectAudioTool,
-                onDockBackClick = onDockBackClick,
-                onToggleSelectedClipEnhance = onToggleSelectedClipEnhanceEngine,
-                onWarmUpMic = onWarmUpMic,
-                onReleaseMicWarmUp = onReleaseMicWarmUp,
-                onToggleRecordTimer = onToggleRecordTimer,
-                onSetMuteOthersWhileRecording = onSetMuteOthersWhileRecording,
-                onSetGlobalSyncOffsetMs = onSetGlobalSyncOffsetMs,
-                onStartDubRecordingWithTimer = onStartDubRecordingWithTimer,
-                onStartDubRecordingImmediate = onStartDubRecordingImmediate,
-                onCancelCountdown = onCancelCountdown,
-                onStopDubRecording = onStopDubRecording,
-                onMicPermissionDenied = onMicPermissionDenied,
-                onUpdateEdit = onUpdateEdit,
-                onSelectCanvasPreset = onSelectCanvasPreset,
-                onSetCanvasZoom = onSetCanvasZoom,
-                onResetCanvasFraming = onResetCanvasFraming,
-                onUpdateSelectedAudioClip = onUpdateSelectedAudioClip
-            )
+            val editingAudioClip = project.editState.audioClips.find { it.id == editingAudioClipId }
+            val currentPlayheadMs by currentTimeMsState.collectAsState()
+            val canSplitAudio = AudioTimelineEngine.resolveSplittableClip(
+                audioClips = project.editState.audioClips,
+                selectedClipId = selectedAudioClipId,
+                playheadMs = currentPlayheadMs
+            ) != null
+
+            if (editingAudioClip != null) {
+                AudioEditSheet(
+                    clip = editingAudioClip,
+                    soloTimeMs = soloEditTimeMs,
+                    isSoloPlaying = isSoloEditPlaying,
+                    onToggleSoloPlay = onToggleSoloEditPlayback,
+                    onSeekSoloMs = onSeekSoloEditTimeMs,
+                    onLiveUpdateClip = onUpdateEditingAudioClipLive,
+                    onConfirm = onConfirmAudioEditSheet,
+                    onDiscard = onDiscardAudioEditSheet
+                )
+            } else if (isAudioSection && isVideoClipSelected && activeVideoClip != null) {
+                OriginalVideoAudioControlBar(
+                    clip = activeVideoClip,
+                    onVolumeChange = { vol -> onSetVideoClipVolume(activeVideoClip.id, vol) },
+                    onExtractAudio = { onExtractAudioFromVideoClip(activeVideoClip.id) }
+                )
+            } else {
+                StudioToolsRibbon(
+                    dockLevel = dockLevel,
+                    activeVideoTool = activeVideoTool,
+                    activeAudioTool = activeAudioTool,
+                    activeVideoClip = activeVideoClip,
+                    selectedAudioClip = selectedAudioClip,
+                    isVideoClipSelected = isVideoClipSelected,
+                    canSplitAudio = canSplitAudio,
+                    project = project,
+                    isMicWarmed = isMicWarmed,
+                    isRecordingDub = isRecordingDub,
+                    countdownSeconds = countdownSeconds,
+                    recordTimerEnabled = recordTimerEnabled,
+                    muteOthersWhileRecording = muteOthersWhileRecording,
+                    globalSyncOffsetMs = globalSyncOffsetMs,
+                    onOpenVideoEdit = onOpenVideoEdit,
+                    onOpenAudioEdit = onOpenAudioEdit,
+                    onSelectVideoTool = onSelectVideoTool,
+                    onSelectAudioTool = onSelectAudioTool,
+                    onDockBackClick = onDockBackClick,
+                    onToggleSelectedClipEnhance = onToggleSelectedClipEnhanceEngine,
+                    onWarmUpMic = onWarmUpMic,
+                    onReleaseMicWarmUp = onReleaseMicWarmUp,
+                    onToggleRecordTimer = onToggleRecordTimer,
+                    onSetMuteOthersWhileRecording = onSetMuteOthersWhileRecording,
+                    onSetGlobalSyncOffsetMs = onSetGlobalSyncOffsetMs,
+                    onStartDubRecordingWithTimer = onStartDubRecordingWithTimer,
+                    onStartDubRecordingImmediate = onStartDubRecordingImmediate,
+                    onCancelCountdown = onCancelCountdown,
+                    onStopDubRecording = onStopDubRecording,
+                    onMicPermissionDenied = onMicPermissionDenied,
+                    onUpdateEdit = onUpdateEdit,
+                    onSelectCanvasPreset = onSelectCanvasPreset,
+                    onSetCanvasZoom = onSetCanvasZoom,
+                    onResetCanvasFraming = onResetCanvasFraming,
+                    onUpdateSelectedAudioClip = onUpdateSelectedAudioClip
+                )
+            }
 
             InShotCenterTimeline(
                 project = project,
@@ -423,7 +465,9 @@ fun EditorScreen(
                 onLiveTrimVideoClip = onLiveTrimVideoClip,
                 onCommitTrimSnapshot = onCommitTrimSnapshot,
                 onSelectAudioClip = onSelectAudioClip,
-                onMoveAudioClip = onMoveAudioClip
+                onLiveTrimAudioClipLeft = onLiveTrimAudioClipLeft,
+                onLiveTrimAudioClipRight = onLiveTrimAudioClipRight,
+                onMoveAudioClipToTimeAndLane = onMoveAudioClipToTimeAndLane
             )
         }
     }
@@ -1100,6 +1144,7 @@ private fun StudioToolsRibbon(
     activeVideoClip: VideoClipItem?,
     selectedAudioClip: AudioClipItem?,
     isVideoClipSelected: Boolean,
+    canSplitAudio: Boolean,
     project: StudioProject,
     isMicWarmed: Boolean,
     isRecordingDub: Boolean,
@@ -1241,8 +1286,9 @@ private fun StudioToolsRibbon(
                         AudioTool.DUPLICATE
                     )
                     items(clipTools) { tool ->
+                        val toolEnabled = if (tool == AudioTool.SPLIT) canSplitAudio else hasSelectedAudio
                         val tint = when {
-                            !hasSelectedAudio -> Color(0xFF555555)
+                            !toolEnabled -> Color(0xFF555555)
                             tool == AudioTool.DELETE -> StudioRose
                             tool == AudioTool.SPLIT -> StudioCyan
                             else -> Color.White
@@ -1251,7 +1297,7 @@ private fun StudioToolsRibbon(
                             title = tool.title,
                             icon = audioToolIcon(tool),
                             accent = tint,
-                            enabled = hasSelectedAudio,
+                            enabled = toolEnabled,
                             onClick = { onSelectAudioTool(tool) }
                         )
                     }
@@ -2048,4 +2094,80 @@ private fun audioToolIcon(tool: AudioTool): ImageVector = when (tool) {
     AudioTool.EQ -> StudioIcons.Sliders
     AudioTool.COPY -> StudioIcons.Copy
     AudioTool.DUPLICATE -> StudioIcons.Duplicate
+}
+
+
+@Composable
+private fun OriginalVideoAudioControlBar(
+    clip: VideoClipItem,
+    onVolumeChange: (Float) -> Unit,
+    onExtractAudio: () -> Unit
+) {
+    val isExtracted = clip.isAudioExtracted
+    val displayVol = if (isExtracted || clip.isMuted) 0f else clip.volume.coerceIn(0f, 2f)
+    val volText = if (isExtracted || clip.isMuted || displayVol <= 0.005f) {
+        "🔇0%"
+    } else {
+        "🔈${(displayVol * 100f).roundToInt()}%"
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(StudioSurfaceElevated)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (isExtracted) "Audio extracted" else "Original Video Volume",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (isExtracted) Color(0xFFFFB4B4) else Color.White,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = volText,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (isExtracted) Color(0xFF8E8E9E) else StudioCyan,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Slider(
+                value = displayVol,
+                onValueChange = { v -> if (!isExtracted) onVolumeChange(v) },
+                enabled = !isExtracted,
+                valueRange = 0f..2f,
+                modifier = Modifier.height(28.dp),
+                colors = SliderDefaults.colors(
+                    thumbColor = if (isExtracted) Color(0xFF555562) else Color.White,
+                    activeTrackColor = if (isExtracted) Color(0xFF444452) else Color(0xFF7C4DFF),
+                    inactiveTrackColor = Color(0xFF2D2D38)
+                )
+            )
+        }
+
+        Button(
+            onClick = onExtractAudio,
+            enabled = !isExtracted,
+            shape = RoundedCornerShape(10.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = Color(0xFF7C4DFF),
+                disabledContainerColor = Color(0xFF2C2C36)
+            )
+        ) {
+            Text(
+                text = if (isExtracted) "Extracted" else "Extract Audio",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (isExtracted) Color(0xFF8E8E9E) else Color.White,
+                fontWeight = FontWeight.Bold
+            )
+        }
+    }
 }

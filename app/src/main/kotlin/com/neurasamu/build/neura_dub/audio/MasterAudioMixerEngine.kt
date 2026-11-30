@@ -5,6 +5,7 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.os.Build
+import com.neurasamu.build.neura_dub.model.AudioClipItem
 import com.neurasamu.build.neura_dub.model.EditSnapshot
 import com.neurasamu.build.neura_dub.model.StudioProject
 import kotlinx.coroutines.CoroutineScope
@@ -88,22 +89,24 @@ class MasterAudioMixerEngine(private val context: Context) {
         var videoCursorMs = 0L
         for (vClip in project.effectiveVideoClips()) {
             val visDurMs = vClip.visibleDurationMs()
-            val buf = StudioDspEngine.getOrRenderVideoClipAudio48kStereo(
-                context = context,
-                clip = vClip,
-                globalSpeed = state.playbackSpeed
-            )
-            if (buf != null && buf.isNotEmpty()) {
-                val startFrame = ((videoCursorMs / 1000.0) * SAMPLE_RATE).toLong().coerceAtLeast(0L)
-                built.add(
-                    PreparedAudioSegment(
-                        startFrame = startFrame,
-                        pcm48kStereo = buf,
-                        volume = vClip.volume.coerceIn(0f, 2f),
-                        isMuted = vClip.isMuted,
-                        isVideoOriginal = true
-                    )
+            if (!vClip.isAudioExtracted) {
+                val buf = StudioDspEngine.getOrRenderVideoClipAudio48kStereo(
+                    context = context,
+                    clip = vClip,
+                    globalSpeed = state.playbackSpeed
                 )
+                if (buf != null && buf.isNotEmpty()) {
+                    val startFrame = ((videoCursorMs / 1000.0) * SAMPLE_RATE).toLong().coerceAtLeast(0L)
+                    built.add(
+                        PreparedAudioSegment(
+                            startFrame = startFrame,
+                            pcm48kStereo = buf,
+                            volume = vClip.volume.coerceIn(0f, 2f),
+                            isMuted = vClip.isMuted,
+                            isVideoOriginal = true
+                        )
+                    )
+                }
             }
             videoCursorMs += visDurMs
         }
@@ -231,6 +234,7 @@ class MasterAudioMixerEngine(private val context: Context) {
     }
 
     fun release() {
+        stopSolo()
         stopInternal()
         segmentsRef.set(emptyList())
     }
@@ -344,5 +348,181 @@ class MasterAudioMixerEngine(private val context: Context) {
             outShort[i * 2 + 1] = (limR * 32767f).roundToInt().coerceIn(-32767, 32767).toShort()
         }
         currentMasterDuckGain = smoothDuckGain
+    }
+
+    // --- SOLO CLIP PREVIEW (FOR AUDIO EDIT SHEET) ---
+    @Volatile
+    private var soloAudioTrack: AudioTrack? = null
+    @Volatile
+    private var soloJob: Job? = null
+    private val soloPlayingFlag = AtomicBoolean(false)
+    @Volatile
+    private var soloClipRef: AudioClipItem? = null
+    @Volatile
+    private var soloCurrentLocalMs: Long = 0L
+
+    fun updateSoloLiveClip(clip: AudioClipItem) {
+        soloClipRef = clip
+    }
+
+    fun isSoloPlaying(): Boolean = soloPlayingFlag.get()
+
+    fun currentSoloTimeMs(): Long = soloCurrentLocalMs
+
+    fun startSoloClip(
+        initialClip: AudioClipItem,
+        globalSnapshot: EditSnapshot,
+        startLocalMs: Long,
+        scope: CoroutineScope,
+        onTimeUpdate: (Long) -> Unit,
+        onCompleted: () -> Unit
+    ) {
+        stopSolo()
+        stopInternal()
+        soloClipRef = initialClip
+        soloPlayingFlag.set(true)
+
+        soloJob = scope.launch(Dispatchers.IO) {
+            try {
+                // Decode full source once so live trim/fade/volume updates apply in real time
+                val fullPcm = if (!initialClip.isUri && java.io.File(initialClip.sourcePathOrUri).exists()) {
+                    StudioDspEngine.readWavFileTo48kStereoFloat(java.io.File(initialClip.sourcePathOrUri))
+                } else {
+                    StudioDspEngine.decodeUriTo48kStereoFloat(
+                        context = context,
+                        uri = android.net.Uri.parse(initialClip.sourcePathOrUri),
+                        trimStartRatio = 0f,
+                        trimEndRatio = 1f,
+                        totalDurationMs = initialClip.durationMs.coerceAtLeast(500L)
+                    )
+                }
+                if (fullPcm == null || fullPcm.size < 4) {
+                    soloPlayingFlag.set(false)
+                    withContext(Dispatchers.Main) { onCompleted() }
+                    return@launch
+                }
+
+                val minBuf = AudioTrack.getMinBufferSize(
+                    SAMPLE_RATE,
+                    AudioFormat.CHANNEL_OUT_STEREO,
+                    AudioFormat.ENCODING_PCM_16BIT
+                ).coerceAtLeast(CHUNK_FRAMES * CHANNELS * 2 * 4)
+
+                val track = AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(SAMPLE_RATE)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(minBuf)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build()
+
+                soloAudioTrack = track
+                val totalSourceFrames = fullPcm.size / CHANNELS
+                val initClip = soloClipRef ?: initialClip
+                val initStartFrame = (initClip.trimStartRatio.coerceIn(0f, 1f) * totalSourceFrames).toLong()
+                var cursorSrcFrame = (initStartFrame + ((startLocalMs.coerceAtLeast(0L) / 1000.0) * SAMPLE_RATE * initClip.speed.coerceIn(0.25f, 4f)).toLong())
+                    .coerceIn(0L, totalSourceFrames.toLong())
+
+                track.play()
+                val outShort = ShortArray(CHUNK_FRAMES * CHANNELS)
+
+                while (isActive && soloPlayingFlag.get()) {
+                    val c = soloClipRef ?: initialClip
+                    val spd = c.speed.coerceIn(0.25f, 4.0f)
+                    val inFrame = (c.trimStartRatio.coerceIn(0f, 1f) * totalSourceFrames).toLong().coerceIn(0L, totalSourceFrames.toLong())
+                    val outFrame = (c.trimEndRatio.coerceIn(0f, 1f) * totalSourceFrames).toLong().coerceIn(inFrame + 1L, totalSourceFrames.toLong())
+
+                    if (cursorSrcFrame < inFrame) cursorSrcFrame = inFrame
+                    if (cursorSrcFrame >= outFrame) {
+                        soloPlayingFlag.set(false)
+                        soloCurrentLocalMs = c.effectiveDurationMs()
+                        withContext(Dispatchers.Main) {
+                            onTimeUpdate(soloCurrentLocalMs)
+                            onCompleted()
+                        }
+                        break
+                    }
+
+                    val clipFrames = ((outFrame - inFrame) / spd).toLong().coerceAtLeast(1L)
+                    val fadeInFrames = (c.fadeInSec.coerceAtLeast(0f) * SAMPLE_RATE).toLong()
+                    val fadeOutFrames = (c.fadeOutSec.coerceAtLeast(0f) * SAMPLE_RATE).toLong()
+                    val vol = if (c.isMuted) 0f else c.volume.coerceIn(0f, 2f)
+
+                    var framesWritten = 0
+                    for (i in 0 until CHUNK_FRAMES) {
+                        val srcPos = cursorSrcFrame + (i * spd).toLong()
+                        if (srcPos >= outFrame || srcPos >= totalSourceFrames) break
+
+                        val localPlayedFrame = ((srcPos - inFrame) / spd).toLong().coerceAtLeast(0L)
+                        val remainingFrames = (clipFrames - localPlayedFrame).coerceAtLeast(0L)
+                        var env = 1f
+                        if (fadeInFrames > 0L && localPlayedFrame < fadeInFrames) {
+                            env *= (localPlayedFrame.toFloat() / fadeInFrames.toFloat()).coerceIn(0f, 1f)
+                        }
+                        if (fadeOutFrames > 0L && remainingFrames < fadeOutFrames) {
+                            env *= (remainingFrames.toFloat() / fadeOutFrames.toFloat()).coerceIn(0f, 1f)
+                        }
+                        val gain = vol * env
+                        val sIdx = (srcPos * CHANNELS).toInt()
+                        val l = (fullPcm[sIdx] * gain).coerceIn(-1f, 1f)
+                        val r = (fullPcm[sIdx + 1] * gain).coerceIn(-1f, 1f)
+                        outShort[i * 2] = (l * 32767f).toInt().toShort()
+                        outShort[i * 2 + 1] = (r * 32767f).toInt().toShort()
+                        framesWritten++
+                    }
+
+                    if (framesWritten <= 0) break
+                    val written = track.write(outShort, 0, framesWritten * CHANNELS)
+                    if (written < 0) break
+                    cursorSrcFrame += (framesWritten * spd).toLong().coerceAtLeast(1L)
+
+                    val localMs = (((cursorSrcFrame - inFrame).coerceAtLeast(0L) / spd) * 1000.0 / SAMPLE_RATE).toLong()
+                        .coerceIn(0L, c.effectiveDurationMs())
+                    soloCurrentLocalMs = localMs
+                    withContext(Dispatchers.Main) {
+                        onTimeUpdate(localMs)
+                    }
+                }
+            } catch (_: CancellationException) {
+            } catch (_: Exception) {
+                soloPlayingFlag.set(false)
+                withContext(Dispatchers.Main) { onCompleted() }
+            } finally {
+                val t = soloAudioTrack
+                soloAudioTrack = null
+                try {
+                    t?.pause()
+                    t?.flush()
+                    t?.stop()
+                    t?.release()
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    fun stopSolo() {
+        soloPlayingFlag.set(false)
+        soloJob?.cancel()
+        soloJob = null
+        val t = soloAudioTrack
+        soloAudioTrack = null
+        try {
+            t?.pause()
+            t?.flush()
+            t?.stop()
+            t?.release()
+        } catch (_: Exception) {
+        }
     }
 }

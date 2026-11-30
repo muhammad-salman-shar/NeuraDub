@@ -13,6 +13,15 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
+import kotlinx.coroutines.withTimeoutOrNull
+import com.neurasamu.build.neura_dub.model.AudioClipItem
+import com.neurasamu.build.neura_dub.audio.WaveformPeakCache
+import com.neurasamu.build.neura_dub.audio.AudioTimelineConstants
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.gestures.drag
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -124,7 +133,9 @@ fun InShotCenterTimeline(
     onLiveTrimVideoClip: (String, Float, Float, Long) -> Unit,
     onCommitTrimSnapshot: () -> Unit,
     onSelectAudioClip: (String?) -> Unit,
-    onMoveAudioClip: (String, Float) -> Unit
+    onLiveTrimAudioClipLeft: (String, Long, Float) -> Boolean,
+    onLiveTrimAudioClipRight: (String, Long, Float) -> Boolean,
+    onMoveAudioClipToTimeAndLane: (String, Long, Int, Float) -> Boolean
 ) {
     val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
@@ -326,126 +337,105 @@ fun InShotCenterTimeline(
                     modifier = Modifier.width(fullSourceStripWidthDp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    // Stacked Audio Lanes (Only visible in Audio section)
+                    // Stacked Audio Lanes (Rows above video strip; vertical scroll if > 3 tracks)
                     if (showAudioLanes && (distinctLanes.isNotEmpty() || liveRecording.isActive)) {
                         val allLanes = if (liveRecording.isActive) {
                             (distinctLanes + liveRecording.laneIndex).distinct().sortedDescending()
                         } else {
-                            distinctLanes
+                            distinctLanes.sortedDescending()
                         }
-                        allLanes.forEach { laneIdx ->
-                            val clipsInLane = audioClips.filter { it.laneIndex == laneIdx }
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(34.dp)
-                            ) {
-                                // Live growing coral recording clip (peaks updated every 50ms)
-                                if (liveRecording.isActive && liveRecording.laneIndex == laneIdx) {
-                                    val liveStartDp = ((liveRecording.startTimeMs / 1000f) * InShotTimelineConstants.PX_PER_SECOND_DP).dp
-                                    val liveWidthDp = ((liveRecording.durationMs / 1000f) * InShotTimelineConstants.PX_PER_SECOND_DP)
-                                        .coerceAtLeast(12f).dp
-                                    Box(
-                                        modifier = Modifier
-                                            .offset(x = liveStartDp)
-                                            .width(liveWidthDp)
-                                            .fillMaxHeight()
-                                            .clip(RoundedCornerShape(7.dp))
-                                            .background(Color(0xFFFF5252).copy(alpha = 0.90f))
-                                            .border(1.5.dp, Color.White, RoundedCornerShape(7.dp))
-                                            .padding(horizontal = 4.dp, vertical = 3.dp)
-                                    ) {
-                                        Canvas(modifier = Modifier.fillMaxSize()) {
-                                            val peaks = liveRecording.livePeaks
-                                            if (peaks.isNotEmpty()) {
-                                                val step = (size.width / peaks.size.coerceAtLeast(1)).coerceAtLeast(2f)
-                                                val cy = size.height / 2f
-                                                for (i in peaks.indices) {
-                                                    val h = (size.height * peaks[i]).coerceAtLeast(3f)
-                                                    val x = i * step + step * 0.5f
-                                                    if (x <= size.width) {
-                                                        drawLine(
-                                                            color = Color.White,
-                                                            start = Offset(x, cy - h / 2f),
-                                                            end = Offset(x, cy + h / 2f),
-                                                            strokeWidth = (step * 0.55f).coerceAtLeast(2f),
-                                                            cap = StrokeCap.Round
-                                                        )
+                        val trackHeightDp = AudioTimelineConstants.AUDIO_TRACK_HEIGHT_DP.dp
+                        val trackSpacingDp = AudioTimelineConstants.AUDIO_TRACK_SPACING_DP.dp
+                        val maxVisibleHeightDp = (
+                            AudioTimelineConstants.AUDIO_TRACK_HEIGHT_DP * AudioTimelineConstants.MAX_VISIBLE_TRACKS_BEFORE_SCROLL +
+                                AudioTimelineConstants.AUDIO_TRACK_SPACING_DP * (AudioTimelineConstants.MAX_VISIBLE_TRACKS_BEFORE_SCROLL - 1)
+                            ).dp
+                        val verticalTrackScroll = rememberScrollState()
+                        val trackRowHeightPx = with(density) { (trackHeightDp + trackSpacingDp).toPx() }.coerceAtLeast(1f)
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(
+                                    if (allLanes.size > AudioTimelineConstants.MAX_VISIBLE_TRACKS_BEFORE_SCROLL) {
+                                        Modifier
+                                            .heightIn(max = maxVisibleHeightDp)
+                                            .verticalScroll(verticalTrackScroll)
+                                    } else {
+                                        Modifier
+                                    }
+                                ),
+                            verticalArrangement = Arrangement.spacedBy(trackSpacingDp)
+                        ) {
+                            allLanes.forEach { laneIdx ->
+                                val clipsInLane = audioClips.filter { it.laneIndex == laneIdx }
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(trackHeightDp)
+                                ) {
+                                    // Live growing coral recording clip
+                                    if (liveRecording.isActive && liveRecording.laneIndex == laneIdx) {
+                                        val liveStartDp = ((liveRecording.startTimeMs / 1000f) * InShotTimelineConstants.PX_PER_SECOND_DP).dp
+                                        val liveWidthDp = ((liveRecording.durationMs / 1000f) * InShotTimelineConstants.PX_PER_SECOND_DP)
+                                            .coerceAtLeast(14f).dp
+                                        Box(
+                                            modifier = Modifier
+                                                .offset(x = liveStartDp)
+                                                .width(liveWidthDp)
+                                                .fillMaxHeight()
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(Color(0xFFFF6B6B).copy(alpha = 0.92f))
+                                                .border(1.5.dp, Color.White, RoundedCornerShape(8.dp))
+                                                .padding(horizontal = 4.dp, vertical = 3.dp)
+                                        ) {
+                                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                                val peaks = liveRecording.livePeaks
+                                                if (peaks.isNotEmpty()) {
+                                                    val step = (size.width / peaks.size.coerceAtLeast(1)).coerceAtLeast(2f)
+                                                    val cy = size.height / 2f
+                                                    for (i in peaks.indices) {
+                                                        val h = (size.height * peaks[i]).coerceAtLeast(3f)
+                                                        val x = i * step + step * 0.5f
+                                                        if (x <= size.width) {
+                                                            drawLine(
+                                                                color = Color.White.copy(alpha = 0.85f),
+                                                                start = Offset(x, cy - h / 2f),
+                                                                end = Offset(x, cy + h / 2f),
+                                                                strokeWidth = (step * 0.55f).coerceAtLeast(2f),
+                                                                cap = StrokeCap.Round
+                                                            )
+                                                        }
                                                     }
                                                 }
                                             }
                                         }
                                     }
-                                }
-                                clipsInLane.forEach { ac ->
-                                    val laneColor = if (ac.kind == ClipKind.RECORD) {
-                                        Color(0xFFE85D5D) // Coral/red for recorded voice clips
-                                    } else {
-                                        lanePalette[laneIdx % lanePalette.size]
-                                    }
-                                    val isSel = ac.id == selectedAudioClipId
-                                    val startDp = ((ac.startMs / 1000f) * InShotTimelineConstants.PX_PER_SECOND_DP).dp
-                                    val widthDp = ((ac.effectiveDurationMs() / 1000f) * InShotTimelineConstants.PX_PER_SECOND_DP)
-                                        .coerceAtLeast(28f).dp
 
-                                    Box(
-                                        modifier = Modifier
-                                            .offset(x = startDp)
-                                            .width(widthDp)
-                                            .fillMaxHeight()
-                                            .clip(RoundedCornerShape(7.dp))
-                                            .background(laneColor.copy(alpha = if (isSel) 0.96f else 0.80f))
-                                            .border(
-                                                width = if (isSel) 2.5.dp else 1.dp,
-                                                color = if (isSel) Color.White else laneColor,
-                                                shape = RoundedCornerShape(7.dp)
-                                            )
-                                            .pointerInput(ac.id) {
-                                                detectTapGestures(onTap = { onSelectAudioClip(ac.id) })
+                                    clipsInLane.forEach { ac ->
+                                        AudioCurtainClipBox(
+                                            clip = ac,
+                                            isSelected = ac.id == selectedAudioClipId,
+                                            pxPerSec = pxPerSec,
+                                            trackRowHeightPx = trackRowHeightPx,
+                                            onTap = { onSelectAudioClip(ac.id) },
+                                            onGestureStart = {
+                                                isDraggingTrimHandle = true
+                                                onCommitTrimSnapshot()
+                                            },
+                                            onGestureEnd = {
+                                                isDraggingTrimHandle = false
+                                            },
+                                            onLiveTrimLeft = { deltaMs ->
+                                                onLiveTrimAudioClipLeft(ac.id, deltaMs, pxPerSec)
+                                            },
+                                            onLiveTrimRight = { deltaMs ->
+                                                onLiveTrimAudioClipRight(ac.id, deltaMs, pxPerSec)
+                                            },
+                                            onMoveToTimeAndLane = { reqStartMs, reqLane ->
+                                                onMoveAudioClipToTimeAndLane(ac.id, reqStartMs, reqLane, pxPerSec)
                                             }
-                                            .pointerInput(ac.id, totalStripWidthPx) {
-                                                detectHorizontalDragGestures { change, dragAmount ->
-                                                    change.consume()
-                                                    onSelectAudioClip(ac.id)
-                                                    onMoveAudioClip(ac.id, dragAmount / totalStripWidthPx)
-                                                }
-                                            }
-                                            .padding(horizontal = 6.dp, vertical = 3.dp)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxSize(),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text(
-                                                text = ac.title,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = Color.White,
-                                                fontSize = 9.sp,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Canvas(
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .fillMaxHeight(0.75f)
-                                            ) {
-                                                val peaks = ac.waveformPeaks.ifEmpty { List(16) { 0.4f } }
-                                                val step = size.width / peaks.size
-                                                val cy = size.height / 2f
-                                                for (i in peaks.indices) {
-                                                    val h = (size.height * peaks[i]).coerceAtLeast(3f)
-                                                    val x = i * step + step * 0.5f
-                                                    drawLine(
-                                                        color = Color.White.copy(alpha = 0.85f),
-                                                        start = Offset(x, cy - h / 2f),
-                                                        end = Offset(x, cy + h / 2f),
-                                                        strokeWidth = (step * 0.45f).coerceAtLeast(2f),
-                                                        cap = StrokeCap.Round
-                                                    )
-                                                }
-                                            }
-                                        }
+                                        )
                                     }
                                 }
                             }
@@ -462,13 +452,14 @@ fun InShotCenterTimeline(
                             if (clips.size > 1) InShotTimelineConstants.SPLIT_DIVIDER_GAP_DP.dp else 0.dp
                         )
                     ) {
-                        clips.forEach { clip ->
+                        clips.forEachIndexed { clipIdx, clip ->
                             val isSelected = isVideoClipSelected && (clip.id == selectedVideoClipId || clips.size == 1)
 
                             CurtainTrimFilmstripClipBox(
                                 clip = clip,
                                 isSelected = isSelected,
-                                showAudioTint = showAudioLanes,
+                                showAudioModeLabels = showAudioLanes,
+                                showOriginalIndigoTint = showAudioLanes && clipIdx == 0,
                                 filmstripThumbs = filmstripThumbs,
                                 pxPerSec = pxPerSec,
                                 onTapClip = { onTapVideoClip(clip.id) },
@@ -516,8 +507,9 @@ fun InShotCenterTimeline(
             }
 
             // FIXED 3dp WHITE VERTICAL PLAYHEAD LINE AT EXACT HORIZONTAL CENTER (NEVER MOVES!)
-            val audioExtraHeightDp = if (showAudioLanes && distinctLanes.isNotEmpty()) {
-                (distinctLanes.size * 38).dp
+            val visibleAudioRows = distinctLanes.size.coerceAtMost(AudioTimelineConstants.MAX_VISIBLE_TRACKS_BEFORE_SCROLL)
+            val audioExtraHeightDp = if (showAudioLanes && visibleAudioRows > 0) {
+                (visibleAudioRows * (AudioTimelineConstants.AUDIO_TRACK_HEIGHT_DP + AudioTimelineConstants.AUDIO_TRACK_SPACING_DP)).dp
             } else {
                 0.dp
             }
@@ -561,7 +553,8 @@ fun InShotCenterTimeline(
 private fun CurtainTrimFilmstripClipBox(
     clip: VideoClipItem,
     isSelected: Boolean,
-    showAudioTint: Boolean,
+    showAudioModeLabels: Boolean,
+    showOriginalIndigoTint: Boolean,
     filmstripThumbs: List<Bitmap>,
     pxPerSec: Float,
     onTapClip: () -> Unit,
@@ -626,11 +619,11 @@ private fun CurtainTrimFilmstripClipBox(
             }
         }
 
-        if (showAudioTint) {
+        if (showOriginalIndigoTint) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(StudioViolet.copy(alpha = 0.28f))
+                    .background(Color(0xFF5C6BC0).copy(alpha = 0.30f))
             )
         }
 
@@ -669,6 +662,44 @@ private fun CurtainTrimFilmstripClipBox(
                     shape = RoundedCornerShape(8.dp)
                 )
         ) {
+            if (showAudioModeLabels) {
+                val volLabel = if (clip.isAudioExtracted || clip.isMuted || clip.volume <= 0.005f) {
+                    "🔇0%"
+                } else {
+                    "🔈${(clip.volume * 100f).roundToInt()}%"
+                }
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(top = 3.dp, start = if (isSelected) (InShotTimelineConstants.HANDLE_WIDTH_DP + 4).dp else 5.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(Color.Black.copy(alpha = 0.65f))
+                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                ) {
+                    Text(
+                        text = formatInShotTimecode(visibleSec),
+                        color = Color.White,
+                        fontSize = 8.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(bottom = 3.dp, start = if (isSelected) (InShotTimelineConstants.HANDLE_WIDTH_DP + 4).dp else 5.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(Color.Black.copy(alpha = 0.65f))
+                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                ) {
+                    Text(
+                        text = volLabel,
+                        color = if (clip.isAudioExtracted || clip.isMuted) Color(0xFFFFB4B4) else Color.White,
+                        fontSize = 8.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+
             if (isSelected) {
                 // Top-Right Duration Badge inside visible window
                 Box(
@@ -819,4 +850,271 @@ private fun formatInShotTimecode(seconds: Float): String {
     val mins = (safe / 60f).toInt()
     val remSec = safe - (mins * 60f)
     return String.format("%d:%04.1f", mins, remSec)
+}
+
+
+@Composable
+private fun AudioCurtainClipBox(
+    clip: AudioClipItem,
+    isSelected: Boolean,
+    pxPerSec: Float,
+    trackRowHeightPx: Float,
+    onTap: () -> Unit,
+    onGestureStart: () -> Unit,
+    onGestureEnd: () -> Unit,
+    onLiveTrimLeft: (Long) -> Boolean,
+    onLiveTrimRight: (Long) -> Boolean,
+    onMoveToTimeAndLane: (Long, Int) -> Boolean
+) {
+    val haptics = LocalHapticFeedback.current
+    val latestClip by rememberUpdatedState(clip)
+    val latestOnTap by rememberUpdatedState(onTap)
+    val latestOnStart by rememberUpdatedState(onGestureStart)
+    val latestOnEnd by rememberUpdatedState(onGestureEnd)
+    val latestOnTrimLeft by rememberUpdatedState(onLiveTrimLeft)
+    val latestOnTrimRight by rememberUpdatedState(onLiveTrimRight)
+    val latestOnMove by rememberUpdatedState(onMoveToTimeAndLane)
+
+    val barColor = if (clip.kind == ClipKind.RECORD) {
+        Color(0xFFF27979) // Coral / Red for record
+    } else {
+        Color(0xFFB388FF) // Purple for music / extracted audio
+    }
+    val waveColor = if (clip.kind == ClipKind.RECORD) {
+        Color(0xFFFFC1C1)
+    } else {
+        Color(0xFFE3D1FF)
+    }
+
+    val startDp = ((clip.startMs / 1000f) * InShotTimelineConstants.PX_PER_SECOND_DP).dp
+    val rawWidthDp = ((clip.effectiveDurationMs() / 1000f) * InShotTimelineConstants.PX_PER_SECOND_DP)
+        .coerceAtLeast(24f).dp
+    val visualInsetDp = (AudioTimelineConstants.SPLIT_VISUAL_GAP_DP / 2f).dp
+
+    val cachedFullPeaks = WaveformPeakCache.getCached(clip.sourcePathOrUri) ?: clip.waveformPeaks
+    val visiblePeaks = WaveformPeakCache.visibleSlice(
+        fullPeaks = cachedFullPeaks,
+        trimStartRatio = clip.trimStartRatio,
+        trimEndRatio = clip.trimEndRatio
+    )
+    val volLabel = if (clip.isMuted || clip.volume <= 0.005f) {
+        "🔇0%"
+    } else {
+        "🔈${(clip.volume * 100f).roundToInt()}%"
+    }
+
+    val handleWidthDp = 14.dp
+    var isDraggingMove by remember(clip.id) { mutableStateOf(false) }
+
+    Box(
+        modifier = Modifier
+            .offset(x = startDp)
+            .width(rawWidthDp)
+            .fillMaxHeight()
+            .padding(horizontal = visualInsetDp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(barColor.copy(alpha = if (isDraggingMove) 0.78f else 0.96f))
+            .border(
+                width = if (isSelected) 2.5.dp else 1.dp,
+                color = if (isSelected) Color.White else barColor.copy(alpha = 0.65f),
+                shape = RoundedCornerShape(8.dp)
+            )
+            .pointerInput(clip.id, pxPerSec, trackRowHeightPx) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val pointerId = down.id
+                    var longPressed = false
+                    val upBeforeLongPress = withTimeoutOrNull(AudioTimelineConstants.LONG_PRESS_DRAG_MS) {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                            if (!change.pressed) return@withTimeoutOrNull true
+                            val movedDist = (change.position - down.position).getDistance()
+                            if (movedDist > viewConfiguration.touchSlop) return@withTimeoutOrNull false
+                        }
+                        false
+                    }
+
+                    if (upBeforeLongPress == true) {
+                        latestOnTap()
+                        return@awaitEachGesture
+                    }
+                    if (upBeforeLongPress == false) {
+                        // User scrolled timeline instead of long-pressing
+                        return@awaitEachGesture
+                    }
+
+                    // 250ms reached without lifting or scrolling: start long-press move drag!
+                    longPressed = true
+                    isDraggingMove = true
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    latestOnStart()
+                    val originStartMs = latestClip.startMs
+                    val originLane = latestClip.laneIndex
+                    var accumDx = 0f
+                    var accumDy = 0f
+                    var lastSnapped = false
+
+                    try {
+                        drag(pointerId) { change ->
+                            val delta = change.position - change.previousPosition
+                            change.consume()
+                            accumDx += delta.x
+                            accumDy += delta.y
+                            val deltaMs = ((accumDx / pxPerSec) * 1000f).toLong()
+                            // Higher tracks are rendered above lower tracks (sortedDescending), so dragging UP (-dy) increases laneIndex
+                            val laneDelta = (-accumDy / trackRowHeightPx).roundToInt()
+                            val snapped = latestOnMove(
+                                (originStartMs + deltaMs).coerceAtLeast(0L),
+                                (originLane + laneDelta).coerceIn(0, AudioTimelineConstants.MAX_AUDIO_TRACKS - 1)
+                            )
+                            if (snapped && !lastSnapped) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            lastSnapped = snapped
+                        }
+                    } finally {
+                        if (longPressed) {
+                            isDraggingMove = false
+                            latestOnEnd()
+                        }
+                    }
+                }
+            }
+    ) {
+        // Cached visible-only waveform (fixed scale, never stretches during curtain trim)
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = if (isSelected) handleWidthDp + 2.dp else 4.dp, vertical = 4.dp)
+        ) {
+            val peaks = visiblePeaks.ifEmpty { List(16) { 0.35f } }
+            val step = (size.width / peaks.size.coerceAtLeast(1)).coerceAtLeast(1.5f)
+            val cy = size.height / 2f
+            for (i in peaks.indices) {
+                val h = (size.height * peaks[i] * 0.85f).coerceAtLeast(3f)
+                val x = i * step + step * 0.5f
+                if (x <= size.width) {
+                    drawLine(
+                        color = waveColor.copy(alpha = 0.72f),
+                        start = Offset(x, cy - h / 2f),
+                        end = Offset(x, cy + h / 2f),
+                        strokeWidth = (step * 0.50f).coerceIn(1.5f, 3.5f),
+                        cap = StrokeCap.Round
+                    )
+                }
+            }
+        }
+
+        // Top-left filename (dark text) & bottom-left volume label
+        val textStartPad = if (isSelected) handleWidthDp + 4.dp else 6.dp
+        val textEndPad = if (isSelected) handleWidthDp + 4.dp else 6.dp
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(start = textStartPad, end = textEndPad, top = 2.dp, bottom = 2.dp),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = clip.title,
+                color = Color(0xFF14141A),
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = volLabel,
+                color = Color(0xFF1F1F28),
+                fontSize = 8.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1
+            )
+        }
+
+        // Left & Right White Curtain-Trim Handles when selected
+        if (isSelected) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .width(handleWidthDp)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(topStart = 7.dp, bottomStart = 7.dp))
+                    .background(Color.White)
+                    .pointerInput(clip.id, pxPerSec) {
+                        var lastSnapped = false
+                        detectDragGestures(
+                            onDragStart = {
+                                lastSnapped = false
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                latestOnStart()
+                            },
+                            onDragEnd = { latestOnEnd() },
+                            onDragCancel = { latestOnEnd() },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                val deltaMs = ((dragAmount.x / pxPerSec) * 1000f).toLong()
+                                if (deltaMs != 0L) {
+                                    val snapped = latestOnTrimLeft(deltaMs)
+                                    if (snapped && !lastSnapped) {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                    lastSnapped = snapped
+                                }
+                            }
+                        )
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(2.dp)
+                        .height(14.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(Color(0xFF1E1E1E))
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .width(handleWidthDp)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(topEnd = 7.dp, bottomEnd = 7.dp))
+                    .background(Color.White)
+                    .pointerInput(clip.id, pxPerSec) {
+                        var lastSnapped = false
+                        detectDragGestures(
+                            onDragStart = {
+                                lastSnapped = false
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                latestOnStart()
+                            },
+                            onDragEnd = { latestOnEnd() },
+                            onDragCancel = { latestOnEnd() },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                val deltaMs = ((dragAmount.x / pxPerSec) * 1000f).toLong()
+                                if (deltaMs != 0L) {
+                                    val snapped = latestOnTrimRight(deltaMs)
+                                    if (snapped && !lastSnapped) {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                    lastSnapped = snapped
+                                }
+                            }
+                        )
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(2.dp)
+                        .height(14.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(Color(0xFF1E1E1E))
+                )
+            }
+        }
+    }
 }
