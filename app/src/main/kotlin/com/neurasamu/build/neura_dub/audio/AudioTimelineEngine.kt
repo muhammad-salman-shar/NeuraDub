@@ -126,7 +126,7 @@ object AudioTimelineEngine {
         pxPerSec: Float,
         snapEnabled: Boolean = AudioTimelineConstants.SNAP
     ): AudioTrimResult {
-        val spd = clip.speed.coerceIn(0.25f, 4.0f)
+        val spd = clip.speed.coerceIn(0.1f, 4.0f)
         val srcDur = clip.durationMs.coerceAtLeast(AudioTimelineConstants.MIN_CLIP_DURATION_MS)
         val currentEndMs = clip.endMs()
         val currentInMs = clip.trimStartRatio * srcDur
@@ -192,7 +192,7 @@ object AudioTimelineEngine {
         pxPerSec: Float,
         snapEnabled: Boolean = AudioTimelineConstants.SNAP
     ): AudioTrimResult {
-        val spd = clip.speed.coerceIn(0.25f, 4.0f)
+        val spd = clip.speed.coerceIn(0.1f, 4.0f)
         val srcDur = clip.durationMs.coerceAtLeast(AudioTimelineConstants.MIN_CLIP_DURATION_MS)
         val currentEndMs = clip.endMs()
         val currentInMs = clip.trimStartRatio * srcDur

@@ -1,6 +1,7 @@
 package com.neurasamu.build.neura_dub.model
 
 import com.neurasamu.build.neura_dub.audio.ClipFxState
+import kotlin.math.roundToLong
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -78,7 +79,7 @@ data class VideoClipItem(
     fun visibleDurationMs(): Long {
         val span = (trimEndRatio - trimStartRatio).coerceIn(0.005f, 1f)
         val spd = speed.coerceIn(0.1f, 4.0f)
-        return ((durationMs * span) / spd).toLong().coerceAtLeast(100L)
+        return ((durationMs.toDouble() * span.toDouble()) / spd.toDouble()).roundToLong().coerceAtLeast(100L)
     }
 
     fun playbackSourceString(): String? {
@@ -130,14 +131,14 @@ data class AudioClipItem(
     fun effectiveDurationMs(): Long {
         val span = (trimEndRatio - trimStartRatio).coerceIn(0.005f, 1f)
         val spd = speed.coerceIn(0.1f, 4.0f)
-        return ((durationMs * span) / spd).toLong().coerceAtLeast(100L)
+        return ((durationMs.toDouble() * span.toDouble()) / spd.toDouble()).roundToLong().coerceAtLeast(100L)
     }
 
     fun endMs(): Long = startMs + effectiveDurationMs()
 
-    fun inMs(): Long = (durationMs * trimStartRatio.coerceIn(0f, 1f)).toLong()
+    fun inMs(): Long = (durationMs.toDouble() * trimStartRatio.coerceIn(0f, 1f)).roundToLong()
 
-    fun outMs(): Long = (durationMs * trimEndRatio.coerceIn(0f, 1f)).toLong()
+    fun outMs(): Long = (durationMs.toDouble() * trimEndRatio.coerceIn(0f, 1f)).roundToLong()
 }
 
 @Serializable
