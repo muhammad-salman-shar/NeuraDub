@@ -267,33 +267,24 @@ object StudioExportEngine {
         state: EditSnapshot,
         onSubProgress: (Float) -> Unit
     ): ShortArray {
-        val totalDurationSec = ((project.effectiveTotalDurationMs() / 1000f) / state.playbackSpeed)
-            .coerceIn(0.5f, 300f)
+        val totalDurationSec = (project.effectiveTotalDurationMs() / 1000f).coerceIn(0.5f, 3600f)
         val targetFrames = (totalDurationSec * MASTER_SAMPLE_RATE).toInt().coerceAtLeast(MASTER_SAMPLE_RATE / 2)
 
-        // 1. Decode & concatenate original audio from all joined/split video clips in Float32 Stereo 48kHz
+        // 1. Original video clips rendered through the EXACT SAME StudioDspEngine.buildClipGraph() & Cache as Preview
         val baseSegments = mutableListOf<FloatArray>()
-        for (clip in project.effectiveVideoClips()) {
-            val uriStr = clip.uriString ?: continue
-            try {
-                val segStereoFloat = decodeUriAudioToStereo48kFloat(
-                    context = context,
-                    uri = Uri.parse(uriStr),
-                    trimStartRatio = clip.trimStartRatio,
-                    trimEndRatio = clip.trimEndRatio,
-                    totalDurationMs = clip.durationMs,
-                    playbackSpeed = state.playbackSpeed,
-                    onProgress = { p -> onSubProgress(p * 0.55f) }
-                )
-                if (segStereoFloat != null && segStereoFloat.isNotEmpty()) {
-                    val clipGain = if (clip.isMuted) 0f else clip.volume.coerceIn(0f, 2f)
-                    for (i in segStereoFloat.indices) {
-                        segStereoFloat[i] *= clipGain
-                    }
-                    baseSegments.add(segStereoFloat)
-                }
-            } catch (_: Exception) {
+        val videoClips = project.effectiveVideoClips()
+        videoClips.forEachIndexed { idx, clip ->
+            val segStereoFloat = StudioDspEngine.getOrRenderVideoClipAudio48kStereo(
+                context = context,
+                clip = clip,
+                globalSpeed = state.playbackSpeed
+            )
+            if (segStereoFloat != null && segStereoFloat.isNotEmpty()) {
+                val clipGain = if (clip.isMuted) 0f else clip.volume.coerceIn(0f, 2f)
+                val scaled = FloatArray(segStereoFloat.size) { i -> segStereoFloat[i] * clipGain }
+                baseSegments.add(scaled)
             }
+            onSubProgress(0.50f * ((idx + 1).toFloat() / max(1, videoClips.size)))
         }
 
         val baseStereoFloat: FloatArray? = if (baseSegments.isNotEmpty()) {
@@ -307,53 +298,27 @@ object StudioExportEngine {
         } else {
             null
         }
-        onSubProgress(0.60f)
+        onSubProgress(0.55f)
 
-        // 2. Decode & render all dub/audio clips into 48kHz Stereo Float32
+        // 2. All Music & Recorded Dub clips rendered through the EXACT SAME StudioDspEngine.buildClipGraph() & Cache
         var maxEndFrame = max(targetFrames, (baseStereoFloat?.size ?: 0) / MASTER_CHANNELS)
         val renderedClips = mutableListOf<Triple<Int, Float, FloatArray>>()
 
-        for (ac in state.audioClips) {
+        state.audioClips.forEachIndexed { idx, ac ->
             val offsetStartMs = (ac.startMs + state.micLatencyOffsetMs).coerceAtLeast(0L)
             val startFrame = ((offsetStartMs / 1000.0) * MASTER_SAMPLE_RATE).toInt().coerceAtLeast(0)
-            val stereoFloat: FloatArray? = if (ac.isUri) {
-                try {
-                    decodeUriAudioToStereo48kFloat(
-                        context = context,
-                        uri = Uri.parse(ac.sourcePathOrUri),
-                        trimStartRatio = ac.trimStartRatio,
-                        trimEndRatio = ac.trimEndRatio,
-                        totalDurationMs = ac.durationMs,
-                        playbackSpeed = 1f,
-                        onProgress = {}
-                    )
-                } catch (_: Exception) {
-                    null
-                }
-            } else {
-                val clipSnapshot = state.copy(
-                    enhanceEngineEnabled = ac.enhanceEngineEnabled,
-                    noiseGate = ac.noiseGate,
-                    deReverb = ac.deReverb,
-                    eqBass = ac.eqBass,
-                    eqPresence = ac.eqPresence,
-                    eqAir = ac.eqPresence,
-                    compressorDrive = ac.compressorDrive,
-                    pitchSemitones = ac.pitchSemitones
-                )
-                val processedWav = StudioDspEngine.renderProcessedWav(context, ac.sourcePathOrUri, clipSnapshot)
-                if (processedWav != null && processedWav.exists() && processedWav.length() > 44L) {
-                    readWavFileToStereo48kFloat(processedWav, ac.trimStartRatio, ac.trimEndRatio)
-                } else {
-                    null
-                }
-            }
+            val stereoFloat = StudioDspEngine.getOrRenderAudioClip48kStereo(
+                context = context,
+                clip = ac,
+                globalSnapshot = state
+            )
             if (stereoFloat != null && stereoFloat.isNotEmpty()) {
                 val effGain = if (ac.isMuted) 0f else ac.volume.coerceIn(0f, 2f)
                 renderedClips.add(Triple(startFrame, effGain, stereoFloat))
                 val clipFrames = stereoFloat.size / MASTER_CHANNELS
                 maxEndFrame = max(maxEndFrame, startFrame + clipFrames)
             }
+            onSubProgress(0.55f + 0.30f * ((idx + 1).toFloat() / max(1, state.audioClips.size)))
         }
 
         val voiceMixStereo = FloatArray(maxEndFrame * MASTER_CHANNELS)
@@ -396,7 +361,6 @@ object StudioExportEngine {
             val bgL = if (baseStereoFloat != null && idxL < baseStereoFloat.size) baseStereoFloat[idxL] * bgGain else 0f
             val bgR = if (baseStereoFloat != null && idxR < baseStereoFloat.size) baseStereoFloat[idxR] * bgGain else 0f
 
-            // Soft limiter tanh prevents clipping distortion when summing multiple loud tracks
             val outL = tanh((bgL + vL) * 0.92f).coerceIn(-0.99f, 0.99f)
             val outR = tanh((bgR + vR) * 0.92f).coerceIn(-0.99f, 0.99f)
 

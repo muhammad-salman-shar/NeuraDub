@@ -647,4 +647,136 @@ object StudioIcons {
             }
         }.build()
     }
+
+    val Folder: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "Folder",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(3f, 7f)
+                arcTo(2f, 2f, 0f, false, true, 5f, 5f)
+                horizontalLineTo(9.5f)
+                lineTo(11.5f, 7.5f)
+                horizontalLineTo(19f)
+                arcTo(2f, 2f, 0f, false, true, 21f, 9.5f)
+                verticalLineTo(17f)
+                arcTo(2f, 2f, 0f, false, true, 19f, 19f)
+                horizontalLineTo(5f)
+                arcTo(2f, 2f, 0f, false, true, 3f, 17f)
+                close()
+            }
+        }.build()
+    }
+
+    val Close: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "Close",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2.2f,
+                strokeLineCap = StrokeCap.Round
+            ) {
+                moveTo(6f, 6f)
+                lineTo(18f, 18f)
+                moveTo(18f, 6f)
+                lineTo(6f, 18f)
+            }
+        }.build()
+    }
+
+    val Timer: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "Timer",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(9f, 3f)
+                horizontalLineTo(15f)
+                moveTo(12f, 14f)
+                lineTo(15f, 11f)
+                moveTo(12f, 6f)
+                arcTo(8f, 8f, 0f, true, true, 11.99f, 6f)
+            }
+        }.build()
+    }
+
+    val Copy: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "Copy",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(9f, 9f)
+                horizontalLineTo(20f)
+                verticalLineTo(20f)
+                horizontalLineTo(9f)
+                close()
+                moveTo(5f, 15f)
+                horizontalLineTo(4f)
+                verticalLineTo(4f)
+                horizontalLineTo(15f)
+                verticalLineTo(5f)
+            }
+        }.build()
+    }
+
+    val Duplicate: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "Duplicate",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(8f, 8f)
+                horizontalLineTo(20f)
+                verticalLineTo(20f)
+                horizontalLineTo(8f)
+                close()
+                moveTo(14f, 11f)
+                verticalLineTo(17f)
+                moveTo(11f, 14f)
+                horizontalLineTo(17f)
+                moveTo(4f, 16f)
+                verticalLineTo(4f)
+                horizontalLineTo(16f)
+            }
+        }.build()
+    }
 }

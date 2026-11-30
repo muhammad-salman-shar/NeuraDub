@@ -1,0 +1,348 @@
+package com.neurasamu.build.neura_dub.audio
+
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
+import android.os.Build
+import com.neurasamu.build.neura_dub.model.EditSnapshot
+import com.neurasamu.build.neura_dub.model.StudioProject
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.tanh
+
+/**
+ * Single Source of Truth 48kHz Stereo Interactive Audio Engine & Master Clock.
+ * - Video element is always muted; ALL audio (video original + music + dub records)
+ *   flows through this single mixer using StudioDspEngine's Render-Once Cache.
+ * - Video follows currentClockTimeMs() from this AudioTrack's hardware playback head.
+ */
+class MasterAudioMixerEngine(private val context: Context) {
+
+    companion object {
+        const val SAMPLE_RATE = StudioDspEngine.MASTER_SAMPLE_RATE // 48000 Hz
+        const val CHANNELS = StudioDspEngine.MASTER_CHANNELS       // 2 (Stereo)
+        const val LOOKAHEAD_MS = 50L
+        private const val CHUNK_FRAMES = 1024
+    }
+
+    private data class PreparedAudioSegment(
+        val startFrame: Long,
+        val pcm48kStereo: FloatArray,
+        val volume: Float,
+        val isMuted: Boolean,
+        val isVideoOriginal: Boolean
+    )
+
+    private val isPlayingFlag = AtomicBoolean(false)
+    private val isMasterDuckedForRecording = AtomicBoolean(false)
+    @Volatile
+    private var currentMasterDuckGain: Float = 1.0f
+    private val segmentsRef = AtomicReference<List<PreparedAudioSegment>>(emptyList())
+    private val snapshotRef = AtomicReference<EditSnapshot?>(null)
+
+    @Volatile
+    private var audioTrack: AudioTrack? = null
+
+    @Volatile
+    private var renderJob: Job? = null
+
+    @Volatile
+    private var startOffsetFrame: Long = 0L
+
+    @Volatile
+    private var totalProjectFrames: Long = SAMPLE_RATE.toLong()
+
+    @Volatile
+    private var playbackBaseHeadFrames: Long = 0L
+
+    @Volatile
+    private var lastWrittenFrame: Long = 0L
+
+    @Volatile
+    private var playbackStartNano: Long = 0L
+
+    fun setMasterDuckForRecording(ducked: Boolean) {
+        isMasterDuckedForRecording.set(ducked)
+    }
+
+    /**
+     * Pre-renders all active clip buffers via StudioDspEngine's Render-Once Cache
+     * so preview and export use the exact same processed FloatArray buffers.
+     */
+    suspend fun rebuildCache(project: StudioProject): Unit = withContext(Dispatchers.IO) {
+        val state = project.editState
+        snapshotRef.set(state)
+
+        val built = mutableListOf<PreparedAudioSegment>()
+        var videoCursorMs = 0L
+        for (vClip in project.effectiveVideoClips()) {
+            val visDurMs = vClip.visibleDurationMs()
+            val buf = StudioDspEngine.getOrRenderVideoClipAudio48kStereo(
+                context = context,
+                clip = vClip,
+                globalSpeed = state.playbackSpeed
+            )
+            if (buf != null && buf.isNotEmpty()) {
+                val startFrame = ((videoCursorMs / 1000.0) * SAMPLE_RATE).toLong().coerceAtLeast(0L)
+                built.add(
+                    PreparedAudioSegment(
+                        startFrame = startFrame,
+                        pcm48kStereo = buf,
+                        volume = vClip.volume.coerceIn(0f, 2f),
+                        isMuted = vClip.isMuted,
+                        isVideoOriginal = true
+                    )
+                )
+            }
+            videoCursorMs += visDurMs
+        }
+
+        for (aClip in state.audioClips) {
+            val buf = StudioDspEngine.getOrRenderAudioClip48kStereo(
+                context = context,
+                clip = aClip,
+                globalSnapshot = state
+            )
+            if (buf != null && buf.isNotEmpty()) {
+                val adjStartMs = (aClip.startMs + state.micLatencyOffsetMs).coerceAtLeast(0L)
+                val startFrame = ((adjStartMs / 1000.0) * SAMPLE_RATE).toLong().coerceAtLeast(0L)
+                built.add(
+                    PreparedAudioSegment(
+                        startFrame = startFrame,
+                        pcm48kStereo = buf,
+                        volume = aClip.volume.coerceIn(0f, 2f),
+                        isMuted = aClip.isMuted,
+                        isVideoOriginal = false
+                    )
+                )
+            }
+        }
+
+        totalProjectFrames = ((project.effectiveTotalDurationMs() / 1000.0) * SAMPLE_RATE)
+            .toLong()
+            .coerceAtLeast(SAMPLE_RATE / 2L)
+        segmentsRef.set(built)
+    }
+
+    fun startFrom(
+        startTimeMs: Long,
+        scope: CoroutineScope,
+        onCompleted: () -> Unit
+    ) {
+        stopInternal()
+
+        val minBufBytes = AudioTrack.getMinBufferSize(
+            SAMPLE_RATE,
+            AudioFormat.CHANNEL_OUT_STEREO,
+            AudioFormat.ENCODING_PCM_16BIT
+        ).coerceAtLeast(CHUNK_FRAMES * CHANNELS * 2 * 2)
+
+        val attrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+            .build()
+
+        val format = AudioFormat.Builder()
+            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+            .setSampleRate(SAMPLE_RATE)
+            .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+            .build()
+
+        val builder = AudioTrack.Builder()
+            .setAudioAttributes(attrs)
+            .setAudioFormat(format)
+            .setTransferMode(AudioTrack.MODE_STREAM)
+            .setBufferSizeInBytes(minBufBytes)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+        }
+
+        val track = try {
+            builder.build()
+        } catch (_: Exception) {
+            return
+        }
+
+        audioTrack = track
+        startOffsetFrame = ((startTimeMs.coerceAtLeast(0L) / 1000.0) * SAMPLE_RATE).toLong()
+        lastWrittenFrame = startOffsetFrame
+        playbackBaseHeadFrames = 0L
+        isPlayingFlag.set(true)
+
+        // Schedule with 50ms lookahead prefill before calling play()
+        val prefillFrames = ((LOOKAHEAD_MS / 1000.0) * SAMPLE_RATE).toInt().coerceAtLeast(CHUNK_FRAMES)
+        val prefillBuf = ShortArray(prefillFrames * CHANNELS)
+        mixFramesIntoShortBuffer(startOffsetFrame, prefillFrames, prefillBuf)
+        track.write(prefillBuf, 0, prefillBuf.size)
+        lastWrittenFrame = startOffsetFrame + prefillFrames
+
+        playbackStartNano = System.nanoTime()
+        track.play()
+
+        renderJob = scope.launch(Dispatchers.IO) {
+            val outShort = ShortArray(CHUNK_FRAMES * CHANNELS)
+            var cursorFrame = lastWrittenFrame
+
+            while (isActive && isPlayingFlag.get()) {
+                if (cursorFrame >= totalProjectFrames) {
+                    // Wait until hardware playback head catches up to totalProjectFrames
+                    val playedFrames = currentPlayedFramesSafe(track)
+                    if (startOffsetFrame + playedFrames >= totalProjectFrames - 480) {
+                        isPlayingFlag.set(false)
+                        withContext(Dispatchers.Main) {
+                            onCompleted()
+                        }
+                        break
+                    }
+                    try {
+                        Thread.sleep(12L)
+                    } catch (_: InterruptedException) {
+                        break
+                    }
+                    continue
+                }
+
+                val remaining = (totalProjectFrames - cursorFrame).coerceAtMost(CHUNK_FRAMES.toLong()).toInt()
+                if (remaining <= 0) break
+
+                mixFramesIntoShortBuffer(cursorFrame, remaining, outShort)
+                val written = track.write(outShort, 0, remaining * CHANNELS)
+                if (written < 0) break
+                cursorFrame += remaining
+                lastWrittenFrame = cursorFrame
+            }
+        }
+    }
+
+    fun pause() {
+        stopInternal()
+    }
+
+    fun release() {
+        stopInternal()
+        segmentsRef.set(emptyList())
+    }
+
+    /**
+     * Master Clock time in milliseconds derived directly from AudioTrack's hardware head position.
+     */
+    fun currentClockTimeMs(): Long {
+        val track = audioTrack
+        if (!isPlayingFlag.get() || track == null) {
+            return ((startOffsetFrame * 1000.0) / SAMPLE_RATE).toLong()
+        }
+        val headFrames = currentPlayedFramesSafe(track)
+        val currentFrame = if (headFrames > 0L) {
+            startOffsetFrame + headFrames
+        } else {
+            val elapsedMs = ((System.nanoTime() - playbackStartNano) / 1_000_000L).coerceAtLeast(0L)
+            startOffsetFrame + ((elapsedMs * SAMPLE_RATE) / 1000L)
+        }
+        return ((currentFrame.coerceAtMost(totalProjectFrames) * 1000.0) / SAMPLE_RATE).toLong()
+    }
+
+    private fun currentPlayedFramesSafe(track: AudioTrack): Long {
+        return try {
+            track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+        } catch (_: Exception) {
+            0L
+        }
+    }
+
+    private fun stopInternal() {
+        isPlayingFlag.set(false)
+        renderJob?.cancel()
+        renderJob = null
+        val track = audioTrack
+        audioTrack = null
+        if (track != null) {
+            try {
+                if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                    track.pause()
+                    track.flush()
+                }
+            } catch (_: Exception) {
+            }
+            try {
+                track.release()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun mixFramesIntoShortBuffer(
+        startFrame: Long,
+        frameCount: Int,
+        outShort: ShortArray
+    ) {
+        val segments = segmentsRef.get()
+        val state = snapshotRef.get()
+        val baseSuppression = ((state?.vocalSuppression ?: 0f) * 0.65f).coerceIn(0f, 0.90f)
+        val duckStrength = (state?.autoDucking ?: 0f).coerceIn(0f, 1f)
+        val targetMasterDuck = if (isMasterDuckedForRecording.get()) 0.0f else 1.0f
+        var smoothDuckGain = currentMasterDuckGain
+
+        var voiceEnv = 0f
+
+        for (i in 0 until frameCount) {
+            val globalFrame = startFrame + i
+            var bgL = 0f
+            var bgR = 0f
+            var vL = 0f
+            var vR = 0f
+
+            for (sIdx in segments.indices) {
+                val seg = segments[sIdx]
+                if (seg.isMuted || seg.volume <= 0.001f) continue
+                val localFrame = globalFrame - seg.startFrame
+                val segFrames = seg.pcm48kStereo.size / CHANNELS
+                if (localFrame in 0 until segFrames) {
+                    val base = (localFrame * CHANNELS).toInt()
+                    val l = seg.pcm48kStereo[base] * seg.volume
+                    val r = seg.pcm48kStereo[base + 1] * seg.volume
+                    if (seg.isVideoOriginal) {
+                        bgL += l
+                        bgR += r
+                    } else {
+                        vL += l
+                        vR += r
+                    }
+                }
+            }
+
+            val absVoice = max(abs(vL), abs(vR))
+            voiceEnv = if (absVoice > voiceEnv) {
+                voiceEnv + 0.015f * (absVoice - voiceEnv)
+            } else {
+                voiceEnv + 0.0004f * (absVoice - voiceEnv)
+            }
+            val speechActivity = ((voiceEnv - 0.018f) * 9f).coerceIn(0f, 1f)
+            val dynamicDuck = speechActivity * duckStrength * 0.85f
+            val bgGain = ((1f - baseSuppression) * (1f - dynamicDuck)).coerceIn(0.04f, 1f)
+
+            // Smooth 20ms ramp on masterDuck so muting/unmuting during recording never clicks
+            smoothDuckGain += (targetMasterDuck - smoothDuckGain) * 0.004f
+            val sumL = ((bgL * bgGain) + vL) * smoothDuckGain
+            val sumR = ((bgR * bgGain) + vR) * smoothDuckGain
+
+            val limL = tanh(sumL * 0.92f).coerceIn(-0.99f, 0.99f)
+            val limR = tanh(sumR * 0.92f).coerceIn(-0.99f, 0.99f)
+
+            outShort[i * 2] = (limL * 32767f).roundToInt().coerceIn(-32767, 32767).toShort()
+            outShort[i * 2 + 1] = (limR * 32767f).roundToInt().coerceIn(-32767, 32767).toShort()
+        }
+        currentMasterDuckGain = smoothDuckGain
+    }
+}

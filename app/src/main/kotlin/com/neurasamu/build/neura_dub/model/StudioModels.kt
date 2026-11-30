@@ -9,9 +9,42 @@ enum class ProjectMode {
 }
 
 @Serializable
+enum class ClipKind {
+    VIDEO,
+    MUSIC,
+    RECORD
+}
+
+@Serializable
+data class VideoSourceMetadata(
+    val codec: String = "video/avc",
+    val width: Int = 1920,
+    val height: Int = 1080,
+    val fps: Float = 30f,
+    val bitrateMbps: Float = 0f,
+    val isVfr: Boolean = false,
+    val durationMs: Long = 0L
+)
+
+data class PerfTelemetryState(
+    val overlayVisible: Boolean = false,
+    val sourceMeta: VideoSourceMetadata = VideoSourceMetadata(),
+    val isProxyReady: Boolean = true,
+    val proxyProgress: Float = 1f,
+    val usingProxy: Boolean = false,
+    val timeToFirstFrameMs: Long = 0L,
+    val canPlayThroughMs: Long = 0L,
+    val droppedFrames: Int = 0,
+    val seekCount: Int = 0,
+    val rafAverageMs: Float = 16.6f,
+    val avDriftMs: Long = 0L
+)
+
+@Serializable
 data class VideoClipItem(
     val id: String,
     val uriString: String? = null,
+    val proxyFilePath: String? = null,
     val label: String,
     val durationMs: Long,
     val width: Int = 1920,
@@ -22,7 +55,14 @@ data class VideoClipItem(
     // Non-overlapping source bounds when a clip is split into segments
     val sourceMinRatio: Float = 0f,
     val sourceMaxRatio: Float = 1f,
+    val speed: Float = 1.0f,
+    val keepPitch: Boolean = true,
+    val pitchSemitones: Float = 0f,
     val volume: Float = 1.0f,
+    val fadeInSec: Float = 0f,
+    val fadeOutSec: Float = 0f,
+    val eqBands: List<Float> = listOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f),
+    val preset: String = "Flat",
     val isMuted: Boolean = false
 ) {
     fun nativeAspectRatio(): Float {
@@ -33,7 +73,12 @@ data class VideoClipItem(
 
     fun visibleDurationMs(): Long {
         val span = (trimEndRatio - trimStartRatio).coerceIn(0.005f, 1f)
-        return (durationMs * span).toLong().coerceAtLeast(100L)
+        val spd = speed.coerceIn(0.25f, 4.0f)
+        return ((durationMs * span) / spd).toLong().coerceAtLeast(100L)
+    }
+
+    fun playbackSourceString(): String? {
+        return proxyFilePath?.takeIf { it.isNotBlank() } ?: uriString
     }
 }
 
@@ -49,6 +94,7 @@ data class DubTakeOption(
 @Serializable
 data class AudioClipItem(
     val id: String,
+    val kind: ClipKind = ClipKind.RECORD,
     val title: String,
     val sourcePathOrUri: String,
     val isUri: Boolean = false,
@@ -56,6 +102,8 @@ data class AudioClipItem(
     val durationMs: Long = 5_000L,
     val trimStartRatio: Float = 0f,
     val trimEndRatio: Float = 1f,
+    val speed: Float = 1.0f,
+    val keepPitch: Boolean = true,
     val laneIndex: Int = 0,
     val volume: Float = 1.0f,
     val isMuted: Boolean = false,
@@ -67,16 +115,17 @@ data class AudioClipItem(
     val deReverb: Float = 0.25f,
     val eqBass: Float = 2.5f,
     val eqPresence: Float = 3.5f,
+    val eqBands: List<Float> = listOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f),
     val compressorDrive: Float = 0.50f,
     val pitchSemitones: Float = 0f,
     val waveformPeaks: List<Float> = emptyList(),
-    // Multiple takes recorded at the same timeline position
     val takes: List<DubTakeOption> = emptyList(),
     val activeTakeIndex: Int = 0
 ) {
     fun effectiveDurationMs(): Long {
         val span = (trimEndRatio - trimStartRatio).coerceIn(0.01f, 1f)
-        return (durationMs * span).toLong().coerceAtLeast(100L)
+        val spd = speed.coerceIn(0.25f, 4.0f)
+        return ((durationMs * span) / spd).toLong().coerceAtLeast(100L)
     }
 }
 
@@ -144,7 +193,8 @@ data class StudioProject(
                 label = mediaLabel,
                 durationMs = durationMs.coerceAtLeast(1000L),
                 trimStartRatio = editState.trimStartRatio,
-                trimEndRatio = editState.trimEndRatio
+                trimEndRatio = editState.trimEndRatio,
+                speed = editState.playbackSpeed
             )
         )
     }
@@ -191,7 +241,6 @@ enum class DockLevel {
     TOOL_DETAIL
 }
 
-// Focused Dubbing-Only Video Tools (Canvas, Filter, PIP, Speed, Split, Delete)
 enum class VideoTool(val title: String, val subtitle: String) {
     CANVAS("Canvas", "Aspect ratio, zoom & crop framing"),
     FILTER("Filter", "Brightness, contrast & saturation"),
@@ -201,15 +250,35 @@ enum class VideoTool(val title: String, val subtitle: String) {
     DELETE("Delete", "Remove selected clip")
 }
 
-// Focused Dubbing-Only Audio Tools (Record, Add Audio, Mixer, Enhance, Split, Delete)
-enum class AudioTool(val title: String, val subtitle: String) {
-    RECORD_DUB("Record", "3-2-1 countdown & multi-take booth"),
-    ADD_AUDIO("+ Audio", "Import audio track onto lane"),
-    MIXER("Mixer", "Original & dub volume, mute & ducking"),
-    ENHANCE("Enhance", "Studio DSP, noise gate & voice pitch"),
-    SPLIT("Split", "Split selected audio clip"),
-    DELETE("Delete", "Delete selected audio clip")
+enum class AudioTool(val title: String, val subtitle: String, val requiresClip: Boolean) {
+    MUSIC("Music", "Browse & preview music library", false),
+    RECORD("Record", "Tap or hold 48kHz voiceover", false),
+    EDIT("Edit", "Fade in/out, takes & DSP", true),
+    VOLUME("Volume", "Clip volume (0-200%) & mute", true),
+    SPLIT("Split", "Split selected audio clip", true),
+    DELETE("Delete", "Delete selected audio clip", true),
+    SPEED("Speed", "Clip speed & keep-pitch", true),
+    EQ("EQ", "10-Band EQ & voice pitch", true),
+    COPY("Copy", "Copy clip to clipboard", true),
+    DUPLICATE("Duplicate", "Duplicate clip on free track", true)
 }
+
+@Serializable
+data class MusicLibraryItem(
+    val id: String,
+    val title: String,
+    val localFilePath: String,
+    val durationMs: Long,
+    val addedAtMs: Long = System.currentTimeMillis()
+)
+
+data class LiveRecordingState(
+    val isActive: Boolean = false,
+    val startTimeMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val laneIndex: Int = 0,
+    val livePeaks: List<Float> = emptyList()
+)
 
 enum class ExportFormat(
     val title: String,

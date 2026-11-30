@@ -13,19 +13,27 @@ fun SaMuDubAppRoot(
     viewModel: StudioViewModel = hiltViewModel()
 ) {
     val drafts by viewModel.drafts.collectAsState()
+    val musicLibrary by viewModel.musicLibrary.collectAsState()
     val activeProject by viewModel.activeProject.collectAsState()
     val dockLevel by viewModel.dockLevel.collectAsState()
     val activeVideoTool by viewModel.activeVideoTool.collectAsState()
     val activeAudioTool by viewModel.activeAudioTool.collectAsState()
+    val showAddMusicSheet by viewModel.showAddMusicSheet.collectAsState()
     val selectedVideoClipId by viewModel.selectedVideoClipId.collectAsState()
     val isVideoClipSelected by viewModel.isVideoClipSelected.collectAsState()
     val selectedAudioClipId by viewModel.selectedAudioClipId.collectAsState()
     val activeClipIndex by viewModel.activeClipIndex.collectAsState()
     val isPlayerReady by viewModel.isPlayerReady.collectAsState()
+    val isDspCacheRendering by viewModel.isDspCacheRendering.collectAsState()
+    val perfTelemetry by viewModel.perfTelemetry.collectAsState()
+    val isMicWarmed by viewModel.isMicWarmed.collectAsState()
+    val recordTimerEnabled by viewModel.recordTimerEnabled.collectAsState()
+    val muteOthersWhileRecording by viewModel.muteOthersWhileRecording.collectAsState()
+    val globalSyncOffsetMs by viewModel.globalSyncOffsetMs.collectAsState()
+    val liveRecording by viewModel.liveRecording.collectAsState()
     val countdownSeconds by viewModel.countdownSeconds.collectAsState()
     val undoStack by viewModel.undoStack.collectAsState()
     val redoStack by viewModel.redoStack.collectAsState()
-    val seekTrigger by viewModel.seekTrigger.collectAsState()
     val isPlaying by viewModel.isPlaying.collectAsState()
     val isFullscreenPreview by viewModel.isFullscreenPreview.collectAsState()
     val isRecordingDub by viewModel.isRecordingDub.collectAsState()
@@ -69,20 +77,29 @@ fun SaMuDubAppRoot(
         else -> {
             EditorScreen(
                 project = current,
+                musicLibrary = musicLibrary,
                 dockLevel = dockLevel,
                 activeVideoTool = activeVideoTool,
                 activeAudioTool = activeAudioTool,
+                showAddMusicSheet = showAddMusicSheet,
                 selectedVideoClipId = selectedVideoClipId,
                 isVideoClipSelected = isVideoClipSelected,
                 selectedAudioClipId = selectedAudioClipId,
                 activeClipIndex = activeClipIndex,
                 isPlayerReady = isPlayerReady,
+                isDspCacheRendering = isDspCacheRendering,
+                perfTelemetry = perfTelemetry,
+                isMicWarmed = isMicWarmed,
+                recordTimerEnabled = recordTimerEnabled,
+                muteOthersWhileRecording = muteOthersWhileRecording,
+                globalSyncOffsetMs = globalSyncOffsetMs,
+                liveRecording = liveRecording,
                 countdownSeconds = countdownSeconds,
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty(),
                 currentTimeMsState = viewModel.currentTimeMs,
                 playbackController = viewModel.playbackController,
-                seekTrigger = seekTrigger,
+                masterAudioEngine = viewModel.masterAudioEngine,
                 isPlaying = isPlaying,
                 isFullscreenPreview = isFullscreenPreview,
                 isRecordingDub = isRecordingDub,
@@ -93,35 +110,43 @@ fun SaMuDubAppRoot(
                 statusBanner = statusBanner,
                 onTopLeftBackClick = viewModel::requestTopLeftExit,
                 onDockBackClick = { viewModel.navigateDockBack() },
+                onTogglePerfOverlay = viewModel::togglePerfOverlay,
+                onPerfTelemetryTick = viewModel::onPerfTelemetryTick,
                 onPlayerReadyChanged = viewModel::onPlayerReadyChanged,
                 onTapVideoClip = viewModel::tapVideoClip,
                 onDeselectAllClips = viewModel::deselectAllClips,
                 onCommitTrimSnapshot = viewModel::commitTrimSnapshot,
                 onLiveTrimVideoClip = viewModel::liveTrimVideoClip,
                 onToggleMuteActiveVideoClip = viewModel::toggleMuteActiveVideoClip,
-                onSetAllVideoClipsVolume = viewModel::setAllVideoClipsVolume,
                 onAppendVideoClip = { uri, title, dur ->
                     viewModel.appendVideoClip(uri, title, dur)
                 },
-                onAddAudioFile = viewModel::addAudioFileToTimeline,
+                onCloseAddMusicSheet = viewModel::closeAddMusicSheet,
+                onBrowseMusicPicked = viewModel::importMusicUriToLibrary,
+                onUseMusicLibraryItem = viewModel::useMusicLibraryItem,
                 onSelectAudioClip = viewModel::selectAudioClip,
-                onSelectDubTake = viewModel::selectDubTake,
-                onSetMicLatencyOffsetMs = viewModel::setMicLatencyOffsetMs,
                 onMoveAudioClip = viewModel::moveAudioClip,
-                onSplitSelectedAudioClip = viewModel::splitSelectedAudioClipAtPlayhead,
-                onDeleteSelectedAudioClip = viewModel::deleteSelectedAudioClip,
                 onOpenVideoEdit = viewModel::openVideoEditMenu,
                 onOpenAudioEdit = viewModel::openAudioEditMenu,
                 onSelectVideoTool = viewModel::selectVideoTool,
                 onSelectAudioTool = viewModel::selectAudioTool,
-                onUpdateEdit = viewModel::updateEdit,
+                onUpdateEdit = { transform -> viewModel.updateEdit(rebuildAudio = true, transform = transform) },
                 onSelectCanvasPreset = viewModel::selectCanvasPreset,
                 onUpdateCanvasTransform = viewModel::updateCanvasTransform,
                 onSetCanvasZoom = viewModel::setCanvasZoom,
                 onResetCanvasFraming = viewModel::resetCanvasFraming,
-                onUpdateSelectedVideoClip = viewModel::updateSelectedVideoClip,
                 onUpdateSelectedAudioClip = viewModel::updateSelectedAudioClip,
                 onToggleSelectedClipEnhanceEngine = viewModel::toggleSelectedClipEnhanceEngine,
+                onWarmUpMic = viewModel::warmUpMic,
+                onReleaseMicWarmUp = viewModel::releaseMicWarmUp,
+                onToggleRecordTimer = viewModel::toggleRecordTimer,
+                onSetMuteOthersWhileRecording = viewModel::setMuteOthersWhileRecording,
+                onSetGlobalSyncOffsetMs = viewModel::setGlobalSyncOffsetMs,
+                onStartDubRecordingWithTimer = viewModel::startDubRecordingWithTimer,
+                onStartDubRecordingImmediate = viewModel::startDubRecordingImmediate,
+                onCancelCountdown = viewModel::cancelCountdown,
+                onStopDubRecording = viewModel::stopDubRecording,
+                onMicPermissionDenied = viewModel::onMicPermissionDenied,
                 onUndo = viewModel::undo,
                 onRedo = viewModel::redo,
                 onTogglePlay = viewModel::togglePlayback,
@@ -131,13 +156,8 @@ fun SaMuDubAppRoot(
                 onAdvanceToClipIndex = viewModel::onAdvanceToClipIndex,
                 onFrameTimeUpdate = viewModel::onFrameTimeUpdate,
                 onClipMetadataResolved = viewModel::onClipMetadataResolved,
-                onMediaDurationResolved = viewModel::onMediaDurationResolved,
                 onMediaPlaybackCompleted = viewModel::onMediaPlaybackCompleted,
                 onMediaPlayerError = viewModel::onMediaPlayerError,
-                onStartDubRecordingCountdown = viewModel::startDubRecordingWithCountdown,
-                onStartDubRecordingImmediate = viewModel::startDubRecordingImmediate,
-                onStopDubRecording = viewModel::stopDubRecording,
-                onMicPermissionDenied = viewModel::onMicPermissionDenied,
                 onOpenExport = viewModel::openExportSheet,
                 onCloseExport = viewModel::closeExportSheet,
                 onSetExportFormat = viewModel::setExportFormat,

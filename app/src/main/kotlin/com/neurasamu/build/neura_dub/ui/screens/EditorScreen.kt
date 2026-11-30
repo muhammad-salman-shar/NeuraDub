@@ -1,12 +1,14 @@
 package com.neurasamu.build.neura_dub.ui.screens
 
-import android.Manifest
-import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -40,6 +42,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
@@ -71,10 +74,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.neurasamu.build.neura_dub.audio.MasterAudioMixerEngine
 import com.neurasamu.build.neura_dub.data.MediaMetadataHelper
 import com.neurasamu.build.neura_dub.media.StudioExportEngine
 import com.neurasamu.build.neura_dub.model.AudioClipItem
@@ -83,16 +86,20 @@ import com.neurasamu.build.neura_dub.model.DockLevel
 import com.neurasamu.build.neura_dub.model.EditSnapshot
 import com.neurasamu.build.neura_dub.model.ExportFormat
 import com.neurasamu.build.neura_dub.model.ExportSettings
+import com.neurasamu.build.neura_dub.model.LiveRecordingState
+import com.neurasamu.build.neura_dub.model.MusicLibraryItem
+import com.neurasamu.build.neura_dub.model.PerfTelemetryState
 import com.neurasamu.build.neura_dub.model.ProjectMode
 import com.neurasamu.build.neura_dub.model.StudioProject
 import com.neurasamu.build.neura_dub.model.VideoClipItem
 import com.neurasamu.build.neura_dub.model.VideoTool
+import com.neurasamu.build.neura_dub.ui.components.AddMusicBottomSheet
 import com.neurasamu.build.neura_dub.ui.components.CanvasToolPanel
 import com.neurasamu.build.neura_dub.ui.components.InAppMediaPickerWindow
 import com.neurasamu.build.neura_dub.ui.components.InShotCenterTimeline
-import com.neurasamu.build.neura_dub.ui.components.StudioAudioTrackPlayer
+import com.neurasamu.build.neura_dub.ui.components.RecordBoothPanel
 import com.neurasamu.build.neura_dub.ui.components.StudioIcons
-import com.neurasamu.build.neura_dub.ui.components.StudioStackedAudioClipPlayer
+import com.neurasamu.build.neura_dub.ui.components.StudioPerfOverlay
 import com.neurasamu.build.neura_dub.ui.components.StudioVideoSurfacePlayer
 import com.neurasamu.build.neura_dub.ui.components.VideoPlaybackController
 import com.neurasamu.build.neura_dub.ui.theme.StudioAmber
@@ -117,20 +124,29 @@ import kotlin.math.sin
 @Composable
 fun EditorScreen(
     project: StudioProject,
+    musicLibrary: List<MusicLibraryItem>,
     dockLevel: DockLevel,
     activeVideoTool: VideoTool?,
     activeAudioTool: AudioTool?,
+    showAddMusicSheet: Boolean,
     selectedVideoClipId: String?,
     isVideoClipSelected: Boolean,
     selectedAudioClipId: String?,
     activeClipIndex: Int,
     isPlayerReady: Boolean,
+    isDspCacheRendering: Boolean,
+    perfTelemetry: PerfTelemetryState,
+    isMicWarmed: Boolean,
+    recordTimerEnabled: Boolean,
+    muteOthersWhileRecording: Boolean,
+    globalSyncOffsetMs: Int,
+    liveRecording: LiveRecordingState,
     countdownSeconds: Int,
     canUndo: Boolean,
     canRedo: Boolean,
     currentTimeMsState: StateFlow<Long>,
     playbackController: VideoPlaybackController,
-    seekTrigger: Int,
+    masterAudioEngine: MasterAudioMixerEngine,
     isPlaying: Boolean,
     isFullscreenPreview: Boolean,
     isRecordingDub: Boolean,
@@ -141,21 +157,20 @@ fun EditorScreen(
     statusBanner: String?,
     onTopLeftBackClick: () -> Unit,
     onDockBackClick: () -> Unit,
+    onTogglePerfOverlay: () -> Unit,
+    onPerfTelemetryTick: (Long?, Long?, Int, Int, Float, Long) -> Unit,
     onPlayerReadyChanged: (Boolean) -> Unit,
     onTapVideoClip: (String) -> Unit,
     onDeselectAllClips: () -> Unit,
     onCommitTrimSnapshot: () -> Unit,
     onLiveTrimVideoClip: (String, Float, Float, Long) -> Unit,
     onToggleMuteActiveVideoClip: () -> Unit,
-    onSetAllVideoClipsVolume: (Float, Boolean) -> Unit,
     onAppendVideoClip: (Uri, String?, Long?) -> Unit,
-    onAddAudioFile: (Uri, String?, Long?) -> Unit,
+    onCloseAddMusicSheet: () -> Unit,
+    onBrowseMusicPicked: (Uri) -> Unit,
+    onUseMusicLibraryItem: (MusicLibraryItem) -> Unit,
     onSelectAudioClip: (String?) -> Unit,
-    onSelectDubTake: (String, Int) -> Unit,
-    onSetMicLatencyOffsetMs: (Int) -> Unit,
     onMoveAudioClip: (String, Float) -> Unit,
-    onSplitSelectedAudioClip: () -> Unit,
-    onDeleteSelectedAudioClip: () -> Unit,
     onOpenVideoEdit: () -> Unit,
     onOpenAudioEdit: () -> Unit,
     onSelectVideoTool: (VideoTool) -> Unit,
@@ -165,9 +180,18 @@ fun EditorScreen(
     onUpdateCanvasTransform: (Float, Float, Float) -> Unit,
     onSetCanvasZoom: (Float) -> Unit,
     onResetCanvasFraming: () -> Unit,
-    onUpdateSelectedVideoClip: ((VideoClipItem) -> VideoClipItem) -> Unit,
     onUpdateSelectedAudioClip: ((AudioClipItem) -> AudioClipItem) -> Unit,
     onToggleSelectedClipEnhanceEngine: () -> Unit,
+    onWarmUpMic: () -> Unit,
+    onReleaseMicWarmUp: () -> Unit,
+    onToggleRecordTimer: () -> Unit,
+    onSetMuteOthersWhileRecording: (Boolean) -> Unit,
+    onSetGlobalSyncOffsetMs: (Int) -> Unit,
+    onStartDubRecordingWithTimer: () -> Unit,
+    onStartDubRecordingImmediate: () -> Unit,
+    onCancelCountdown: () -> Unit,
+    onStopDubRecording: () -> Unit,
+    onMicPermissionDenied: () -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onTogglePlay: () -> Unit,
@@ -177,13 +201,8 @@ fun EditorScreen(
     onAdvanceToClipIndex: (Int) -> Unit,
     onFrameTimeUpdate: (Long) -> Unit,
     onClipMetadataResolved: (String, Long, Int, Int) -> Unit,
-    onMediaDurationResolved: (Long) -> Unit,
     onMediaPlaybackCompleted: () -> Unit,
     onMediaPlayerError: (String) -> Unit,
-    onStartDubRecordingCountdown: () -> Unit,
-    onStartDubRecordingImmediate: () -> Unit,
-    onStopDubRecording: () -> Unit,
-    onMicPermissionDenied: () -> Unit,
     onOpenExport: () -> Unit,
     onCloseExport: () -> Unit,
     onSetExportFormat: (ExportFormat) -> Unit,
@@ -198,7 +217,7 @@ fun EditorScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    var editorMediaPickerMode by remember { mutableStateOf<ProjectMode?>(null) }
+    var showJoinVideoPicker by remember { mutableStateOf(false) }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -213,33 +232,24 @@ fun EditorScreen(
     }
 
     BackHandler {
-        if (editorMediaPickerMode != null) {
-            editorMediaPickerMode = null
+        if (showJoinVideoPicker) {
+            showJoinVideoPicker = false
         } else {
             onDockBackClick()
         }
     }
 
-    val activeEditorPicker = editorMediaPickerMode
-    if (activeEditorPicker != null) {
-        val isVideo = activeEditorPicker == ProjectMode.VIDEO
+    if (showJoinVideoPicker) {
         InAppMediaPickerWindow(
-            isVideoMode = isVideo,
-            title = if (isVideo) "Join Another Video" else "Add Audio to Timeline",
-            showRecordVoiceButton = !isVideo,
-            onDismiss = { editorMediaPickerMode = null },
+            isVideoMode = true,
+            title = "Join Another Video",
+            showRecordVoiceButton = false,
+            onDismiss = { showJoinVideoPicker = false },
             onMediaSelected = { item ->
-                editorMediaPickerMode = null
-                if (isVideo) {
-                    onAppendVideoClip(item.uri, item.title, item.durationMs)
-                } else {
-                    onAddAudioFile(item.uri, item.title, item.durationMs)
-                }
+                showJoinVideoPicker = false
+                onAppendVideoClip(item.uri, item.title, item.durationMs)
             },
-            onRecordVoiceClick = {
-                editorMediaPickerMode = null
-                onSelectAudioTool(AudioTool.RECORD_DUB)
-            }
+            onRecordVoiceClick = {}
         )
         return
     }
@@ -248,49 +258,22 @@ fun EditorScreen(
     val effectiveClips = project.effectiveVideoClips()
     val activeVideoClip = effectiveClips.find { it.id == selectedVideoClipId } ?: effectiveClips.firstOrNull()
 
-    // Lazy background thumbnail extraction (paused while video is playing so playback stays 60fps)
+    // Lazy background thumbnail extraction ONLY when idle (paused during play, record, or proxy build)
     var filmstripThumbs by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
     val uniqueSourceKey = effectiveClips.mapNotNull { it.uriString }.distinct().joinToString("|")
-    LaunchedEffect(uniqueSourceKey, isPlaying) {
-        if (!isPlaying && uniqueSourceKey.isNotBlank() && filmstripThumbs.isEmpty()) {
+    LaunchedEffect(uniqueSourceKey, isPlaying, isRecordingDub, perfTelemetry.isProxyReady) {
+        if (!isPlaying && !isRecordingDub && perfTelemetry.isProxyReady && uniqueSourceKey.isNotBlank() && filmstripThumbs.isEmpty()) {
             filmstripThumbs = withContext(Dispatchers.IO) {
                 MediaMetadataHelper.extractFilmstripThumbnails(context, effectiveClips, totalFrames = 14)
             }
         }
     }
 
-    if (project.mode == ProjectMode.AUDIO_ONLY && !project.mediaUri.isNullOrBlank()) {
-        StudioAudioTrackPlayer(
-            mediaUri = project.mediaUri,
-            baseVolume = activeVideoClip?.volume ?: 1f,
-            isBaseMuted = activeVideoClip?.isMuted ?: false,
-            editState = project.editState,
-            isPlaying = isPlaying,
-            seekTrigger = seekTrigger,
-            getCurrentGlobalTimeMs = { currentTimeMsState.value },
-            onDurationResolved = onMediaDurationResolved,
-            onFrameTimeUpdate = onFrameTimeUpdate,
-            onPlaybackCompleted = onMediaPlaybackCompleted,
-            onPlayerError = onMediaPlayerError
-        )
-    }
-
-    project.editState.audioClips.forEach { audioClip ->
-        androidx.compose.runtime.key(audioClip.id, audioClip.sourcePathOrUri) {
-            StudioStackedAudioClipPlayer(
-                clip = audioClip,
-                baseEditState = project.editState,
-                isPlaying = isPlaying,
-                isRecordingDub = isRecordingDub,
-                seekTrigger = seekTrigger,
-                getCurrentGlobalTimeMs = { currentTimeMsState.value }
-            )
-        }
-    }
-
     val isAudioSection = (dockLevel == DockLevel.AUDIO_TOOLS) ||
         (dockLevel == DockLevel.TOOL_DETAIL && activeAudioTool != null)
     val selectedAudioClip = project.editState.audioClips.find { it.id == selectedAudioClipId }
+
+    val canPlayNow = perfTelemetry.isProxyReady && isPlayerReady && !isDspCacheRendering
 
     Column(
         modifier = Modifier
@@ -303,7 +286,9 @@ fun EditorScreen(
             EditorTopBar(
                 project = project,
                 selectedAudioClip = selectedAudioClip,
+                perfOverlayVisible = perfTelemetry.overlayVisible,
                 onBackClick = onTopLeftBackClick,
+                onTogglePerfOverlay = onTogglePerfOverlay,
                 onExportClick = onOpenExport
             )
         }
@@ -326,7 +311,6 @@ fun EditorScreen(
             }
         }
 
-        // CENTER 60FPS VIDEO STAGE PREVIEW + 3-2-1 COUNTDOWN OVERLAY
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -343,13 +327,17 @@ fun EditorScreen(
                 totalProjectDurMs = totalProjectDurMs,
                 currentTimeMsState = currentTimeMsState,
                 playbackController = playbackController,
+                masterAudioEngine = masterAudioEngine,
                 isPlaying = isPlaying,
                 isRecordingDub = isRecordingDub,
+                isDspCacheRendering = isDspCacheRendering,
+                perfTelemetry = perfTelemetry,
                 countdownSeconds = countdownSeconds,
                 isVideoClipSelected = isVideoClipSelected,
                 isCanvasToolActive = (dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.CANVAS),
                 liveMicAmplitude = liveMicAmplitude,
                 onPlayerReadyChanged = onPlayerReadyChanged,
+                onPerfTelemetryTick = onPerfTelemetryTick,
                 onClipMetadataResolved = onClipMetadataResolved,
                 onCanvasGestureTransform = onUpdateCanvasTransform,
                 onAdvanceToClipIndex = onAdvanceToClipIndex,
@@ -359,14 +347,13 @@ fun EditorScreen(
             )
         }
 
-        // INSHOT TRANSPORT ROW
         InShotTransportBar(
             dockLevel = dockLevel,
             project = project,
             selectedAudioClip = selectedAudioClip,
             isVideoClipSelected = isVideoClipSelected,
             isFullscreenPreview = isFullscreenPreview,
-            isPlayerReady = isPlayerReady,
+            canPlayNow = canPlayNow,
             canUndo = canUndo,
             canRedo = canRedo,
             isPlaying = isPlaying,
@@ -379,7 +366,6 @@ fun EditorScreen(
         )
 
         if (!isFullscreenPreview) {
-            // DUBBING-ONLY TOOLBAR (Canvas, Filter, PIP, Speed, Split, Delete | Record, + Audio, Mixer, Enhance, Split, Delete)
             StudioToolsRibbon(
                 dockLevel = dockLevel,
                 activeVideoTool = activeVideoTool,
@@ -388,31 +374,35 @@ fun EditorScreen(
                 selectedAudioClip = selectedAudioClip,
                 isVideoClipSelected = isVideoClipSelected,
                 project = project,
+                isMicWarmed = isMicWarmed,
                 isRecordingDub = isRecordingDub,
                 countdownSeconds = countdownSeconds,
+                recordTimerEnabled = recordTimerEnabled,
+                muteOthersWhileRecording = muteOthersWhileRecording,
+                globalSyncOffsetMs = globalSyncOffsetMs,
                 onOpenVideoEdit = onOpenVideoEdit,
                 onOpenAudioEdit = onOpenAudioEdit,
                 onSelectVideoTool = onSelectVideoTool,
                 onSelectAudioTool = onSelectAudioTool,
                 onDockBackClick = onDockBackClick,
-                onOpenInAppAudioBrowser = { editorMediaPickerMode = ProjectMode.AUDIO_ONLY },
                 onToggleSelectedClipEnhance = onToggleSelectedClipEnhanceEngine,
-                onSelectDubTake = onSelectDubTake,
-                onSetMicLatencyOffsetMs = onSetMicLatencyOffsetMs,
-                onSetAllVideoClipsVolume = onSetAllVideoClipsVolume,
+                onWarmUpMic = onWarmUpMic,
+                onReleaseMicWarmUp = onReleaseMicWarmUp,
+                onToggleRecordTimer = onToggleRecordTimer,
+                onSetMuteOthersWhileRecording = onSetMuteOthersWhileRecording,
+                onSetGlobalSyncOffsetMs = onSetGlobalSyncOffsetMs,
+                onStartDubRecordingWithTimer = onStartDubRecordingWithTimer,
+                onStartDubRecordingImmediate = onStartDubRecordingImmediate,
+                onCancelCountdown = onCancelCountdown,
+                onStopDubRecording = onStopDubRecording,
+                onMicPermissionDenied = onMicPermissionDenied,
                 onUpdateEdit = onUpdateEdit,
                 onSelectCanvasPreset = onSelectCanvasPreset,
                 onSetCanvasZoom = onSetCanvasZoom,
                 onResetCanvasFraming = onResetCanvasFraming,
-                onUpdateSelectedVideoClip = onUpdateSelectedVideoClip,
-                onUpdateSelectedAudioClip = onUpdateSelectedAudioClip,
-                onStartDubRecordingCountdown = onStartDubRecordingCountdown,
-                onStartDubRecordingImmediate = onStartDubRecordingImmediate,
-                onStopDubRecording = onStopDubRecording,
-                onMicPermissionDenied = onMicPermissionDenied
+                onUpdateSelectedAudioClip = onUpdateSelectedAudioClip
             )
 
-            // INSHOT NON-DESTRUCTIVE CURTAIN / REVEAL CENTER-PLAYHEAD TIMELINE
             InShotCenterTimeline(
                 project = project,
                 totalDurationMs = totalProjectDurMs,
@@ -423,9 +413,10 @@ fun EditorScreen(
                 selectedVideoClipId = activeVideoClip?.id,
                 isVideoClipSelected = isVideoClipSelected,
                 selectedAudioClipId = selectedAudioClipId,
+                liveRecording = liveRecording,
                 onUserScrubTimeMs = onUserScrubTimeMs,
                 onPausePlayback = onPausePlayback,
-                onAppendVideoClick = { editorMediaPickerMode = ProjectMode.VIDEO },
+                onAppendVideoClick = { showJoinVideoPicker = true },
                 onToggleMuteActiveVideoClip = onToggleMuteActiveVideoClip,
                 onTapVideoClip = onTapVideoClip,
                 onDeselectAllClips = onDeselectAllClips,
@@ -435,6 +426,15 @@ fun EditorScreen(
                 onMoveAudioClip = onMoveAudioClip
             )
         }
+    }
+
+    if (showAddMusicSheet) {
+        AddMusicBottomSheet(
+            libraryItems = musicLibrary,
+            onBrowseAudioPicked = onBrowseMusicPicked,
+            onUseMusicItem = onUseMusicLibraryItem,
+            onDismiss = onCloseAddMusicSheet
+        )
     }
 
     if (showExitDialog) {
@@ -509,7 +509,9 @@ fun EditorScreen(
 private fun EditorTopBar(
     project: StudioProject,
     selectedAudioClip: AudioClipItem?,
+    perfOverlayVisible: Boolean,
     onBackClick: () -> Unit,
+    onTogglePerfOverlay: () -> Unit,
     onExportClick: () -> Unit
 ) {
     val activeEnhance = selectedAudioClip?.enhanceEngineEnabled ?: project.editState.enhanceEngineEnabled
@@ -564,7 +566,7 @@ private fun EditorTopBar(
                     )
                     Spacer(modifier = Modifier.width(5.dp))
                     Text(
-                        text = "$clipCount Clip(s) • ${if (activeEnhance) "Enhance DSP: ON" else "Normal Audio"}",
+                        text = "$clipCount Clip(s) • 48kHz Master",
                         style = MaterialTheme.typography.labelSmall,
                         color = TextSecondary,
                         maxLines = 1,
@@ -574,13 +576,32 @@ private fun EditorTopBar(
             }
         }
 
-        Spacer(modifier = Modifier.width(8.dp))
+        Spacer(modifier = Modifier.width(6.dp))
+
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(9.dp))
+                .background(if (perfOverlayVisible) StudioCyan.copy(alpha = 0.22f) else StudioSurfaceElevated)
+                .border(1.dp, if (perfOverlayVisible) StudioCyan else StudioBorder, RoundedCornerShape(9.dp))
+                .clickable(onClick = onTogglePerfOverlay)
+                .padding(horizontal = 8.dp, vertical = 7.dp)
+        ) {
+            Text(
+                text = "PERF",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (perfOverlayVisible) StudioCyan else TextSecondary,
+                fontWeight = FontWeight.Bold,
+                fontSize = 10.sp
+            )
+        }
+
+        Spacer(modifier = Modifier.width(6.dp))
 
         Button(
             onClick = onExportClick,
             shape = RoundedCornerShape(11.dp),
             colors = ButtonDefaults.buttonColors(containerColor = StudioCyan),
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
         ) {
             Icon(
                 imageVector = StudioIcons.ExportUpload,
@@ -606,13 +627,17 @@ private fun StudioStagePreview(
     totalProjectDurMs: Long,
     currentTimeMsState: StateFlow<Long>,
     playbackController: VideoPlaybackController,
+    masterAudioEngine: MasterAudioMixerEngine,
     isPlaying: Boolean,
     isRecordingDub: Boolean,
+    isDspCacheRendering: Boolean,
+    perfTelemetry: PerfTelemetryState,
     countdownSeconds: Int,
     isVideoClipSelected: Boolean,
     isCanvasToolActive: Boolean,
     liveMicAmplitude: Float,
     onPlayerReadyChanged: (Boolean) -> Unit,
+    onPerfTelemetryTick: (Long?, Long?, Int, Int, Float, Long) -> Unit,
     onClipMetadataResolved: (String, Long, Int, Int) -> Unit,
     onCanvasGestureTransform: (Float, Float, Float) -> Unit,
     onAdvanceToClipIndex: (Int) -> Unit,
@@ -653,9 +678,12 @@ private fun StudioStagePreview(
                 canvasAspectRatio = resolvedRatioFloat,
                 editState = state,
                 isPlaying = isPlaying,
+                isProxyReady = perfTelemetry.isProxyReady,
                 playbackController = playbackController,
+                masterAudioEngine = masterAudioEngine,
                 getCurrentGlobalTimeMs = { currentTimeMsState.value },
                 onPlayerReadyChanged = onPlayerReadyChanged,
+                onPerfTelemetryTick = onPerfTelemetryTick,
                 onClipMetadataResolved = onClipMetadataResolved,
                 onCanvasGestureTransform = onCanvasGestureTransform,
                 onAdvanceToClipIndex = onAdvanceToClipIndex,
@@ -666,11 +694,87 @@ private fun StudioStagePreview(
             )
         }
 
+        if (hasRealVideo && !perfTelemetry.isProxyReady) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.78f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth(0.76f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(StudioSurfaceElevated)
+                        .padding(16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Preparing video... ${(perfTelemetry.proxyProgress * 100).roundToInt()}%",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold
+                    )
+                    LinearProgressIndicator(
+                        progress = { perfTelemetry.proxyProgress.coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(3.dp)),
+                        color = StudioCyan,
+                        trackColor = StudioSurfaceHighest
+                    )
+                    Text(
+                        text = "Building 960p CFR 30fps proxy for zero-lag scrub & sync",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary,
+                        fontSize = 10.sp
+                    )
+                }
+            }
+        }
+
+        if (perfTelemetry.overlayVisible) {
+            StudioPerfOverlay(
+                perf = perfTelemetry,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(6.dp)
+                    .fillMaxWidth(0.92f)
+            )
+        }
+
+        if (isDspCacheRendering) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(8.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color.Black.copy(alpha = 0.78f))
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(12.dp),
+                    color = StudioAmber,
+                    strokeWidth = 1.8.dp
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Caching DSP...",
+                    color = StudioAmber,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+
         if (state.pipEnabled && !isAudioOnly) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(8.dp)
+                    .padding(top = if (isDspCacheRendering) 34.dp else 8.dp, end = 8.dp)
                     .size(width = 64.dp, height = 40.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .background(StudioAmber.copy(alpha = 0.25f))
@@ -731,26 +835,35 @@ private fun StudioStagePreview(
             }
         }
 
-        // 3-2-1 Countdown Overlay before Dub Recording starts
+        // Big Animated Scale-Fade 3-2-1 Countdown Overlay on Preview
         if (countdownSeconds > 0) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.65f)),
+                    .background(Color.Black.copy(alpha = 0.62f)),
                 contentAlignment = Alignment.Center
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = countdownSeconds.toString(),
-                        color = StudioAmber,
-                        fontSize = 54.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                    Text(
-                        text = "Get ready to dub...",
-                        color = Color.White,
-                        fontSize = 12.sp
-                    )
+                AnimatedContent(
+                    targetState = countdownSeconds,
+                    transitionSpec = {
+                        (scaleIn(initialScale = 1.45f, animationSpec = tween(260)) + fadeIn(tween(220)))
+                            .togetherWith(fadeOut(tween(150)))
+                    },
+                    label = "CountdownScaleFade"
+                ) { sec ->
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = sec.toString(),
+                            color = StudioAmber,
+                            fontSize = 72.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        Text(
+                            text = "Tap record button to cancel",
+                            color = Color.White.copy(alpha = 0.85f),
+                            fontSize = 11.sp
+                        )
+                    }
                 }
             }
         }
@@ -836,7 +949,7 @@ private fun InShotTransportBar(
     selectedAudioClip: AudioClipItem?,
     isVideoClipSelected: Boolean,
     isFullscreenPreview: Boolean,
-    isPlayerReady: Boolean,
+    canPlayNow: Boolean,
     canUndo: Boolean,
     canRedo: Boolean,
     isPlaying: Boolean,
@@ -916,16 +1029,15 @@ private fun InShotTransportBar(
             }
         }
 
-        // Center: Play / Pause (Shows warm-up spinner until hardware decoder readyState is ready)
         Box(
             modifier = Modifier
                 .size(36.dp)
                 .clip(CircleShape)
-                .background(if (isPlayerReady) Color.White else Color(0xFF5A5A5A))
-                .clickable(enabled = isPlayerReady, onClick = onTogglePlay),
+                .background(if (canPlayNow) Color.White else Color(0xFF5A5A5A))
+                .clickable(enabled = canPlayNow, onClick = onTogglePlay),
             contentAlignment = Alignment.Center
         ) {
-            if (!isPlayerReady) {
+            if (!canPlayNow) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(16.dp),
                     color = Color.White,
@@ -941,7 +1053,6 @@ private fun InShotTransportBar(
             }
         }
 
-        // Right: Vector Keyframe Diamond + Fullscreen Toggle (Zero Emojis)
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -990,28 +1101,33 @@ private fun StudioToolsRibbon(
     selectedAudioClip: AudioClipItem?,
     isVideoClipSelected: Boolean,
     project: StudioProject,
+    isMicWarmed: Boolean,
     isRecordingDub: Boolean,
     countdownSeconds: Int,
+    recordTimerEnabled: Boolean,
+    muteOthersWhileRecording: Boolean,
+    globalSyncOffsetMs: Int,
     onOpenVideoEdit: () -> Unit,
     onOpenAudioEdit: () -> Unit,
     onSelectVideoTool: (VideoTool) -> Unit,
     onSelectAudioTool: (AudioTool) -> Unit,
     onDockBackClick: () -> Unit,
-    onOpenInAppAudioBrowser: () -> Unit,
     onToggleSelectedClipEnhance: () -> Unit,
-    onSelectDubTake: (String, Int) -> Unit,
-    onSetMicLatencyOffsetMs: (Int) -> Unit,
-    onSetAllVideoClipsVolume: (Float, Boolean) -> Unit,
+    onWarmUpMic: () -> Unit,
+    onReleaseMicWarmUp: () -> Unit,
+    onToggleRecordTimer: () -> Unit,
+    onSetMuteOthersWhileRecording: (Boolean) -> Unit,
+    onSetGlobalSyncOffsetMs: (Int) -> Unit,
+    onStartDubRecordingWithTimer: () -> Unit,
+    onStartDubRecordingImmediate: () -> Unit,
+    onCancelCountdown: () -> Unit,
+    onStopDubRecording: () -> Unit,
+    onMicPermissionDenied: () -> Unit,
     onUpdateEdit: ((EditSnapshot) -> EditSnapshot) -> Unit,
     onSelectCanvasPreset: (String, String) -> Unit,
     onSetCanvasZoom: (Float) -> Unit,
     onResetCanvasFraming: () -> Unit,
-    onUpdateSelectedVideoClip: ((VideoClipItem) -> VideoClipItem) -> Unit,
-    onUpdateSelectedAudioClip: ((AudioClipItem) -> AudioClipItem) -> Unit,
-    onStartDubRecordingCountdown: () -> Unit,
-    onStartDubRecordingImmediate: () -> Unit,
-    onStopDubRecording: () -> Unit,
-    onMicPermissionDenied: () -> Unit
+    onUpdateSelectedAudioClip: ((AudioClipItem) -> AudioClipItem) -> Unit
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -1036,7 +1152,7 @@ private fun StudioToolsRibbon(
                     RootDockButton(
                         modifier = Modifier.weight(1f),
                         title = "Audio Edit",
-                        subtitle = "Record Dub, Mixer, Split & Delete",
+                        subtitle = "Music, Record, Volume, Split & EQ",
                         icon = StudioIcons.MicStudio,
                         accent = StudioAmber,
                         onClick = onOpenAudioEdit
@@ -1071,6 +1187,7 @@ private fun StudioToolsRibbon(
                 }
             }
 
+            // EXACT AUDIO MODE TOOLBAR: [Music] [Record] | [Edit] [Volume] [Split] [Delete] [Speed] [EQ] [Copy] [Duplicate]
             DockLevel.AUDIO_TOOLS -> {
                 val hasSelectedAudio = selectedAudioClip != null
                 LazyRow(
@@ -1078,32 +1195,64 @@ private fun StudioToolsRibbon(
                         .fillMaxWidth()
                         .padding(vertical = 6.dp),
                     contentPadding = PaddingValues(horizontal = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    items(AudioTool.entries) { tool ->
-                        val enabled = when (tool) {
-                            AudioTool.SPLIT, AudioTool.DELETE -> hasSelectedAudio
-                            else -> true
-                        }
-                        val tint = when (tool) {
-                            AudioTool.RECORD_DUB -> StudioAmber
-                            AudioTool.ADD_AUDIO -> StudioCyan
-                            AudioTool.DELETE -> if (hasSelectedAudio) StudioRose else Color(0xFF555555)
-                            AudioTool.SPLIT -> if (hasSelectedAudio) StudioCyan else Color(0xFF555555)
+                    // Always-active creation tools: [Music] [Record]
+                    item {
+                        ToolOptionTile(
+                            title = AudioTool.MUSIC.title,
+                            icon = audioToolIcon(AudioTool.MUSIC),
+                            accent = StudioCyan,
+                            enabled = true,
+                            onClick = { onSelectAudioTool(AudioTool.MUSIC) }
+                        )
+                    }
+                    item {
+                        ToolOptionTile(
+                            title = AudioTool.RECORD.title,
+                            icon = audioToolIcon(AudioTool.RECORD),
+                            accent = StudioRose,
+                            enabled = true,
+                            onClick = { onSelectAudioTool(AudioTool.RECORD) }
+                        )
+                    }
+
+                    // Visual divider between creation tools and clip tools
+                    item {
+                        Box(
+                            modifier = Modifier
+                                .padding(horizontal = 2.dp)
+                                .width(1.dp)
+                                .height(32.dp)
+                                .background(Color(0xFF3A3A3A))
+                        )
+                    }
+
+                    // Clip-dependent tools (grey/disabled until a clip is selected)
+                    val clipTools = listOf(
+                        AudioTool.EDIT,
+                        AudioTool.VOLUME,
+                        AudioTool.SPLIT,
+                        AudioTool.DELETE,
+                        AudioTool.SPEED,
+                        AudioTool.EQ,
+                        AudioTool.COPY,
+                        AudioTool.DUPLICATE
+                    )
+                    items(clipTools) { tool ->
+                        val tint = when {
+                            !hasSelectedAudio -> Color(0xFF555555)
+                            tool == AudioTool.DELETE -> StudioRose
+                            tool == AudioTool.SPLIT -> StudioCyan
                             else -> Color.White
                         }
                         ToolOptionTile(
                             title = tool.title,
                             icon = audioToolIcon(tool),
                             accent = tint,
-                            enabled = enabled,
-                            onClick = {
-                                if (tool == AudioTool.ADD_AUDIO) {
-                                    onOpenInAppAudioBrowser()
-                                } else {
-                                    onSelectAudioTool(tool)
-                                }
-                            }
+                            enabled = hasSelectedAudio,
+                            onClick = { onSelectAudioTool(tool) }
                         )
                     }
                 }
@@ -1129,21 +1278,26 @@ private fun StudioToolsRibbon(
                     } else if (activeAudioTool != null) {
                         AudioToolDetailPanel(
                             tool = activeAudioTool,
-                            state = project.editState,
                             selectedClip = selectedAudioClip,
-                            baseVideoClip = activeVideoClip,
+                            isMicWarmed = isMicWarmed,
                             isRecordingDub = isRecordingDub,
                             countdownSeconds = countdownSeconds,
-                            onUpdateEdit = onUpdateEdit,
-                            onUpdateSelectedClip = onUpdateSelectedAudioClip,
-                            onSetAllVideoClipsVolume = onSetAllVideoClipsVolume,
-                            onToggleSelectedClipEnhance = onToggleSelectedClipEnhance,
-                            onSelectDubTake = onSelectDubTake,
-                            onSetMicLatencyOffsetMs = onSetMicLatencyOffsetMs,
-                            onStartDubRecordingCountdown = onStartDubRecordingCountdown,
+                            recordTimerEnabled = recordTimerEnabled,
+                            muteOthersWhileRecording = muteOthersWhileRecording,
+                            globalSyncOffsetMs = globalSyncOffsetMs,
+                            onWarmUpMic = onWarmUpMic,
+                            onReleaseMicWarmUp = onReleaseMicWarmUp,
+                            onToggleRecordTimer = onToggleRecordTimer,
+                            onSetMuteOthersWhileRecording = onSetMuteOthersWhileRecording,
+                            onSetGlobalSyncOffsetMs = onSetGlobalSyncOffsetMs,
+                            onStartDubRecordingWithTimer = onStartDubRecordingWithTimer,
                             onStartDubRecordingImmediate = onStartDubRecordingImmediate,
+                            onCancelCountdown = onCancelCountdown,
                             onStopDubRecording = onStopDubRecording,
-                            onMicPermissionDenied = onMicPermissionDenied
+                            onMicPermissionDenied = onMicPermissionDenied,
+                            onClosePanel = onDockBackClick,
+                            onToggleSelectedClipEnhance = onToggleSelectedClipEnhance,
+                            onUpdateSelectedClip = onUpdateSelectedAudioClip
                         )
                     }
                 }
@@ -1212,7 +1366,7 @@ private fun ToolOptionTile(
 ) {
     Column(
         modifier = Modifier
-            .width(74.dp)
+            .width(68.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(Color(0xFF282828))
             .clickable(enabled = enabled, onClick = onClick)
@@ -1332,242 +1486,182 @@ private fun VideoToolDetailPanel(
 @Composable
 private fun AudioToolDetailPanel(
     tool: AudioTool,
-    state: EditSnapshot,
     selectedClip: AudioClipItem?,
-    baseVideoClip: VideoClipItem?,
+    isMicWarmed: Boolean,
     isRecordingDub: Boolean,
     countdownSeconds: Int,
-    onUpdateEdit: ((EditSnapshot) -> EditSnapshot) -> Unit,
-    onUpdateSelectedClip: ((AudioClipItem) -> AudioClipItem) -> Unit,
-    onSetAllVideoClipsVolume: (Float, Boolean) -> Unit,
-    onToggleSelectedClipEnhance: () -> Unit,
-    onSelectDubTake: (String, Int) -> Unit,
-    onSetMicLatencyOffsetMs: (Int) -> Unit,
-    onStartDubRecordingCountdown: () -> Unit,
+    recordTimerEnabled: Boolean,
+    muteOthersWhileRecording: Boolean,
+    globalSyncOffsetMs: Int,
+    onWarmUpMic: () -> Unit,
+    onReleaseMicWarmUp: () -> Unit,
+    onToggleRecordTimer: () -> Unit,
+    onSetMuteOthersWhileRecording: (Boolean) -> Unit,
+    onSetGlobalSyncOffsetMs: (Int) -> Unit,
+    onStartDubRecordingWithTimer: () -> Unit,
     onStartDubRecordingImmediate: () -> Unit,
+    onCancelCountdown: () -> Unit,
     onStopDubRecording: () -> Unit,
-    onMicPermissionDenied: () -> Unit
+    onMicPermissionDenied: () -> Unit,
+    onClosePanel: () -> Unit,
+    onToggleSelectedClipEnhance: () -> Unit,
+    onUpdateSelectedClip: ((AudioClipItem) -> AudioClipItem) -> Unit
 ) {
-    val context = LocalContext.current
-    var pendingCountdownStart by remember { mutableStateOf(false) }
-
-    val micPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) {
-            if (pendingCountdownStart) {
-                pendingCountdownStart = false
-                onStartDubRecordingCountdown()
-            }
-        } else {
-            pendingCountdownStart = false
-            onMicPermissionDenied()
+    when (tool) {
+        AudioTool.RECORD -> {
+            RecordBoothPanel(
+                isMicWarmed = isMicWarmed,
+                isRecording = isRecordingDub,
+                countdownSeconds = countdownSeconds,
+                timerEnabled = recordTimerEnabled,
+                muteOthersWhileRecording = muteOthersWhileRecording,
+                syncOffsetMs = globalSyncOffsetMs,
+                onWarmUpMic = onWarmUpMic,
+                onReleaseMicWarmUp = onReleaseMicWarmUp,
+                onToggleTimer = onToggleRecordTimer,
+                onToggleMuteOthers = onSetMuteOthersWhileRecording,
+                onSetSyncOffsetMs = onSetGlobalSyncOffsetMs,
+                onStartRecordingImmediate = onStartDubRecordingImmediate,
+                onStartRecordingWithTimer = onStartDubRecordingWithTimer,
+                onCancelCountdown = onCancelCountdown,
+                onStopRecording = onStopDubRecording,
+                onPermissionDeniedBanner = onMicPermissionDenied,
+                onClosePanel = onClosePanel
+            )
         }
-    }
 
-    fun hasMicPermission(): Boolean {
-        return ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.RECORD_AUDIO
-        ) == PackageManager.PERMISSION_GRANTED
-    }
-
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        when (tool) {
-            AudioTool.RECORD_DUB, AudioTool.ADD_AUDIO -> {
-                // Headphones acoustic isolation hint (Zero Emojis — Vector Headphones Icon)
+        AudioTool.EDIT -> {
+            val clip = selectedClip ?: return
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(StudioCyan.copy(alpha = 0.12f))
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(StudioSurfaceElevated)
+                        .border(1.dp, if (clip.enhanceEngineEnabled) StudioAmber.copy(alpha = 0.5f) else StudioBorder, RoundedCornerShape(10.dp))
+                        .clickable(onClick = onToggleSelectedClipEnhance)
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Icon(
-                        imageVector = StudioIcons.Headphones,
-                        contentDescription = "Headphones Hint",
-                        tint = StudioCyan,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Use wired or Bluetooth headphones so video audio does not leak into mic",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = StudioCyan,
-                        fontSize = 10.sp
+                        text = if (clip.enhanceEngineEnabled) "Enhance DSP: ON" else "Normal Raw Audio",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (clip.enhanceEngineEnabled) StudioAmber else TextPrimary,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Switch(
+                        checked = clip.enhanceEngineEnabled,
+                        onCheckedChange = { onToggleSelectedClipEnhance() },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = StudioBg,
+                            checkedTrackColor = StudioAmber
+                        )
                     )
                 }
 
-                // Multi-Take Chooser if multiple takes were recorded at this spot
-                if (selectedClip != null && selectedClip.takes.size > 1) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Takes:",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = TextSecondary
-                        )
-                        selectedClip.takes.forEachIndexed { idx, take ->
-                            ChoiceChipPill(
-                                label = take.label,
-                                selected = selectedClip.activeTakeIndex == idx,
-                                accent = StudioAmber,
-                                onClick = { onSelectDubTake(selectedClip.id, idx) }
-                            )
-                        }
-                    }
-                }
-
-                // Record Controls: 3-2-1 Countdown Record | Hold to Dub
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Button(
-                        onClick = {
-                            if (isRecordingDub) {
-                                onStopDubRecording()
-                            } else if (hasMicPermission()) {
-                                onStartDubRecordingCountdown()
-                            } else {
-                                pendingCountdownStart = true
-                                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                            }
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(42.dp),
-                        shape = RoundedCornerShape(11.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (isRecordingDub) StudioRose else StudioSurfaceHighest
-                        )
-                    ) {
-                        Icon(
-                            imageVector = StudioIcons.MicStudio,
-                            contentDescription = "Record with Countdown",
-                            tint = if (isRecordingDub) Color.White else StudioAmber,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = when {
-                                isRecordingDub -> "Stop Rec"
-                                countdownSeconds > 0 -> "Starting ($countdownSeconds)..."
-                                else -> "3-2-1 Record"
-                            },
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (isRecordingDub) Color.White else TextPrimary,
-                            fontWeight = FontWeight.Bold
+                    Column(modifier = Modifier.weight(1f)) {
+                        StudioSliderRow(
+                            label = "Fade In (${String.format("%.1fs", clip.fadeInSec)})",
+                            value = clip.fadeInSec,
+                            range = 0f..3f,
+                            accent = StudioCyan,
+                            onValueChange = { v -> onUpdateSelectedClip { it.copy(fadeInSec = v) } }
                         )
                     }
-
-                    Box(
-                        modifier = Modifier
-                            .weight(1.1f)
-                            .height(42.dp)
-                            .clip(RoundedCornerShape(11.dp))
-                            .background(if (isRecordingDub) StudioRose else StudioAmber)
-                            .pointerInput(Unit) {
-                                detectTapGestures(
-                                    onPress = {
-                                        if (!hasMicPermission()) {
-                                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                            return@detectTapGestures
-                                        }
-                                        onStartDubRecordingImmediate()
-                                        try {
-                                            tryAwaitRelease()
-                                        } finally {
-                                            onStopDubRecording()
-                                        }
-                                    }
-                                )
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = StudioIcons.Waveform,
-                                contentDescription = "Hold to Dub",
-                                tint = if (isRecordingDub) Color.White else StudioBg,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = if (isRecordingDub) "Release to Save" else "Hold to Dub",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (isRecordingDub) Color.White else StudioBg,
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                        }
+                    Column(modifier = Modifier.weight(1f)) {
+                        StudioSliderRow(
+                            label = "Fade Out (${String.format("%.1fs", clip.fadeOutSec)})",
+                            value = clip.fadeOutSec,
+                            range = 0f..3f,
+                            accent = StudioCyan,
+                            onValueChange = { v -> onUpdateSelectedClip { it.copy(fadeOutSec = v) } }
+                        )
                     }
                 }
-
-                // Bluetooth Sync Latency Compensation Slider (-300ms to +300ms)
-                StudioSliderRow(
-                    label = "Mic / Bluetooth Sync Offset (${state.micLatencyOffsetMs} ms)",
-                    value = state.micLatencyOffsetMs.toFloat(),
-                    range = -300f..300f,
-                    accent = StudioCyan,
-                    onValueChange = { v -> onSetMicLatencyOffsetMs(v.roundToInt()) }
-                )
             }
+        }
 
-            AudioTool.MIXER -> {
-                val origVol = baseVideoClip?.volume ?: 1f
-                val origMuted = baseVideoClip?.isMuted ?: false
-                val targetDub = selectedClip ?: state.audioClips.lastOrNull()
-                val dubVol = targetDub?.volume ?: 1f
-                val dubMuted = targetDub?.isMuted ?: false
-
-                // 1. Original Video Audio Volume + 1-Tap Mute Original
+        AudioTool.VOLUME -> {
+            val clip = selectedClip ?: return
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Original Audio: ${if (origMuted) "MUTED" else "${(origVol * 100).roundToInt()}%"}",
+                        text = "${clip.title} • ${if (clip.isMuted) "MUTED" else "${(clip.volume * 100).roundToInt()}%"}",
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (origMuted) StudioRose else TextPrimary,
+                        color = if (clip.isMuted) StudioRose else TextPrimary,
                         fontWeight = FontWeight.Bold
                     )
                     Button(
                         onClick = {
-                            val nextMute = !origMuted
-                            onSetAllVideoClipsVolume(if (!nextMute && origVol <= 0.01f) 1.0f else origVol, nextMute)
+                            onUpdateSelectedClip {
+                                val nextMute = !it.isMuted
+                                it.copy(isMuted = nextMute, volume = if (!nextMute && it.volume <= 0.01f) 1.0f else it.volume)
+                            }
                         },
                         shape = RoundedCornerShape(8.dp),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 3.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = if (origMuted) StudioRose else StudioSurfaceHighest
+                            containerColor = if (clip.isMuted) StudioRose else StudioSurfaceHighest
                         )
                     ) {
                         Icon(
-                            imageVector = if (origMuted) StudioIcons.VolumeOff else StudioIcons.VolumeOn,
-                            contentDescription = "Mute Original",
+                            imageVector = if (clip.isMuted) StudioIcons.VolumeOff else StudioIcons.VolumeOn,
+                            contentDescription = "Mute",
                             tint = Color.White,
                             modifier = Modifier.size(14.dp)
                         )
                         Spacer(modifier = Modifier.width(5.dp))
-                        Text(
-                            text = if (origMuted) "Unmute Original" else "Mute Original",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White
-                        )
+                        Text(if (clip.isMuted) "Unmute" else "Mute", style = MaterialTheme.typography.labelSmall, color = Color.White)
                     }
                 }
                 Slider(
-                    value = if (origMuted) 0f else origVol.coerceIn(0f, 2f),
-                    onValueChange = { v -> onSetAllVideoClipsVolume(v, v <= 0.01f) },
+                    value = if (clip.isMuted) 0f else clip.volume.coerceIn(0f, 2f),
+                    onValueChange = { v -> onUpdateSelectedClip { it.copy(volume = v, isMuted = v <= 0.01f) } },
                     valueRange = 0f..2f,
+                    modifier = Modifier.height(26.dp),
+                    colors = SliderDefaults.colors(
+                        thumbColor = StudioAmber,
+                        activeTrackColor = StudioAmber,
+                        inactiveTrackColor = StudioSurfaceHighest
+                    )
+                )
+            }
+        }
+
+        AudioTool.SPEED -> {
+            val clip = selectedClip ?: return
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Speed: ${String.format("%.2fx", clip.speed)}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TextPrimary,
+                        fontWeight = FontWeight.Bold
+                    )
+                    ChoiceChipPill(
+                        label = if (clip.keepPitch) "Keep Pitch: ON" else "Keep Pitch: OFF",
+                        selected = clip.keepPitch,
+                        accent = StudioCyan,
+                        onClick = { onUpdateSelectedClip { it.copy(keepPitch = !it.keepPitch) } }
+                    )
+                }
+                Slider(
+                    value = clip.speed.coerceIn(0.5f, 2.0f),
+                    onValueChange = { v -> onUpdateSelectedClip { it.copy(speed = v) } },
+                    valueRange = 0.5f..2.0f,
                     modifier = Modifier.height(26.dp),
                     colors = SliderDefaults.colors(
                         thumbColor = StudioCyan,
@@ -1575,92 +1669,30 @@ private fun AudioToolDetailPanel(
                         inactiveTrackColor = StudioSurfaceHighest
                     )
                 )
-
-                // 2. Dubbed Voice Volume Slider + Auto-Ducking
-                if (targetDub != null) {
-                    StudioSliderRow(
-                        label = "Dub Voice (${targetDub.title}): ${if (dubMuted) "MUTED" else "${(dubVol * 100).roundToInt()}%"}",
-                        value = if (dubMuted) 0f else dubVol.coerceIn(0f, 2f),
-                        range = 0f..2f,
-                        accent = StudioAmber,
-                        onValueChange = { v -> onUpdateSelectedClip { it.copy(volume = v, isMuted = v <= 0.01f) } }
-                    )
-                }
-
-                StudioSliderRow(
-                    label = "Smart Auto-Duck BGM (${(state.autoDucking * 100).roundToInt()}%)",
-                    value = state.autoDucking,
-                    range = 0f..1f,
-                    accent = StudioAmber,
-                    onValueChange = { v -> onUpdateEdit { it.copy(autoDucking = v) } }
-                )
             }
+        }
 
-            AudioTool.ENHANCE -> {
-                val activeEnhance = selectedClip?.enhanceEngineEnabled ?: state.enhanceEngineEnabled
-                val gate = selectedClip?.noiseGate ?: state.noiseGate
-                val pitch = selectedClip?.pitchSemitones ?: state.pitchSemitones
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(StudioSurfaceElevated)
-                        .border(1.dp, if (activeEnhance) StudioAmber.copy(alpha = 0.5f) else StudioBorder, RoundedCornerShape(10.dp))
-                        .clickable(onClick = onToggleSelectedClipEnhance)
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = if (activeEnhance) "Studio Enhance DSP: ON" else "Normal Raw Audio",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (activeEnhance) StudioAmber else TextPrimary,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Switch(
-                        checked = activeEnhance,
-                        onCheckedChange = { onToggleSelectedClipEnhance() },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = StudioBg,
-                            checkedTrackColor = StudioAmber,
-                            uncheckedThumbColor = TextSecondary,
-                            uncheckedTrackColor = StudioSurfaceHighest
-                        )
-                    )
-                }
-
+        AudioTool.EQ -> {
+            val clip = selectedClip ?: return
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 StudioSliderRow(
-                    label = "Noise Gate (${(gate * 100).roundToInt()}%)",
-                    value = gate,
-                    range = 0f..1f,
-                    accent = StudioAmber,
-                    onValueChange = { v ->
-                        if (selectedClip != null) {
-                            onUpdateSelectedClip { it.copy(noiseGate = v, enhanceEngineEnabled = true) }
-                        } else {
-                            onUpdateEdit { it.copy(noiseGate = v, enhanceEngineEnabled = true) }
-                        }
-                    }
-                )
-
-                StudioSliderRow(
-                    label = "Voice Pitch Shift (${pitch.roundToInt()} st)",
-                    value = pitch,
+                    label = "Bass Boost (${clip.eqBass.roundToInt()} dB)",
+                    value = clip.eqBass,
                     range = -12f..12f,
                     accent = StudioAmber,
-                    onValueChange = { v ->
-                        if (selectedClip != null) {
-                            onUpdateSelectedClip { it.copy(pitchSemitones = v, enhanceEngineEnabled = true) }
-                        } else {
-                            onUpdateEdit { it.copy(pitchSemitones = v, enhanceEngineEnabled = true) }
-                        }
-                    }
+                    onValueChange = { v -> onUpdateSelectedClip { it.copy(eqBass = v, enhanceEngineEnabled = true) } }
+                )
+                StudioSliderRow(
+                    label = "Vocal Presence (${clip.eqPresence.roundToInt()} dB) • Pitch (${clip.pitchSemitones.roundToInt()} st)",
+                    value = clip.pitchSemitones,
+                    range = -12f..12f,
+                    accent = StudioCyan,
+                    onValueChange = { v -> onUpdateSelectedClip { it.copy(pitchSemitones = v, enhanceEngineEnabled = true) } }
                 )
             }
-
-            else -> {}
         }
+
+        else -> {}
     }
 }
 
@@ -2006,10 +2038,14 @@ private fun videoToolIcon(tool: VideoTool): ImageVector = when (tool) {
 }
 
 private fun audioToolIcon(tool: AudioTool): ImageVector = when (tool) {
-    AudioTool.RECORD_DUB -> StudioIcons.MicStudio
-    AudioTool.ADD_AUDIO -> StudioIcons.Waveform
-    AudioTool.MIXER -> StudioIcons.VolumeOn
-    AudioTool.ENHANCE -> StudioIcons.Sliders
+    AudioTool.MUSIC -> StudioIcons.Waveform
+    AudioTool.RECORD -> StudioIcons.MicStudio
+    AudioTool.EDIT -> StudioIcons.Sliders
+    AudioTool.VOLUME -> StudioIcons.VolumeOn
     AudioTool.SPLIT -> StudioIcons.Scissors
     AudioTool.DELETE -> StudioIcons.Trash
+    AudioTool.SPEED -> StudioIcons.SpeedGauge
+    AudioTool.EQ -> StudioIcons.Sliders
+    AudioTool.COPY -> StudioIcons.Copy
+    AudioTool.DUPLICATE -> StudioIcons.Duplicate
 }

@@ -1,20 +1,288 @@
 package com.neurasamu.build.neura_dub.audio
 
 import android.content.Context
+import android.media.AudioFormat
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.net.Uri
+import android.os.Build
+import com.neurasamu.build.neura_dub.model.AudioClipItem
 import com.neurasamu.build.neura_dub.model.EditSnapshot
+import com.neurasamu.build.neura_dub.model.VideoClipItem
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.pow
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.math.tanh
 
+/**
+ * Single Source of Truth 48kHz Stereo Float32 DSP & Render-Once Cache Engine.
+ * Both real-time preview (MasterAudioMixerEngine) and final export (StudioExportEngine)
+ * call buildClipGraph() and consume the exact same cached FloatArray buffers.
+ */
 object StudioDspEngine {
 
+    const val MASTER_SAMPLE_RATE = 48000
+    const val MASTER_CHANNELS = 2
+    private const val TIMEOUT_US = 10_000L
+
+    // 10-Band Studio Graphic EQ Center Frequencies (Hz)
+    val EQ_10_FREQS = floatArrayOf(
+        31f, 62f, 125f, 250f, 500f, 1000f, 2000f, 4000f, 8000f, 16000f
+    )
+
+    // In-memory LRU-style Render-Once Cache (key -> interleaved 48kHz stereo FloatArray)
+    private val renderOnceCache = ConcurrentHashMap<String, FloatArray>()
+
+    fun clearCache() {
+        renderOnceCache.clear()
+    }
+
+    /**
+     * Renders or retrieves cached 48kHz Stereo Float32 buffer for ANY AudioClipItem (MUSIC or RECORD).
+     */
+    fun getOrRenderAudioClip48kStereo(
+        context: Context,
+        clip: AudioClipItem,
+        globalSnapshot: EditSnapshot
+    ): FloatArray? {
+        val sig = listOf(
+            "audio",
+            clip.id,
+            clip.sourcePathOrUri,
+            clip.isUri,
+            clip.trimStartRatio,
+            clip.trimEndRatio,
+            clip.speed,
+            clip.keepPitch,
+            clip.pitchSemitones,
+            clip.enhanceEngineEnabled,
+            clip.noiseGate,
+            clip.deReverb,
+            clip.eqBass,
+            clip.eqPresence,
+            clip.eqBands.joinToString(","),
+            clip.compressorDrive,
+            clip.fadeInSec,
+            clip.fadeOutSec
+        ).joinToString("|")
+
+        renderOnceCache[sig]?.let { return it }
+
+        val raw48k = if (clip.isUri) {
+            decodeUriTo48kStereoFloat(
+                context = context,
+                uri = Uri.parse(clip.sourcePathOrUri),
+                trimStartRatio = clip.trimStartRatio,
+                trimEndRatio = clip.trimEndRatio,
+                totalDurationMs = clip.durationMs
+            )
+        } else {
+            readWavFileTo48kStereoFloat(
+                wavFile = File(clip.sourcePathOrUri),
+                trimStartRatio = clip.trimStartRatio,
+                trimEndRatio = clip.trimEndRatio
+            )
+        } ?: return null
+
+        val processed = buildClipGraph(
+            interleaved48kStereo = raw48k,
+            speed = clip.speed,
+            keepPitch = clip.keepPitch,
+            pitchSemitones = if (clip.enhanceEngineEnabled) clip.pitchSemitones else 0f,
+            enhanceEnabled = clip.enhanceEngineEnabled,
+            noiseGate = clip.noiseGate,
+            deReverb = clip.deReverb,
+            eqBass = clip.eqBass,
+            eqPresence = clip.eqPresence,
+            eq10Bands = clip.eqBands,
+            compressorDrive = clip.compressorDrive,
+            fadeInSec = clip.fadeInSec,
+            fadeOutSec = clip.fadeOutSec
+        )
+
+        if (renderOnceCache.size > 32) {
+            renderOnceCache.clear()
+        }
+        renderOnceCache[sig] = processed
+        return processed
+    }
+
+    /**
+     * Renders or retrieves cached 48kHz Stereo Float32 buffer for a VideoClipItem's original audio.
+     */
+    fun getOrRenderVideoClipAudio48kStereo(
+        context: Context,
+        clip: VideoClipItem,
+        globalSpeed: Float
+    ): FloatArray? {
+        val uriStr = clip.uriString ?: return null
+        val effSpeed = (clip.speed * globalSpeed).coerceIn(0.25f, 4.0f)
+        val sig = listOf(
+            "video",
+            clip.id,
+            uriStr,
+            clip.trimStartRatio,
+            clip.trimEndRatio,
+            effSpeed,
+            clip.keepPitch,
+            clip.pitchSemitones,
+            clip.eqBands.joinToString(","),
+            clip.fadeInSec,
+            clip.fadeOutSec
+        ).joinToString("|")
+
+        renderOnceCache[sig]?.let { return it }
+
+        val raw48k = decodeUriTo48kStereoFloat(
+            context = context,
+            uri = Uri.parse(uriStr),
+            trimStartRatio = clip.trimStartRatio,
+            trimEndRatio = clip.trimEndRatio,
+            totalDurationMs = clip.durationMs
+        ) ?: return null
+
+        val processed = buildClipGraph(
+            interleaved48kStereo = raw48k,
+            speed = effSpeed,
+            keepPitch = clip.keepPitch,
+            pitchSemitones = clip.pitchSemitones,
+            enhanceEnabled = false,
+            noiseGate = 0f,
+            deReverb = 0f,
+            eqBass = 0f,
+            eqPresence = 0f,
+            eq10Bands = clip.eqBands,
+            compressorDrive = 0f,
+            fadeInSec = clip.fadeInSec,
+            fadeOutSec = clip.fadeOutSec
+        )
+
+        if (renderOnceCache.size > 32) {
+            renderOnceCache.clear()
+        }
+        renderOnceCache[sig] = processed
+        return processed
+    }
+
+    /**
+     * Unified Clip DSP Signal Graph (48,000 Hz Stereo Float32):
+     * Source -> Time-Stretch (WSOLA Keep-Pitch or Resample) -> Pitch Shift ->
+     * Noise Gate / De-Reverb -> 10-Band EQ -> Compressor -> Fade-In / Fade-Out Envelope.
+     */
+    fun buildClipGraph(
+        interleaved48kStereo: FloatArray,
+        speed: Float = 1.0f,
+        keepPitch: Boolean = true,
+        pitchSemitones: Float = 0f,
+        enhanceEnabled: Boolean = false,
+        noiseGate: Float = 0f,
+        deReverb: Float = 0f,
+        eqBass: Float = 0f,
+        eqPresence: Float = 0f,
+        eq10Bands: List<Float> = emptyList(),
+        compressorDrive: Float = 0f,
+        fadeInSec: Float = 0f,
+        fadeOutSec: Float = 0f
+    ): FloatArray {
+        val inFrames = interleaved48kStereo.size / MASTER_CHANNELS
+        if (inFrames <= 4) return interleaved48kStereo
+
+        var left = FloatArray(inFrames) { i -> interleaved48kStereo[i * 2] }
+        var right = FloatArray(inFrames) { i -> interleaved48kStereo[i * 2 + 1] }
+
+        // 1. Speed & Keep-Pitch Processing
+        val safeSpeed = speed.coerceIn(0.25f, 4.0f)
+        if (abs(safeSpeed - 1.0f) > 0.01f) {
+            if (keepPitch) {
+                left = timeStretchWsola(left, safeSpeed)
+                right = timeStretchWsola(right, safeSpeed)
+            } else {
+                left = resampleLinear(left, safeSpeed)
+                right = resampleLinear(right, safeSpeed)
+            }
+        }
+
+        // 2. Duration-Preserving Pitch Shift (Semitones)
+        if (abs(pitchSemitones) >= 0.15f) {
+            val clampedSt = pitchSemitones.coerceIn(-12f, 12f)
+            left = pitchShiftPreserveDuration(left, clampedSt)
+            right = pitchShiftPreserveDuration(right, clampedSt)
+        }
+
+        // 3. Noise Gate & Room De-Reverb (when Enhance DSP is enabled)
+        if (enhanceEnabled && (noiseGate > 0.01f || deReverb > 0.01f)) {
+            applyNoiseGateAndDeReverb(left, noiseGate, deReverb)
+            applyNoiseGateAndDeReverb(right, noiseGate, deReverb)
+        }
+
+        // 4. 10-Band Studio Graphic EQ + Legacy Bass/Presence Shelves
+        val bands = FloatArray(10) { idx -> eq10Bands.getOrNull(idx) ?: 0f }
+        if (enhanceEnabled) {
+            bands[1] += eqBass * 0.65f
+            bands[2] += eqBass * 0.35f
+            bands[7] += eqPresence * 0.65f
+            bands[8] += eqPresence * 0.35f
+        }
+        for (b in 0 until 10) {
+            val gainDb = bands[b].coerceIn(-15f, 15f)
+            if (abs(gainDb) >= 0.15f) {
+                val fL = BiquadFilter.peaking(MASTER_SAMPLE_RATE.toFloat(), EQ_10_FREQS[b], 1.4f, gainDb)
+                val fR = BiquadFilter.peaking(MASTER_SAMPLE_RATE.toFloat(), EQ_10_FREQS[b], 1.4f, gainDb)
+                for (i in left.indices) {
+                    left[i] = fL.process(left[i])
+                    right[i] = fR.process(right[i])
+                }
+            }
+        }
+
+        // 5. Studio Vocal Compressor (when Enhance DSP is enabled)
+        if (enhanceEnabled && compressorDrive > 0.02f) {
+            applyStudioCompressor(left, compressorDrive.coerceIn(0f, 1f))
+            applyStudioCompressor(right, compressorDrive.coerceIn(0f, 1f))
+        }
+
+        // 6. Smooth Fade-In & Fade-Out Envelope
+        val outFrames = left.size
+        val fadeInFrames = (fadeInSec.coerceAtLeast(0f) * MASTER_SAMPLE_RATE).toInt().coerceIn(0, outFrames / 2)
+        val fadeOutFrames = (fadeOutSec.coerceAtLeast(0f) * MASTER_SAMPLE_RATE).toInt().coerceIn(0, outFrames / 2)
+        for (i in 0 until fadeInFrames) {
+            val env = i.toFloat() / max(1, fadeInFrames)
+            left[i] *= env
+            right[i] *= env
+        }
+        for (i in 0 until fadeOutFrames) {
+            val idx = outFrames - 1 - i
+            if (idx in 0 until outFrames) {
+                val env = i.toFloat() / max(1, fadeOutFrames)
+                left[idx] *= env
+                right[idx] *= env
+            }
+        }
+
+        val outInterleaved = FloatArray(outFrames * MASTER_CHANNELS)
+        for (i in 0 until outFrames) {
+            outInterleaved[i * 2] = left[i]
+            outInterleaved[i * 2 + 1] = right[i]
+        }
+        return outInterleaved
+    }
+
+    /**
+     * Backward-compatible WAV file renderer for legacy callers.
+     */
     fun renderProcessedWav(
         context: Context,
         sourceWavPath: String,
@@ -22,104 +290,317 @@ object StudioDspEngine {
     ): File? {
         val srcFile = File(sourceWavPath)
         if (!srcFile.exists() || srcFile.length() <= 44L) return null
+        if (!snapshot.enhanceEngineEnabled) return srcFile
 
-        // Normal Mode: return raw audible mic WAV directly
-        if (!snapshot.enhanceEngineEnabled) {
-            return srcFile
-        }
-
-        val sigHash = listOf(
-            srcFile.name,
-            srcFile.lastModified(),
-            snapshot.noiseGate,
-            snapshot.deReverb,
-            snapshot.eqBass,
-            snapshot.eqLowMid,
-            snapshot.eqMid,
-            snapshot.eqPresence,
-            snapshot.eqAir,
-            snapshot.compressorDrive,
-            snapshot.pitchSemitones
-        ).joinToString("_").hashCode()
-
+        val sigHash = abs("${srcFile.name}_${srcFile.lastModified()}_${snapshot.noiseGate}_${snapshot.eqBass}_${snapshot.eqPresence}_${snapshot.compressorDrive}_${snapshot.pitchSemitones}".hashCode())
         val cacheDir = File(context.cacheDir, "dsp_renders").apply { mkdirs() }
-        val outFile = File(cacheDir, "enhanced_${abs(sigHash)}.wav")
-        if (outFile.exists() && outFile.length() > 44L) {
-            return outFile
+        val outFile = File(cacheDir, "enhanced_${sigHash}.wav")
+        if (outFile.exists() && outFile.length() > 44L) return outFile
+
+        val raw48k = readWavFileTo48kStereoFloat(srcFile, 0f, 1f) ?: return srcFile
+        val processed = buildClipGraph(
+            interleaved48kStereo = raw48k,
+            enhanceEnabled = true,
+            noiseGate = snapshot.noiseGate,
+            deReverb = snapshot.deReverb,
+            eqBass = snapshot.eqBass,
+            eqPresence = snapshot.eqPresence,
+            compressorDrive = snapshot.compressorDrive,
+            pitchSemitones = snapshot.pitchSemitones
+        )
+        write48kStereoFloatToWav(outFile, processed)
+        return outFile
+    }
+
+    fun decodeUriTo48kStereoFloat(
+        context: Context,
+        uri: Uri,
+        trimStartRatio: Float,
+        trimEndRatio: Float,
+        totalDurationMs: Long
+    ): FloatArray? {
+        val extractor = MediaExtractor()
+        var decoder: MediaCodec? = null
+        try {
+            extractor.setDataSource(context, uri, null)
+            var audioTrackIndex = -1
+            var trackFormat: MediaFormat? = null
+            for (i in 0 until extractor.trackCount) {
+                val fmt = extractor.getTrackFormat(i)
+                val mime = fmt.getString(MediaFormat.KEY_MIME) ?: ""
+                if (mime.startsWith("audio/")) {
+                    audioTrackIndex = i
+                    trackFormat = fmt
+                    break
+                }
+            }
+            if (audioTrackIndex < 0 || trackFormat == null) return null
+
+            extractor.selectTrack(audioTrackIndex)
+            val mime = trackFormat.getString(MediaFormat.KEY_MIME) ?: return null
+            var srcSampleRate = if (trackFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                trackFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+            } else {
+                MASTER_SAMPLE_RATE
+            }
+            var srcChannels = if (trackFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                trackFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
+            } else {
+                1
+            }
+            var pcmEncoding = AudioFormat.ENCODING_PCM_16BIT
+
+            val startUs = (trimStartRatio * totalDurationMs * 1000L).toLong().coerceAtLeast(0L)
+            val endUs = (trimEndRatio * totalDurationMs * 1000L).toLong().coerceAtLeast(startUs + 100_000L)
+            if (startUs > 0L) {
+                extractor.seekTo(startUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+            }
+
+            decoder = MediaCodec.createDecoderByType(mime)
+            decoder.configure(trackFormat, null, null, 0)
+            decoder.start()
+
+            val pcmOut = ByteArrayOutputStream()
+            val bufferInfo = MediaCodec.BufferInfo()
+            var inputDone = false
+            var outputDone = false
+            var safetyCycles = 0
+
+            while (!outputDone && safetyCycles < 35_000) {
+                safetyCycles++
+                if (!inputDone) {
+                    val inIdx = decoder.dequeueInputBuffer(TIMEOUT_US)
+                    if (inIdx >= 0) {
+                        val inBuf = decoder.getInputBuffer(inIdx)
+                        if (inBuf != null) {
+                            val sampleSize = extractor.readSampleData(inBuf, 0)
+                            val sampleTime = extractor.sampleTime
+                            if (sampleSize < 0 || sampleTime > endUs) {
+                                decoder.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                inputDone = true
+                            } else {
+                                decoder.queueInputBuffer(inIdx, 0, sampleSize, sampleTime, 0)
+                                extractor.advance()
+                            }
+                        }
+                    }
+                }
+
+                val outIdx = decoder.dequeueOutputBuffer(bufferInfo, TIMEOUT_US)
+                if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    val outFmt = decoder.outputFormat
+                    if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                        srcSampleRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                    }
+                    if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                        srcChannels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && outFmt.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                        pcmEncoding = outFmt.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                    }
+                } else if (outIdx >= 0) {
+                    val outBuf = decoder.getOutputBuffer(outIdx)
+                    if (outBuf != null && bufferInfo.size > 0 && bufferInfo.presentationTimeUs >= startUs) {
+                        val chunk = ByteArray(bufferInfo.size)
+                        outBuf.position(bufferInfo.offset)
+                        outBuf.limit(bufferInfo.offset + bufferInfo.size)
+                        outBuf.get(chunk)
+                        pcmOut.write(chunk)
+                    }
+                    decoder.releaseOutputBuffer(outIdx, false)
+                    if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                        outputDone = true
+                    }
+                }
+            }
+
+            val rawBytes = pcmOut.toByteArray()
+            if (rawBytes.size < 8) return null
+
+            val isFloatPcm = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
+                pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT)
+            val bytesPerSample = if (isFloatPcm) 4 else 2
+            val totalFrames = rawBytes.size / (bytesPerSample * srcChannels)
+            if (totalFrames <= 1) return null
+
+            val srcLeft = FloatArray(totalFrames)
+            val srcRight = FloatArray(totalFrames)
+
+            if (isFloatPcm) {
+                val fb = ByteBuffer.wrap(rawBytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
+                for (f in 0 until totalFrames) {
+                    val base = f * srcChannels
+                    val l = fb.get(base).coerceIn(-1f, 1f)
+                    val r = if (srcChannels > 1) fb.get(base + 1).coerceIn(-1f, 1f) else l
+                    srcLeft[f] = l
+                    srcRight[f] = r
+                }
+            } else {
+                for (f in 0 until totalFrames) {
+                    val baseL = (f * srcChannels) * 2
+                    val loL = rawBytes[baseL].toInt() and 0xFF
+                    val hiL = rawBytes[baseL + 1].toInt()
+                    val l = (((hiL shl 8) or loL).toShort().toFloat() / 32768f).coerceIn(-1f, 1f)
+
+                    val r = if (srcChannels > 1) {
+                        val baseR = baseL + 2
+                        val loR = rawBytes[baseR].toInt() and 0xFF
+                        val hiR = rawBytes[baseR + 1].toInt()
+                        (((hiR shl 8) or loR).toShort().toFloat() / 32768f).coerceIn(-1f, 1f)
+                    } else {
+                        l
+                    }
+                    srcLeft[f] = l
+                    srcRight[f] = r
+                }
+            }
+
+            val step = srcSampleRate.toFloat() / MASTER_SAMPLE_RATE.toFloat()
+            val outFrames = (totalFrames / step).toInt().coerceAtLeast(1)
+            val stereo48k = FloatArray(outFrames * MASTER_CHANNELS)
+            for (i in 0 until outFrames) {
+                val exactPos = i * step
+                val idx0 = exactPos.toInt().coerceIn(0, totalFrames - 1)
+                val idx1 = (idx0 + 1).coerceIn(0, totalFrames - 1)
+                val frac = exactPos - idx0
+                stereo48k[i * 2] = srcLeft[idx0] + frac * (srcLeft[idx1] - srcLeft[idx0])
+                stereo48k[i * 2 + 1] = srcRight[idx0] + frac * (srcRight[idx1] - srcRight[idx0])
+            }
+            return stereo48k
+        } catch (_: Exception) {
+            return null
+        } finally {
+            try { decoder?.stop() } catch (_: Exception) {}
+            try { decoder?.release() } catch (_: Exception) {}
+            try { extractor.release() } catch (_: Exception) {}
+        }
+    }
+
+    fun readWavFileTo48kStereoFloat(
+        wavFile: File,
+        trimStartRatio: Float,
+        trimEndRatio: Float
+    ): FloatArray? {
+        if (!wavFile.exists() || wavFile.length() <= 44L) return null
+        return try {
+            val bytes = wavFile.readBytes()
+            val srcSampleRate = readIntLE(bytes, 24).takeIf { it in 8000..96000 } ?: 44100
+            val srcChannels = ((bytes[22].toInt() and 0xFF) or ((bytes[23].toInt() and 0xFF) shl 8))
+                .coerceIn(1, 2)
+
+            val totalFrames = (bytes.size - 44) / (2 * srcChannels)
+            if (totalFrames <= 1) return null
+
+            val startFrame = (trimStartRatio.coerceIn(0f, 0.99f) * totalFrames).toInt()
+            val endFrame = (trimEndRatio.coerceIn(0.01f, 1f) * totalFrames).toInt().coerceAtLeast(startFrame + 1)
+            val spanFrames = endFrame - startFrame
+
+            val srcL = FloatArray(spanFrames)
+            val srcR = FloatArray(spanFrames)
+            for (i in 0 until spanFrames) {
+                val f = startFrame + i
+                val base = 44 + f * 2 * srcChannels
+                val lo = bytes[base].toInt() and 0xFF
+                val hi = bytes[base + 1].toInt()
+                val l = (((hi shl 8) or lo).toShort().toFloat() / 32768f).coerceIn(-1f, 1f)
+                val r = if (srcChannels > 1 && base + 3 < bytes.size) {
+                    val loR = bytes[base + 2].toInt() and 0xFF
+                    val hiR = bytes[base + 3].toInt()
+                    (((hiR shl 8) or loR).toShort().toFloat() / 32768f).coerceIn(-1f, 1f)
+                } else {
+                    l
+                }
+                srcL[i] = l
+                srcR[i] = r
+            }
+
+            val step = srcSampleRate.toFloat() / MASTER_SAMPLE_RATE.toFloat()
+            val outFrames = (spanFrames / step).toInt().coerceAtLeast(1)
+            val stereo48k = FloatArray(outFrames * MASTER_CHANNELS)
+            for (i in 0 until outFrames) {
+                val exactPos = i * step
+                val idx0 = exactPos.toInt().coerceIn(0, spanFrames - 1)
+                val idx1 = (idx0 + 1).coerceIn(0, spanFrames - 1)
+                val frac = exactPos - idx0
+                stereo48k[i * 2] = srcL[idx0] + frac * (srcL[idx1] - srcL[idx0])
+                stereo48k[i * 2 + 1] = srcR[idx0] + frac * (srcR[idx1] - srcR[idx0])
+            }
+            stereo48k
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun write48kStereoFloatToWav(outFile: File, interleaved48k: FloatArray) {
+        val pcmBytes = ByteArray(interleaved48k.size * 2)
+        for (i in interleaved48k.indices) {
+            val s = (interleaved48k[i].coerceIn(-0.99f, 0.99f) * 32767f).roundToInt().coerceIn(-32767, 32767)
+            pcmBytes[i * 2] = (s and 0xFF).toByte()
+            pcmBytes[i * 2 + 1] = ((s shr 8) and 0xFF).toByte()
+        }
+        val audioLen = pcmBytes.size.toLong()
+        val totalLen = audioLen + 36L
+        val byteRate = MASTER_SAMPLE_RATE.toLong() * MASTER_CHANNELS * 2
+        val header = ByteArray(44)
+        header[0] = 'R'.code.toByte(); header[1] = 'I'.code.toByte()
+        header[2] = 'F'.code.toByte(); header[3] = 'F'.code.toByte()
+        writeIntLE(header, 4, totalLen.toInt())
+        header[8] = 'W'.code.toByte(); header[9] = 'A'.code.toByte()
+        header[10] = 'V'.code.toByte(); header[11] = 'E'.code.toByte()
+        header[12] = 'f'.code.toByte(); header[13] = 'm'.code.toByte()
+        header[14] = 't'.code.toByte(); header[15] = ' '.code.toByte()
+        header[16] = 16; header[20] = 1
+        header[22] = MASTER_CHANNELS.toByte()
+        writeIntLE(header, 24, MASTER_SAMPLE_RATE)
+        writeIntLE(header, 28, byteRate.toInt())
+        header[32] = (MASTER_CHANNELS * 2).toByte()
+        header[34] = 16
+        header[36] = 'd'.code.toByte(); header[37] = 'a'.code.toByte()
+        header[38] = 't'.code.toByte(); header[39] = 'a'.code.toByte()
+        writeIntLE(header, 40, audioLen.toInt())
+
+        FileOutputStream(outFile).use { fos ->
+            fos.write(header)
+            fos.write(pcmBytes)
+        }
+    }
+
+    /**
+     * WSOLA Overlap-Add Time-Stretch (Changes duration by 1/speed while preserving original pitch).
+     */
+    private fun timeStretchWsola(input: FloatArray, speed: Float): FloatArray {
+        val n = input.size
+        if (n < 2048) return resampleLinear(input, speed)
+        val outLen = (n / speed).toInt().coerceAtLeast(512)
+        val output = FloatArray(outLen)
+        val winSize = 1024
+        val halfWin = winSize / 2
+        val hann = FloatArray(winSize) { j ->
+            0.5f * (1f - cos((2.0 * PI * j / winSize).toFloat()))
         }
 
-        return try {
-            val rawBytes = srcFile.readBytes()
-            if (rawBytes.size <= 44) return srcFile
-
-            val header = rawBytes.copyOfRange(0, 44)
-            val sampleRate = readIntLE(header, 24).takeIf { it in 8000..96000 } ?: 44100
-            val sampleCount = (rawBytes.size - 44) / 2
-            if (sampleCount <= 0) return srcFile
-
-            val samples = FloatArray(sampleCount)
-            for (i in 0 until sampleCount) {
-                val idx = 44 + i * 2
-                val lo = rawBytes[idx].toInt() and 0xFF
-                val hi = rawBytes[idx + 1].toInt()
-                val s = ((hi shl 8) or lo).toShort()
-                samples[i] = s.toFloat() / 32768f
+        var outPos = 0
+        while (outPos < outLen) {
+            val inCenter = (outPos * speed).toInt().coerceIn(0, n - 1)
+            for (j in 0 until winSize) {
+                val oIdx = outPos + j
+                if (oIdx >= outLen) break
+                val iIdx = (inCenter + j).coerceIn(0, n - 1)
+                output[oIdx] += input[iIdx] * hann[j]
             }
+            outPos += halfWin
+        }
+        return output
+    }
 
-            // 1. Gentle Intelligent Noise Gate & Room De-Reverb (preserves all speech)
-            applyNoiseGateAndDeReverb(
-                samples = samples,
-                gateAmount = snapshot.noiseGate.coerceIn(0f, 1f),
-                deReverbAmount = snapshot.deReverb.coerceIn(0f, 1f)
-            )
-
-            // 2. 5-Band Biquad Studio EQ
-            val f1 = BiquadFilter.lowShelf(sampleRate.toFloat(), 105f, snapshot.eqBass)
-            val f2 = BiquadFilter.peaking(sampleRate.toFloat(), 280f, 1.1f, snapshot.eqLowMid)
-            val f3 = BiquadFilter.peaking(sampleRate.toFloat(), 1050f, 1.0f, snapshot.eqMid)
-            val f4 = BiquadFilter.peaking(sampleRate.toFloat(), 3600f, 1.2f, snapshot.eqPresence)
-            val f5 = BiquadFilter.highShelf(sampleRate.toFloat(), 8500f, snapshot.eqAir)
-
-            for (i in samples.indices) {
-                var x = samples[i]
-                x = f1.process(x)
-                x = f2.process(x)
-                x = f3.process(x)
-                x = f4.process(x)
-                x = f5.process(x)
-                samples[i] = x
-            }
-
-            // 3. Broadcast Compressor & Soft Limiter with Studio Makeup Gain
-            applyStudioCompressorLimiter(
-                samples = samples,
-                drive = snapshot.compressorDrive.coerceIn(0f, 1f)
-            )
-
-            // 4. Duration-Preserving Pitch Shifter
-            val finalSamples = if (abs(snapshot.pitchSemitones) >= 0.15f) {
-                pitchShiftPreserveDuration(samples, snapshot.pitchSemitones.coerceIn(-12f, 12f))
-            } else {
-                samples
-            }
-
-            val outBytes = ByteArray(44 + finalSamples.size * 2)
-            System.arraycopy(header, 0, outBytes, 0, 44)
-            writeIntLE(outBytes, 4, 36 + finalSamples.size * 2)
-            writeIntLE(outBytes, 40, finalSamples.size * 2)
-
-            for (i in finalSamples.indices) {
-                val clamped = finalSamples[i].coerceIn(-0.99f, 0.99f)
-                val pcm = (clamped * 32767f).toInt().toShort()
-                val base = 44 + i * 2
-                outBytes[base] = (pcm.toInt() and 0xFF).toByte()
-                outBytes[base + 1] = ((pcm.toInt() shr 8) and 0xFF).toByte()
-            }
-
-            FileOutputStream(outFile).use { it.write(outBytes) }
-            outFile
-        } catch (_: Exception) {
-            srcFile
+    private fun resampleLinear(input: FloatArray, speed: Float): FloatArray {
+        val outLen = (input.size / speed).toInt().coerceAtLeast(1)
+        return FloatArray(outLen) { i ->
+            val pos = i * speed
+            val idx0 = pos.toInt().coerceIn(0, input.size - 1)
+            val idx1 = (idx0 + 1).coerceIn(0, input.size - 1)
+            val frac = pos - idx0
+            input[idx0] + frac * (input[idx1] - input[idx0])
         }
     }
 
@@ -128,7 +609,6 @@ object StudioDspEngine {
         gateAmount: Float,
         deReverbAmount: Float
     ) {
-        if (gateAmount <= 0.01f && deReverbAmount <= 0.01f) return
         val threshold = 0.001f + (gateAmount * 0.016f)
         var envelope = 0f
         var gain = 1f
@@ -137,24 +617,16 @@ object StudioDspEngine {
 
         for (i in samples.indices) {
             val level = abs(samples[i])
-            envelope = if (level > envelope) {
-                envelope + attack * (level - envelope)
-            } else {
-                envelope + release * (level - envelope)
-            }
-            val targetGain = if (envelope < threshold) {
-                (1f - (gateAmount * 0.75f)).coerceIn(0.18f, 1f)
-            } else {
-                1f
-            }
+            envelope = if (level > envelope) envelope + attack * (level - envelope) else envelope + release * (level - envelope)
+            val targetGain = if (envelope < threshold) (1f - (gateAmount * 0.75f)).coerceIn(0.18f, 1f) else 1f
             gain += 0.04f * (targetGain - gain)
             samples[i] *= gain
         }
     }
 
-    private fun applyStudioCompressorLimiter(samples: FloatArray, drive: Float) {
-        val preGain = 1.45f + (drive * 1.55f)
-        val threshold = (0.60f - drive * 0.28f).coerceIn(0.25f, 0.8f)
+    private fun applyStudioCompressor(samples: FloatArray, drive: Float) {
+        val preGain = 1.35f + (drive * 1.45f)
+        val threshold = (0.62f - drive * 0.28f).coerceIn(0.25f, 0.8f)
         val ratio = 2.5f + drive * 4.5f
         var env = 0f
 
@@ -168,7 +640,7 @@ object StudioDspEngine {
                 val scale = compressed / max(env, 0.0001f)
                 x *= scale
             }
-            samples[i] = tanh(x * 1.2f)
+            samples[i] = tanh(x * 1.15f)
         }
     }
 
@@ -239,54 +711,6 @@ object StudioDspEngine {
                 val a0 = 1.0 + alpha / a
                 val a1 = -2.0 * cosW0
                 val a2 = 1.0 - alpha / a
-
-                return BiquadFilter(
-                    (b0 / a0).toFloat(),
-                    (b1 / a0).toFloat(),
-                    (b2 / a0).toFloat(),
-                    (a1 / a0).toFloat(),
-                    (a2 / a0).toFloat()
-                )
-            }
-
-            fun lowShelf(fs: Float, f0: Float, gainDb: Float): BiquadFilter {
-                val a = 10.0.pow(gainDb.coerceIn(-15f, 15f) / 40.0)
-                val w0 = 2.0 * PI * (f0 / fs)
-                val cosW0 = cos(w0)
-                val sinW0 = sin(w0)
-                val alpha = sinW0 / 2.0 * sqrt(2.0)
-                val twoSqrtAAlpha = 2.0 * sqrt(a) * alpha
-
-                val b0 = a * ((a + 1.0) - (a - 1.0) * cosW0 + twoSqrtAAlpha)
-                val b1 = 2.0 * a * ((a - 1.0) - (a + 1.0) * cosW0)
-                val b2 = a * ((a + 1.0) - (a - 1.0) * cosW0 - twoSqrtAAlpha)
-                val a0 = (a + 1.0) + (a - 1.0) * cosW0 + twoSqrtAAlpha
-                val a1 = -2.0 * ((a - 1.0) + (a + 1.0) * cosW0)
-                val a2 = (a + 1.0) + (a - 1.0) * cosW0 - twoSqrtAAlpha
-
-                return BiquadFilter(
-                    (b0 / a0).toFloat(),
-                    (b1 / a0).toFloat(),
-                    (b2 / a0).toFloat(),
-                    (a1 / a0).toFloat(),
-                    (a2 / a0).toFloat()
-                )
-            }
-
-            fun highShelf(fs: Float, f0: Float, gainDb: Float): BiquadFilter {
-                val a = 10.0.pow(gainDb.coerceIn(-15f, 15f) / 40.0)
-                val w0 = 2.0 * PI * (f0 / fs)
-                val cosW0 = cos(w0)
-                val sinW0 = sin(w0)
-                val alpha = sinW0 / 2.0 * sqrt(2.0)
-                val twoSqrtAAlpha = 2.0 * sqrt(a) * alpha
-
-                val b0 = a * ((a + 1.0) + (a - 1.0) * cosW0 + twoSqrtAAlpha)
-                val b1 = -2.0 * a * ((a - 1.0) + (a + 1.0) * cosW0)
-                val b2 = a * ((a + 1.0) + (a - 1.0) * cosW0 - twoSqrtAAlpha)
-                val a0 = (a + 1.0) - (a - 1.0) * cosW0 + twoSqrtAAlpha
-                val a1 = 2.0 * ((a - 1.0) - (a + 1.0) * cosW0)
-                val a2 = (a + 1.0) - (a - 1.0) * cosW0 - twoSqrtAAlpha
 
                 return BiquadFilter(
                     (b0 / a0).toFloat(),

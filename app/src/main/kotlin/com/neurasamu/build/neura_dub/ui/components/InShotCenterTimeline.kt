@@ -62,6 +62,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.neurasamu.build.neura_dub.model.ClipKind
+import com.neurasamu.build.neura_dub.model.LiveRecordingState
 import com.neurasamu.build.neura_dub.model.StudioProject
 import com.neurasamu.build.neura_dub.model.VideoClipItem
 import com.neurasamu.build.neura_dub.ui.theme.StudioRose
@@ -112,6 +114,7 @@ fun InShotCenterTimeline(
     selectedVideoClipId: String?,
     isVideoClipSelected: Boolean,
     selectedAudioClipId: String?,
+    liveRecording: LiveRecordingState = LiveRecordingState(),
     onUserScrubTimeMs: (Long) -> Unit,
     onPausePlayback: () -> Unit,
     onAppendVideoClick: () -> Unit,
@@ -324,16 +327,62 @@ fun InShotCenterTimeline(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     // Stacked Audio Lanes (Only visible in Audio section)
-                    if (showAudioLanes && distinctLanes.isNotEmpty()) {
-                        distinctLanes.forEach { laneIdx ->
+                    if (showAudioLanes && (distinctLanes.isNotEmpty() || liveRecording.isActive)) {
+                        val allLanes = if (liveRecording.isActive) {
+                            (distinctLanes + liveRecording.laneIndex).distinct().sortedDescending()
+                        } else {
+                            distinctLanes
+                        }
+                        allLanes.forEach { laneIdx ->
                             val clipsInLane = audioClips.filter { it.laneIndex == laneIdx }
-                            val laneColor = lanePalette[laneIdx % lanePalette.size]
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(34.dp)
                             ) {
+                                // Live growing coral recording clip (peaks updated every 50ms)
+                                if (liveRecording.isActive && liveRecording.laneIndex == laneIdx) {
+                                    val liveStartDp = ((liveRecording.startTimeMs / 1000f) * InShotTimelineConstants.PX_PER_SECOND_DP).dp
+                                    val liveWidthDp = ((liveRecording.durationMs / 1000f) * InShotTimelineConstants.PX_PER_SECOND_DP)
+                                        .coerceAtLeast(12f).dp
+                                    Box(
+                                        modifier = Modifier
+                                            .offset(x = liveStartDp)
+                                            .width(liveWidthDp)
+                                            .fillMaxHeight()
+                                            .clip(RoundedCornerShape(7.dp))
+                                            .background(Color(0xFFFF5252).copy(alpha = 0.90f))
+                                            .border(1.5.dp, Color.White, RoundedCornerShape(7.dp))
+                                            .padding(horizontal = 4.dp, vertical = 3.dp)
+                                    ) {
+                                        Canvas(modifier = Modifier.fillMaxSize()) {
+                                            val peaks = liveRecording.livePeaks
+                                            if (peaks.isNotEmpty()) {
+                                                val step = (size.width / peaks.size.coerceAtLeast(1)).coerceAtLeast(2f)
+                                                val cy = size.height / 2f
+                                                for (i in peaks.indices) {
+                                                    val h = (size.height * peaks[i]).coerceAtLeast(3f)
+                                                    val x = i * step + step * 0.5f
+                                                    if (x <= size.width) {
+                                                        drawLine(
+                                                            color = Color.White,
+                                                            start = Offset(x, cy - h / 2f),
+                                                            end = Offset(x, cy + h / 2f),
+                                                            strokeWidth = (step * 0.55f).coerceAtLeast(2f),
+                                                            cap = StrokeCap.Round
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                                 clipsInLane.forEach { ac ->
+                                    val laneColor = if (ac.kind == ClipKind.RECORD) {
+                                        Color(0xFFE85D5D) // Coral/red for recorded voice clips
+                                    } else {
+                                        lanePalette[laneIdx % lanePalette.size]
+                                    }
                                     val isSel = ac.id == selectedAudioClipId
                                     val startDp = ((ac.startMs / 1000f) * InShotTimelineConstants.PX_PER_SECOND_DP).dp
                                     val widthDp = ((ac.effectiveDurationMs() / 1000f) * InShotTimelineConstants.PX_PER_SECOND_DP)
