@@ -622,6 +622,26 @@ class StudioViewModel @Inject constructor(
      * - Default volume 100%.
      * - Auto-trims out-point if it extends beyond video end (non-destructive so curtain can reveal later).
      */
+    fun reorderVideoClips(fromIndex: Int, toIndex: Int) {
+        val current = _activeProject.value ?: return
+        val clips = current.effectiveVideoClips()
+        val reordered = AudioTimelineEngine.reorderVideoClips(clips, fromIndex, toIndex)
+        if (reordered == clips) return
+        pushUndoSnapshot(current)
+        var targetStartMs = 0L
+        for (i in 0 until toIndex.coerceIn(0, reordered.lastIndex)) {
+            targetStartMs += reordered[i].visibleDurationMs()
+        }
+        val updated = current.copy(
+            editState = current.editState.copy(videoClips = reordered),
+            updatedAt = System.currentTimeMillis()
+        )
+        _activeProject.value = updated
+        _activeClipIndex.value = toIndex.coerceIn(0, reordered.lastIndex)
+        userScrubToTimeMs(targetStartMs)
+        scheduleDebouncedDraftSave(updated)
+    }
+
     fun useMusicLibraryItem(item: MusicLibraryItem) {
         val current = _activeProject.value ?: return
         _showAddMusicSheet.value = false
@@ -630,7 +650,6 @@ class StudioViewModel @Inject constructor(
         val playheadMs = _currentTimeMs.value.coerceIn(0L, videoEndMs)
         val rawDurMs = item.durationMs.coerceAtLeast(500L)
 
-        // Auto-trim out-point if clip extends beyond video end (non-destructive)
         val trimEndRatio = if (current.mode == ProjectMode.VIDEO && playheadMs + rawDurMs > videoEndMs) {
             val allowedMs = (videoEndMs - playheadMs).coerceAtLeast(100L)
             (allowedMs.toFloat() / rawDurMs.toFloat()).coerceIn(0.01f, 1.0f)
@@ -638,9 +657,18 @@ class StudioViewModel @Inject constructor(
             1.0f
         }
         val effectiveDurMs = (rawDurMs * trimEndRatio).toLong().coerceAtLeast(100L)
+        val usedLanes = current.editState.audioClips.map { it.laneIndex }.distinct()
         val freeLane = findFirstFreeAudioLane(current.editState.audioClips, playheadMs, effectiveDurMs)
+        if (usedLanes.size >= AudioTimelineConstants.MAX_AUDIO_TRACKS && freeLane !in usedLanes) {
+            showBanner("Max 5 audio tracks")
+            return
+        }
 
-        val fileUriString = Uri.fromFile(File(item.localFilePath)).toString()
+        val fileUriString = if (item.localFilePath.startsWith("content://") || item.localFilePath.startsWith("file://")) {
+            item.localFilePath
+        } else {
+            Uri.fromFile(File(item.localFilePath)).toString()
+        }
         val newMusicClip = AudioClipItem(
             id = UUID.randomUUID().toString(),
             kind = ClipKind.MUSIC,
@@ -823,11 +851,17 @@ class StudioViewModel @Inject constructor(
                 val syncedStartMs = (recordingStartPlayheadMs - result.estimatedLatencyMs - _globalSyncOffsetMs.value)
                     .coerceAtLeast(0L)
 
-                val freeLane = findFirstFreeAudioLane(
+                val usedRecLanes = current.editState.audioClips.map { it.laneIndex }.distinct()
+                val rawFreeLane = findFirstFreeAudioLane(
                     existingClips = current.editState.audioClips,
                     startMs = syncedStartMs,
                     durationMs = result.durationMs
                 )
+                if (usedRecLanes.size >= AudioTimelineConstants.MAX_AUDIO_TRACKS && rawFreeLane !in usedRecLanes) {
+                    showBanner("Max 5 audio tracks")
+                    return@launch
+                }
+                val freeLane = rawFreeLane.coerceIn(0, AudioTimelineConstants.MAX_AUDIO_TRACKS - 1)
 
                 val firstTake = DubTakeOption(
                     takeId = UUID.randomUUID().toString(),

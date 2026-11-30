@@ -587,6 +587,20 @@ object AudioTimelineEngine {
         val fo = fadeOutSec.coerceIn(0f, maxFade)
         return if (fi == fadeInSec && fo == fadeOutSec) this else copy(fadeInSec = fi, fadeOutSec = fo)
     }
+    fun reorderVideoClips(
+        clips: List<VideoClipItem>,
+        fromIndex: Int,
+        toIndex: Int
+    ): List<VideoClipItem> {
+        if (fromIndex !in clips.indices || toIndex !in clips.indices || fromIndex == toIndex) {
+            return clips
+        }
+        val mutable = clips.toMutableList()
+        val moved = mutable.removeAt(fromIndex)
+        mutable.add(toIndex, moved)
+        return mutable
+    }
+
 }
 
 /**
@@ -602,19 +616,5 @@ class AudioEditSheetSession(
     }
 
     fun discardSnapshot(): EditSnapshot = initialSnapshot
-
-    fun reorderVideoClips(
-        clips: List<VideoClipItem>,
-        fromIndex: Int,
-        toIndex: Int
-    ): List<VideoClipItem> {
-        if (fromIndex !in clips.indices || toIndex !in clips.indices || fromIndex == toIndex) {
-            return clips
-        }
-        val mutable = clips.toMutableList()
-        val moved = mutable.removeAt(fromIndex)
-        mutable.add(toIndex, moved)
-        return mutable
-    }
 
 }

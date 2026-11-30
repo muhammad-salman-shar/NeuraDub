@@ -1,9 +1,13 @@
 package com.neurasamu.build.neura_dub.ui.components
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.media.MediaPlayer
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -23,6 +27,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -30,8 +35,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -47,10 +50,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import com.neurasamu.build.neura_dub.data.DeviceMediaItem
+import com.neurasamu.build.neura_dub.data.DeviceMediaScanner
 import com.neurasamu.build.neura_dub.model.MusicLibraryItem
 import com.neurasamu.build.neura_dub.ui.theme.StudioBg
 import com.neurasamu.build.neura_dub.ui.theme.StudioBorder
@@ -66,6 +75,17 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import java.io.File
 import java.io.FileInputStream
+import java.util.Locale
+
+private data class UnifiedAudioRow(
+    val id: String,
+    val title: String,
+    val durationMs: Long,
+    val sizeBytes: Long,
+    val pathOrUri: String,
+    val isContentUri: Boolean,
+    val sourceItem: MusicLibraryItem
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -75,13 +95,90 @@ fun AddMusicBottomSheet(
     onUseMusicItem: (MusicLibraryItem) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    val audioPermission = remember {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.READ_MEDIA_AUDIO
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+    }
+
+    var hasAudioPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, audioPermission) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+    var deviceAudios by remember { mutableStateOf<List<DeviceMediaItem>>(emptyList()) }
+    var isScanningDevice by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasAudioPermission = granted
+    }
+
+    LaunchedEffect(Unit) {
+        if (!hasAudioPermission) {
+            permissionLauncher.launch(audioPermission)
+        }
+    }
+
+    LaunchedEffect(hasAudioPermission) {
+        if (hasAudioPermission) {
+            isScanningDevice = true
+            deviceAudios = DeviceMediaScanner.loadAllDeviceAudios(context)
+            isScanningDevice = false
+        }
+    }
+
+    val allRows = remember(libraryItems, deviceAudios, searchQuery) {
+        val merged = mutableListOf<UnifiedAudioRow>()
+        for (lib in libraryItems) {
+            merged.add(
+                UnifiedAudioRow(
+                    id = "lib_${lib.id}",
+                    title = lib.title,
+                    durationMs = lib.durationMs,
+                    sizeBytes = File(lib.localFilePath).takeIf { it.exists() }?.length() ?: 0L,
+                    pathOrUri = lib.localFilePath,
+                    isContentUri = false,
+                    sourceItem = lib
+                )
+            )
+        }
+        for (dev in deviceAudios) {
+            val cleanTitle = dev.title.substringBeforeLast('.').ifBlank { dev.title }
+            val item = MusicLibraryItem(
+                id = "dev_${dev.id}",
+                title = cleanTitle,
+                localFilePath = dev.uri.toString(),
+                durationMs = dev.durationMs.coerceAtLeast(500L),
+                addedAtMs = dev.dateAddedSec * 1000L
+            )
+            merged.add(
+                UnifiedAudioRow(
+                    id = "dev_${dev.id}",
+                    title = cleanTitle,
+                    durationMs = dev.durationMs,
+                    sizeBytes = dev.sizeBytes,
+                    pathOrUri = dev.uri.toString(),
+                    isContentUri = true,
+                    sourceItem = item
+                )
+            )
+        }
+        val q = searchQuery.trim()
+        if (q.isEmpty()) merged else merged.filter { it.title.contains(q, ignoreCase = true) }
+    }
 
     var previewPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
     var playingItemId by remember { mutableStateOf<String?>(null) }
     var isPreviewPlaying by remember { mutableStateOf(false) }
     var previewProgress by remember { mutableFloatStateOf(0f) }
-    var previewDurationMs by remember { mutableStateOf(1L) }
 
     fun stopAndReleasePreview() {
         val mp = previewPlayer
@@ -95,8 +192,8 @@ fun AddMusicBottomSheet(
         }
     }
 
-    fun togglePreviewFor(item: MusicLibraryItem) {
-        if (playingItemId == item.id && previewPlayer != null) {
+    fun togglePreviewFor(row: UnifiedAudioRow) {
+        if (playingItemId == row.id && previewPlayer != null) {
             val mp = previewPlayer ?: return
             try {
                 if (mp.isPlaying) {
@@ -112,22 +209,23 @@ fun AddMusicBottomSheet(
             return
         }
 
-        // Stop any previous preview before starting a new one
         stopAndReleasePreview()
-
-        val f = File(item.localFilePath)
-        if (!f.exists()) return
         val mp = MediaPlayer()
         previewPlayer = mp
-        playingItemId = item.id
+        playingItemId = row.id
         previewProgress = 0f
-        previewDurationMs = item.durationMs.coerceAtLeast(1L)
         try {
-            FileInputStream(f).use { fis ->
-                mp.setDataSource(fis.fd)
+            if (row.isContentUri) {
+                mp.setDataSource(context, Uri.parse(row.pathOrUri))
+            } else {
+                val f = File(row.pathOrUri)
+                if (!f.exists()) {
+                    stopAndReleasePreview()
+                    return
+                }
+                FileInputStream(f).use { fis -> mp.setDataSource(fis.fd) }
             }
             mp.setOnPreparedListener { prepared ->
-                previewDurationMs = prepared.duration.toLong().coerceAtLeast(1L)
                 prepared.start()
                 isPreviewPlaying = true
             }
@@ -147,9 +245,7 @@ fun AddMusicBottomSheet(
     }
 
     DisposableEffect(Unit) {
-        onDispose {
-            stopAndReleasePreview()
-        }
+        onDispose { stopAndReleasePreview() }
     }
 
     LaunchedEffect(playingItemId, isPreviewPlaying) {
@@ -158,7 +254,6 @@ fun AddMusicBottomSheet(
             try {
                 val dur = mp.duration.coerceAtLeast(1)
                 val pos = mp.currentPosition.coerceIn(0, dur)
-                previewDurationMs = dur.toLong()
                 previewProgress = (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
             } catch (_: Exception) {
             }
@@ -195,14 +290,13 @@ fun AddMusicBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.80f)
+                .fillMaxHeight(0.84f)
                 .padding(horizontal = 16.dp)
         ) {
-            // Top Header: Title "Add Music" + Top-Right "Browse" (Folder icon)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 10.dp),
+                    .padding(bottom = 8.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -214,27 +308,14 @@ fun AddMusicBottomSheet(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Library (${libraryItems.size}) • Tap row to preview, tap Use to add",
+                        text = "Device Audio (${allRows.size}) • Tap row to preview, tap Use to add",
                         style = MaterialTheme.typography.labelSmall,
                         color = TextSecondary
                     )
                 }
 
                 Button(
-                    onClick = {
-                        audioPickerLauncher.launch(
-                            arrayOf(
-                                "audio/*",
-                                "audio/mpeg",
-                                "audio/mp4",
-                                "audio/x-wav",
-                                "audio/wav",
-                                "audio/aac",
-                                "audio/ogg",
-                                "audio/flac"
-                            )
-                        )
-                    },
+                    onClick = { audioPickerLauncher.launch(arrayOf("audio/*")) },
                     shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = StudioCyan),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp)
@@ -255,10 +336,57 @@ fun AddMusicBottomSheet(
                 }
             }
 
-            HorizontalDivider(color = StudioBorder)
-            Spacer(modifier = Modifier.height(10.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(StudioSurface)
+                    .border(1.dp, StudioBorder, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 12.dp, vertical = 9.dp)
+            ) {
+                BasicTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    singleLine = true,
+                    textStyle = TextStyle(color = TextPrimary, fontSize = 13.sp),
+                    cursorBrush = SolidColor(StudioCyan),
+                    modifier = Modifier.fillMaxWidth(),
+                    decorationBox = { innerTextField ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Box(modifier = Modifier.weight(1f)) {
+                                if (searchQuery.isEmpty()) {
+                                    Text(
+                                        text = "Search device audio by name...",
+                                        color = TextMuted,
+                                        fontSize = 13.sp
+                                    )
+                                }
+                                innerTextField()
+                            }
+                            if (searchQuery.isNotEmpty()) {
+                                Text(
+                                    text = "✕",
+                                    color = TextSecondary,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier
+                                        .clickable { searchQuery = "" }
+                                        .padding(start = 8.dp)
+                                )
+                            }
+                        }
+                    }
+                )
+            }
 
-            if (libraryItems.isEmpty()) {
+            Spacer(modifier = Modifier.height(8.dp))
+            HorizontalDivider(color = StudioBorder)
+            Spacer(modifier = Modifier.height(8.dp))
+
+            if (!hasAudioPermission && allRows.isEmpty()) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -267,25 +395,40 @@ fun AddMusicBottomSheet(
                 ) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(
-                            imageVector = StudioIcons.Waveform,
-                            contentDescription = null,
-                            tint = TextMuted,
-                            modifier = Modifier.size(36.dp)
-                        )
                         Text(
-                            text = "Your Music Library is empty",
+                            text = "Audio permission needed to list device songs",
                             style = MaterialTheme.typography.titleMedium,
-                            color = TextPrimary
+                            color = TextPrimary,
+                            fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Tap Browse to import MP3, M4A, WAV, AAC, OGG, or FLAC files into app storage.",
+                            text = "Allow audio access to browse all MP3/M4A/WAV files on your phone instantly.",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary
                         )
+                        Button(
+                            onClick = { permissionLauncher.launch(audioPermission) },
+                            colors = ButtonDefaults.buttonColors(containerColor = StudioCyan),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text("Allow", color = StudioBg, fontWeight = FontWeight.Bold)
+                        }
                     }
+                }
+            } else if (allRows.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (isScanningDevice) "Scanning device audio..." else "No audio files found",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextSecondary
+                    )
                 }
             } else {
                 LazyColumn(
@@ -293,115 +436,98 @@ fun AddMusicBottomSheet(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     contentPadding = PaddingValues(bottom = 20.dp)
                 ) {
-                    items(libraryItems, key = { it.id }) { item ->
-                        val isActiveRow = (playingItemId == item.id)
+                    items(allRows, key = { it.id }) { row ->
+                        val isActiveRow = (playingItemId == row.id)
                         val isRowPlaying = isActiveRow && isPreviewPlaying
+                        val durSec = (row.durationMs / 1000L).coerceAtLeast(1L)
+                        val durLabel = String.format(Locale.US, "%02d:%02d", durSec / 60L, durSec % 60L)
+                        val sizeLabel = if (row.sizeBytes > 0L) {
+                            String.format(Locale.US, " • %.1f MB", row.sizeBytes / (1024f * 1024f))
+                        } else ""
 
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
-                                .clickable { togglePreviewFor(item) },
+                                .clickable { togglePreviewFor(row) },
                             shape = RoundedCornerShape(12.dp),
                             color = if (isActiveRow) StudioSurfaceHighest else StudioSurface,
-                            border = androidx.compose.foundation.BorderStroke(
+                            border = BorderStroke(
                                 1.dp,
                                 if (isActiveRow) StudioCyan.copy(alpha = 0.55f) else StudioBorder
                             )
                         ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 10.dp)
-                            ) {
+                            Column(modifier = Modifier.padding(10.dp)) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    // LEFT: Single circular Play/Pause toggle button
                                     Box(
                                         modifier = Modifier
-                                            .size(38.dp)
+                                            .size(36.dp)
                                             .clip(CircleShape)
-                                            .background(if (isRowPlaying) StudioCyan else Color(0xFF2E3748))
-                                            .clickable { togglePreviewFor(item) },
+                                            .background(if (isRowPlaying) StudioRose else StudioCyan.copy(alpha = 0.2f))
+                                            .clickable { togglePreviewFor(row) },
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        Icon(
-                                            imageVector = if (isRowPlaying) StudioIcons.Pause else StudioIcons.Play,
-                                            contentDescription = if (isRowPlaying) "Pause Preview" else "Play Preview",
-                                            tint = if (isRowPlaying) StudioBg else Color.White,
-                                            modifier = Modifier.size(18.dp)
+                                        Text(
+                                            text = if (isRowPlaying) "❚❚" else "▶",
+                                            color = if (isRowPlaying) Color.White else StudioCyan,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold
                                         )
                                     }
 
-                                    Spacer(modifier = Modifier.width(12.dp))
-
-                                    // CENTER: Track title & duration
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = item.title,
-                                            style = MaterialTheme.typography.titleSmall,
+                                            text = row.title,
+                                            style = MaterialTheme.typography.bodyMedium,
                                             color = TextPrimary,
+                                            fontWeight = FontWeight.SemiBold,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        Spacer(modifier = Modifier.height(2.dp))
                                         Text(
-                                            text = formatMusicDuration(item.durationMs),
+                                            text = "$durLabel$sizeLabel",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = if (isActiveRow) StudioCyan else TextSecondary
+                                            color = TextSecondary
                                         )
                                     }
 
-                                    Spacer(modifier = Modifier.width(10.dp))
-
-                                    // RIGHT: "Use" pill button (ONLY way to add track to timeline)
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(999.dp))
-                                            .background(StudioRose)
-                                            .clickable {
-                                                stopAndReleasePreview()
-                                                onUseMusicItem(item)
-                                            }
-                                            .padding(horizontal = 16.dp, vertical = 7.dp),
-                                        contentAlignment = Alignment.Center
+                                    Button(
+                                        onClick = {
+                                            stopAndReleasePreview()
+                                            onUseMusicItem(row.sourceItem)
+                                        },
+                                        shape = RoundedCornerShape(8.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = StudioCyan),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
                                     ) {
                                         Text(
                                             text = "Use",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = Color.White,
+                                            color = StudioBg,
+                                            fontSize = 12.sp,
                                             fontWeight = FontWeight.Bold
                                         )
                                     }
                                 }
-
-                                // Thin seekable progress bar under the currently active preview row
                                 if (isActiveRow) {
                                     Spacer(modifier = Modifier.height(6.dp))
-                                    Slider(
-                                        value = previewProgress,
-                                        onValueChange = { ratio ->
-                                            previewProgress = ratio
-                                            val mp = previewPlayer
-                                            if (mp != null) {
-                                                try {
-                                                    mp.seekTo((ratio * previewDurationMs).toInt())
-                                                } catch (_: Exception) {
-                                                }
-                                            }
-                                        },
-                                        valueRange = 0f..1f,
+                                    Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .height(20.dp),
-                                        colors = SliderDefaults.colors(
-                                            thumbColor = StudioCyan,
-                                            activeTrackColor = StudioCyan,
-                                            inactiveTrackColor = StudioBorder
+                                            .height(3.dp)
+                                            .clip(RoundedCornerShape(2.dp))
+                                            .background(StudioBorder)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth(previewProgress)
+                                                .fillMaxHeight()
+                                                .background(StudioCyan)
                                         )
-                                    )
+                                    }
                                 }
                             }
                         }
@@ -410,11 +536,4 @@ fun AddMusicBottomSheet(
             }
         }
     }
-}
-
-private fun formatMusicDuration(durationMs: Long): String {
-    val totalSec = (durationMs / 1000L).coerceAtLeast(0L)
-    val mins = totalSec / 60L
-    val secs = totalSec % 60L
-    return String.format("%d:%02d", mins, secs)
 }
