@@ -39,7 +39,7 @@ class MasterAudioMixerEngine(private val context: Context) {
         private const val CHUNK_FRAMES = 1024
     }
 
-    private data class PreparedAudioSegment(clipId = "seg_auto", 
+    private data class PreparedAudioSegment( 
         val clipId: String,
         val startFrame: Long,
         val pcm48kStereo: FloatArray,
@@ -106,7 +106,8 @@ class MasterAudioMixerEngine(private val context: Context) {
                 if (buf != null && buf.isNotEmpty()) {
                     val startFrame = ((videoCursorMs / 1000.0) * SAMPLE_RATE).toLong().coerceAtLeast(0L)
                     built.add(
-                        PreparedAudioSegment(clipId = "seg_auto", 
+                        PreparedAudioSegment(
+                            clipId = vClip.id, 
                             startFrame = startFrame,
                             pcm48kStereo = buf,
                             volume = vClip.volume.coerceIn(0f, 2f),
