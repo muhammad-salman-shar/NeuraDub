@@ -8,6 +8,7 @@ import android.os.Build
 import com.neurasamu.build.neura_dub.model.AudioClipItem
 import com.neurasamu.build.neura_dub.model.EditSnapshot
 import com.neurasamu.build.neura_dub.model.StudioProject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -38,7 +39,7 @@ class MasterAudioMixerEngine(private val context: Context) {
         private const val CHUNK_FRAMES = 1024
     }
 
-    private data class PreparedAudioSegment(
+    private data class PreparedAudioSegment(clipId = "seg_auto", 
         val clipId: String,
         val startFrame: Long,
         val pcm48kStereo: FloatArray,
@@ -105,7 +106,7 @@ class MasterAudioMixerEngine(private val context: Context) {
                 if (buf != null && buf.isNotEmpty()) {
                     val startFrame = ((videoCursorMs / 1000.0) * SAMPLE_RATE).toLong().coerceAtLeast(0L)
                     built.add(
-                        PreparedAudioSegment(
+                        PreparedAudioSegment(clipId = "seg_auto", 
                             startFrame = startFrame,
                             pcm48kStereo = buf,
                             volume = vClip.volume.coerceIn(0f, 2f),
@@ -398,7 +399,7 @@ class MasterAudioMixerEngine(private val context: Context) {
             try {
                 // Decode full source once so live trim/fade/volume updates apply in real time
                 val fullPcm = if (!initialClip.isUri && java.io.File(initialClip.sourcePathOrUri).exists()) {
-                    StudioDspEngine.readWavFileTo48kStereoFloat(java.io.File(initialClip.sourcePathOrUri))
+                    StudioDspEngine.readWavFileTo48kStereoFloat(wavFile = java.io.File(initialClip.sourcePathOrUri), trimStartRatio = 0f, trimEndRatio = 1f)
                 } else {
                     StudioDspEngine.decodeUriTo48kStereoFloat(
                         context = context,

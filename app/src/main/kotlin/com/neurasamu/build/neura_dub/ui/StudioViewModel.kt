@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.neurasamu.build.neura_dub.audio.MasterAudioMixerEngine
+import com.neurasamu.build.neura_dub.audio.StudioDspEngine
 import com.neurasamu.build.neura_dub.audio.WaveformEnergyCache
 import com.neurasamu.build.neura_dub.audio.WaveformPeakCache
 import com.neurasamu.build.neura_dub.audio.AudioTimelineEngine

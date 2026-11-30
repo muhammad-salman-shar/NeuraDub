@@ -41,7 +41,7 @@ object WaveformPeakCache {
 
         val samples: FloatArray? = try {
             if (!isUri && File(sourcePathOrUri).exists()) {
-                StudioDspEngine.readWavFileTo48kStereoFloat(File(sourcePathOrUri))
+                StudioDspEngine.readWavFileTo48kStereoFloat(wavFile = File(sourcePathOrUri), trimStartRatio = 0f, trimEndRatio = 1f)
             } else {
                 StudioDspEngine.decodeUriTo48kStereoFloat(
                     context = context,

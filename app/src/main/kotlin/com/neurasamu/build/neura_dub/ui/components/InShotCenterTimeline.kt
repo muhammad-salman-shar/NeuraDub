@@ -263,7 +263,8 @@ fun InShotCenterTimeline(
             .padding(top = 6.dp, bottom = 8.dp)
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-            val halfViewportDp = maxWidth / 2f
+            val timelineViewportWidthDp = maxWidth
+            val halfViewportDp = timelineViewportWidthDp / 2f
             val leftControlsWidthDp = (InShotTimelineConstants.PLUS_BUTTON_SIZE_DP + InShotTimelineConstants.MUTE_BUTTON_WIDTH_DP + 14).dp
             val startSpacerDp = (halfViewportDp - leftControlsWidthDp).coerceAtLeast(8.dp)
 
@@ -399,7 +400,7 @@ fun InShotCenterTimeline(
                                     }
 
                                     val trackColumnOriginPx = with(density) { (startSpacerDp + leftControlsWidthDp).toPx() }
-                                    val viewportWidthPx = with(density) { maxWidth.toPx() }
+                                    val viewportWidthPx = with(density) { timelineViewportWidthDp.toPx() }
                                     val scrollValPx = scrollState.value.toFloat()
 
                                     clipsInLane.forEach { ac ->
