@@ -22,6 +22,17 @@ import com.neurasamu.build.neura_dub.ui.theme.StudioAmber
 import com.neurasamu.build.neura_dub.ui.theme.StudioCyan
 import com.neurasamu.build.neura_dub.ui.theme.StudioGreen
 import com.neurasamu.build.neura_dub.ui.theme.StudioRose
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.height
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import com.neurasamu.build.neura_dub.audio.WaveformCalibrationStore
+import java.util.Locale
 import kotlin.math.abs
 
 @Composable
@@ -94,5 +105,67 @@ fun StudioPerfOverlay(
             fontWeight = FontWeight.Bold,
             fontFamily = FontFamily.Monospace
         )
+
+        var showWaveCalib by remember { mutableStateOf(false) }
+        val waveCfg by WaveformCalibrationStore.config.collectAsState()
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { showWaveCalib = !showWaveCalib }
+                .padding(top = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = if (showWaveCalib) "▼ WAVEFORM CALIBRATION DEBUG" else "▶ WAVEFORM CALIBRATION DEBUG",
+                color = StudioAmber,
+                fontSize = 9.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace
+            )
+            Text(
+                text = String.format(Locale.US, "P=%.0f R=%.0fdB C=%.2f", waveCfg.refPercentile, waveCfg.rangeDb, waveCfg.curve),
+                color = Color.White,
+                fontSize = 8.5.sp,
+                fontFamily = FontFamily.Monospace
+            )
+        }
+
+        if (showWaveCalib) {
+            Text(
+                text = String.format(
+                    Locale.US,
+                    "FINAL: WAVE_REF_PERCENTILE=%.1f | WAVE_RANGE_DB=%.1f | WAVE_CURVE=%.2f",
+                    waveCfg.refPercentile,
+                    waveCfg.rangeDb,
+                    waveCfg.curve
+                ),
+                color = StudioGreen,
+                fontSize = 8.5.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace
+            )
+            Slider(
+                value = waveCfg.refPercentile,
+                onValueChange = { v -> WaveformCalibrationStore.update { it.copy(refPercentile = v) } },
+                valueRange = 5f..95f,
+                modifier = Modifier.height(22.dp),
+                colors = SliderDefaults.colors(thumbColor = StudioAmber, activeTrackColor = StudioAmber)
+            )
+            Slider(
+                value = waveCfg.rangeDb,
+                onValueChange = { v -> WaveformCalibrationStore.update { it.copy(rangeDb = v) } },
+                valueRange = 10f..60f,
+                modifier = Modifier.height(22.dp),
+                colors = SliderDefaults.colors(thumbColor = StudioCyan, activeTrackColor = StudioCyan)
+            )
+            Slider(
+                value = waveCfg.curve,
+                onValueChange = { v -> WaveformCalibrationStore.update { it.copy(curve = v) } },
+                valueRange = 0.2f..1.5f,
+                modifier = Modifier.height(22.dp),
+                colors = SliderDefaults.colors(thumbColor = StudioGreen, activeTrackColor = StudioGreen)
+            )
+        }
     }
 }

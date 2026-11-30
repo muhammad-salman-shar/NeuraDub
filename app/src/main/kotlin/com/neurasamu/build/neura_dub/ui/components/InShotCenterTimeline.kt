@@ -16,6 +16,8 @@ import androidx.compose.foundation.horizontalScroll
 import kotlinx.coroutines.withTimeoutOrNull
 import com.neurasamu.build.neura_dub.model.AudioClipItem
 import com.neurasamu.build.neura_dub.audio.WaveformPeakCache
+import com.neurasamu.build.neura_dub.audio.WaveformEnergyCache
+import com.neurasamu.build.neura_dub.audio.InShotWaveformConstants
 import com.neurasamu.build.neura_dub.audio.AudioTimelineConstants
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.heightIn
@@ -385,39 +387,32 @@ fun InShotCenterTimeline(
                                                 .width(liveWidthDp)
                                                 .fillMaxHeight()
                                                 .clip(RoundedCornerShape(8.dp))
-                                                .background(Color(0xFFFF6B6B).copy(alpha = 0.92f))
+                                                .background(Color(InShotWaveformConstants.RECORD_CLIP_COLOR_HEX).copy(alpha = 0.95f))
                                                 .border(1.5.dp, Color.White, RoundedCornerShape(8.dp))
-                                                .padding(horizontal = 4.dp, vertical = 3.dp)
                                         ) {
-                                            Canvas(modifier = Modifier.fillMaxSize()) {
-                                                val peaks = liveRecording.livePeaks
-                                                if (peaks.isNotEmpty()) {
-                                                    val step = (size.width / peaks.size.coerceAtLeast(1)).coerceAtLeast(2f)
-                                                    val cy = size.height / 2f
-                                                    for (i in peaks.indices) {
-                                                        val h = (size.height * peaks[i]).coerceAtLeast(3f)
-                                                        val x = i * step + step * 0.5f
-                                                        if (x <= size.width) {
-                                                            drawLine(
-                                                                color = Color.White.copy(alpha = 0.85f),
-                                                                start = Offset(x, cy - h / 2f),
-                                                                end = Offset(x, cy + h / 2f),
-                                                                strokeWidth = (step * 0.55f).coerceAtLeast(2f),
-                                                                cap = StrokeCap.Round
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                            }
+                                            InShotLiveRecordWaveformCanvas(
+                                                liveRms50ms = liveRecording.livePeaks,
+                                                pxPerSec = pxPerSec,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
                                         }
                                     }
 
+                                    val trackColumnOriginPx = with(density) { (startSpacerDp + leftControlsWidthDp).toPx() }
+                                    val viewportWidthPx = with(density) { maxWidth.toPx() }
+                                    val scrollValPx = scrollState.value.toFloat()
+
                                     clipsInLane.forEach { ac ->
+                                        val clipAbsStartPx = trackColumnOriginPx + (ac.startMs / 1000f) * pxPerSec
+                                        val visStartInClip = (scrollValPx - clipAbsStartPx) - 64f
+                                        val visEndInClip = (scrollValPx + viewportWidthPx - clipAbsStartPx) + 64f
                                         AudioCurtainClipBox(
                                             clip = ac,
                                             isSelected = ac.id == selectedAudioClipId,
                                             pxPerSec = pxPerSec,
                                             trackRowHeightPx = trackRowHeightPx,
+                                            visibleStartPxInClip = visStartInClip,
+                                            visibleEndPxInClip = visEndInClip,
                                             onTap = { onSelectAudioClip(ac.id) },
                                             onGestureStart = {
                                                 isDraggingTrimHandle = true
@@ -859,6 +854,8 @@ private fun AudioCurtainClipBox(
     isSelected: Boolean,
     pxPerSec: Float,
     trackRowHeightPx: Float,
+    visibleStartPxInClip: Float,
+    visibleEndPxInClip: Float,
     onTap: () -> Unit,
     onGestureStart: () -> Unit,
     onGestureEnd: () -> Unit,
@@ -876,14 +873,9 @@ private fun AudioCurtainClipBox(
     val latestOnMove by rememberUpdatedState(onMoveToTimeAndLane)
 
     val barColor = if (clip.kind == ClipKind.RECORD) {
-        Color(0xFFF27979) // Coral / Red for record
+        Color(InShotWaveformConstants.RECORD_CLIP_COLOR_HEX)
     } else {
-        Color(0xFFB388FF) // Purple for music / extracted audio
-    }
-    val waveColor = if (clip.kind == ClipKind.RECORD) {
-        Color(0xFFFFC1C1)
-    } else {
-        Color(0xFFE3D1FF)
+        Color(InShotWaveformConstants.MUSIC_CLIP_COLOR_HEX)
     }
 
     val startDp = ((clip.startMs / 1000f) * InShotTimelineConstants.PX_PER_SECOND_DP).dp
@@ -891,12 +883,10 @@ private fun AudioCurtainClipBox(
         .coerceAtLeast(24f).dp
     val visualInsetDp = (AudioTimelineConstants.SPLIT_VISUAL_GAP_DP / 2f).dp
 
-    val cachedFullPeaks = WaveformPeakCache.getCached(clip.sourcePathOrUri) ?: clip.waveformPeaks
-    val visiblePeaks = WaveformPeakCache.visibleSlice(
-        fullPeaks = cachedFullPeaks,
-        trimStartRatio = clip.trimStartRatio,
-        trimEndRatio = clip.trimEndRatio
-    )
+    val cacheVersion by WaveformEnergyCache.cacheVersion.collectAsState()
+    val energy10ms = remember(clip.sourcePathOrUri, cacheVersion) {
+        WaveformEnergyCache.getMemory(clip.sourcePathOrUri)
+    }
     val volLabel = if (clip.isMuted || clip.volume <= 0.005f) {
         "🔇0%"
     } else {
@@ -982,29 +972,19 @@ private fun AudioCurtainClipBox(
                 }
             }
     ) {
-        // Cached visible-only waveform (fixed scale, never stretches during curtain trim)
-        Canvas(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = if (isSelected) handleWidthDp + 2.dp else 4.dp, vertical = 4.dp)
-        ) {
-            val peaks = visiblePeaks.ifEmpty { List(16) { 0.35f } }
-            val step = (size.width / peaks.size.coerceAtLeast(1)).coerceAtLeast(1.5f)
-            val cy = size.height / 2f
-            for (i in peaks.indices) {
-                val h = (size.height * peaks[i] * 0.85f).coerceAtLeast(3f)
-                val x = i * step + step * 0.5f
-                if (x <= size.width) {
-                    drawLine(
-                        color = waveColor.copy(alpha = 0.72f),
-                        start = Offset(x, cy - h / 2f),
-                        end = Offset(x, cy + h / 2f),
-                        strokeWidth = (step * 0.50f).coerceIn(1.5f, 3.5f),
-                        cap = StrokeCap.Round
-                    )
-                }
-            }
-        }
+        // Unified InShot RMS Waveform Renderer (fixed time grid, virtualized, crisp pixel-snapped)
+        InShotTimelineWaveformCanvas(
+            energy10ms = energy10ms,
+            sourceDurationMs = clip.durationMs,
+            trimStartRatio = clip.trimStartRatio,
+            trimEndRatio = clip.trimEndRatio,
+            speed = clip.speed,
+            pxPerSec = pxPerSec,
+            isRecorded = clip.kind == ClipKind.RECORD,
+            visibleStartPxInClip = visibleStartPxInClip,
+            visibleEndPxInClip = visibleEndPxInClip,
+            modifier = Modifier.fillMaxSize()
+        )
 
         // Top-left filename (dark text) & bottom-left volume label
         val textStartPad = if (isSelected) handleWidthDp + 4.dp else 6.dp

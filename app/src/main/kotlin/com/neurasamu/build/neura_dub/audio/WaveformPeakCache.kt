@@ -11,7 +11,7 @@ import kotlin.math.ceil
 import kotlin.math.floor
 
 /**
- * Extracts normalized waveform peaks [0.08f..1.0f] ONCE per source audio file/URI
+ * Extracts normalized waveform peaks `0.08f..1.0f` ONCE per source audio file/URI
  * and caches them in memory so timeline & Edit Sheet never re-decode or stretch waveforms.
  */
 object WaveformPeakCache {
@@ -100,7 +100,7 @@ object WaveformPeakCache {
     }
 
     /**
-     * Returns only the visible slice of cached full-source peaks corresponding to [trimStartRatio..trimEndRatio].
+     * Returns only the visible slice of cached full-source peaks corresponding to `trimStartRatio..trimEndRatio`.
      * Guarantees curtain-trim never stretches the waveform.
      */
     fun visibleSlice(

@@ -152,7 +152,8 @@ class StudioAudioRecorder(private val context: Context) {
             val preallocShort = ShortArray(chunkFrames)
             val preallocBytes = ByteArray(chunkFrames * 2)
 
-            var peakWindowMax = 0f
+            var sumSqWindow = 0.0
+                    var countWindow = 0
             var lastPeakEmitMs = System.currentTimeMillis()
             var lastReadEndMs = System.currentTimeMillis()
 
@@ -178,8 +179,8 @@ class StudioAudioRecorder(private val context: Context) {
                             if (useFloat) {
                                 for (i in 0 until readFrames) {
                                     val boosted = (preallocFloat[i] * MIC_PREAMP_GAIN).coerceIn(-0.99f, 0.99f)
-                                    val absV = abs(boosted)
-                                    if (absV > peakWindowMax) peakWindowMax = absV
+                                    sumSqWindow += boosted.toDouble() * boosted.toDouble()
+                                    countWindow++
                                     val s = (boosted * 32767f).roundToInt().coerceIn(-32767, 32767)
                                     preallocBytes[i * 2] = (s and 0xFF).toByte()
                                     preallocBytes[i * 2 + 1] = ((s shr 8) and 0xFF).toByte()
@@ -188,8 +189,8 @@ class StudioAudioRecorder(private val context: Context) {
                                 for (i in 0 until readFrames) {
                                     val norm = (preallocShort[i].toFloat() / 32768f) * MIC_PREAMP_GAIN
                                     val clamped = norm.coerceIn(-0.99f, 0.99f)
-                                    val absV = abs(clamped)
-                                    if (absV > peakWindowMax) peakWindowMax = absV
+                                    sumSqWindow += clamped.toDouble() * clamped.toDouble()
+                                    countWindow++
                                     val s = (clamped * 32767f).roundToInt().coerceIn(-32767, 32767)
                                     preallocBytes[i * 2] = (s and 0xFF).toByte()
                                     preallocBytes[i * 2 + 1] = ((s shr 8) and 0xFF).toByte()
@@ -204,9 +205,10 @@ class StudioAudioRecorder(private val context: Context) {
                             if (nowMs - lastPeakEmitMs >= PEAK_INTERVAL_MS) {
                                 lastPeakEmitMs = nowMs
                                 val elapsedMs = (recordedFramesCount * 1000L) / SAMPLE_RATE
-                                val emitPeak = (0.14f + peakWindowMax * 1.1f).coerceIn(0.14f, 1.0f)
-                                peakWindowMax = 0f
-                                onLivePeak50ms(emitPeak, elapsedMs)
+                                val emitRms = if (countWindow > 0) kotlin.math.sqrt(sumSqWindow / countWindow).toFloat() else 0f
+                                sumSqWindow = 0.0
+                                countWindow = 0
+                                onLivePeak50ms(emitRms, elapsedMs)
                             }
                         } else if (readFrames < 0) {
                             hadUnderrunFlag = true

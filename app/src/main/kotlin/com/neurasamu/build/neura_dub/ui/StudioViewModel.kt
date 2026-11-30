@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.neurasamu.build.neura_dub.audio.MasterAudioMixerEngine
+import com.neurasamu.build.neura_dub.audio.WaveformEnergyCache
 import com.neurasamu.build.neura_dub.audio.WaveformPeakCache
 import com.neurasamu.build.neura_dub.audio.AudioTimelineEngine
 import com.neurasamu.build.neura_dub.audio.VoiceFxPreset
@@ -304,7 +305,8 @@ class StudioViewModel @Inject constructor(
         if (mode == ProjectMode.VIDEO && uri != null) {
             prepareProxyAndAudioCacheForClip(firstClip.id, uri)
         } else {
-            scheduleAudioCacheRebuild(project, debounceMs = 0L)
+            project.editState.audioClips.forEach { ensureWaveformPeaksCachedForClip(it) }
+        scheduleAudioCacheRebuild(project, debounceMs = 0L)
         }
     }
 
@@ -669,7 +671,7 @@ class StudioViewModel @Inject constructor(
             onLivePeak50ms = { peak, elapsedMs ->
                 _liveMicAmplitude.value = peak
                 val curLive = _liveRecording.value
-                val nextPeaks = (curLive.livePeaks + peak).takeLast(120)
+                val nextPeaks = curLive.livePeaks + peak
                 _liveRecording.value = curLive.copy(
                     isActive = true,
                     durationMs = elapsedMs,
@@ -731,6 +733,12 @@ class StudioViewModel @Inject constructor(
                     showBanner("Audio buffer underrun detected during recording")
                 }
 
+                WaveformEnergyCache.getOrBuildEnergy10ms(
+                    context = appContext,
+                    sourcePathOrUri = result.wavPath,
+                    isUri = false,
+                    durationMs = result.durationMs
+                )
                 val (_, peaks) = MediaMetadataHelper.extractWavPeaks(result.wavPath)
                 val recNumber = current.editState.audioClips.count { it.kind == ClipKind.RECORD } + 1
 
@@ -830,20 +838,16 @@ class StudioViewModel @Inject constructor(
     }
 
     fun ensureWaveformPeaksCachedForClip(clip: AudioClipItem) {
-        val cached = WaveformPeakCache.getCached(clip.sourcePathOrUri)
-        if (cached != null) {
-            applyCachedPeaksToSource(clip.sourcePathOrUri, cached)
-            return
-        }
         viewModelScope.launch {
-            val peaks = WaveformPeakCache.getOrExtractPeaks(
+            WaveformEnergyCache.getOrBuildEnergy10ms(
                 context = appContext,
                 sourcePathOrUri = clip.sourcePathOrUri,
                 isUri = clip.isUri,
                 durationMs = clip.durationMs
             )
-            if (peaks.isNotEmpty()) {
-                applyCachedPeaksToSource(clip.sourcePathOrUri, peaks)
+            val cached = WaveformPeakCache.getCached(clip.sourcePathOrUri)
+            if (cached != null) {
+                applyCachedPeaksToSource(clip.sourcePathOrUri, cached)
             }
         }
     }

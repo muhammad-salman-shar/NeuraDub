@@ -28,6 +28,9 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import com.neurasamu.build.neura_dub.audio.WaveformEnergyCache
+import com.neurasamu.build.neura_dub.audio.InShotWaveformConstants
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
@@ -81,9 +84,15 @@ fun AudioEditSheet(
 
     val effectiveDurMs = clip.effectiveDurationMs()
     val maxFadeSec = AudioTimelineEngine.maxFadeSecForClip(clip).coerceAtLeast(0.1f)
-    val fullPeaks = WaveformPeakCache.getCached(clip.sourcePathOrUri)
-        ?: clip.waveformPeaks.ifEmpty { List(72) { idx -> 0.25f + ((idx * 17) % 10) * 0.07f } }
-    val waveAccent = if (clip.kind == ClipKind.RECORD) EditSheetCoral else EditSheetPurple
+    val cacheVersion by WaveformEnergyCache.cacheVersion.collectAsState()
+    val energy10ms = remember(clip.sourcePathOrUri, cacheVersion) {
+        WaveformEnergyCache.getMemory(clip.sourcePathOrUri)
+    }
+    val clipBgColor = if (clip.kind == ClipKind.RECORD) {
+        Color(InShotWaveformConstants.RECORD_CLIP_COLOR_HEX)
+    } else {
+        Color(InShotWaveformConstants.MUSIC_CLIP_COLOR_HEX)
+    }
 
     Column(
         modifier = Modifier
@@ -196,7 +205,7 @@ fun AudioEditSheet(
                 .fillMaxWidth()
                 .height(68.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .background(EditSheetCard)
+                .background(clipBgColor.copy(alpha = 0.88f))
                 .border(1.dp, Color(0xFF2E2E3B), RoundedCornerShape(10.dp))
         ) {
             val handleWidthDp = 16.dp
@@ -215,6 +224,17 @@ fun AudioEditSheet(
             } else 0f
             val playheadX = leftEdgePx + playheadFrac * activeSpanPx
 
+            InShotEditSheetWaveformCanvas(
+                energy10ms = energy10ms,
+                sourceDurationMs = clip.durationMs,
+                trimStartRatio = trimStartRatio,
+                trimEndRatio = trimEndRatio,
+                isRecorded = clip.kind == ClipKind.RECORD,
+                leftPaddingPx = handleWidthPx,
+                usableWidthPx = usableWidthPx,
+                modifier = Modifier.fillMaxSize()
+            )
+
             Canvas(
                 modifier = Modifier
                     .fillMaxSize()
@@ -229,35 +249,17 @@ fun AudioEditSheet(
                         }
                     }
             ) {
-                val cy = size.height / 2f
-                val maxBarH = size.height * 0.78f
-                val count = fullPeaks.size.coerceAtLeast(1)
-                val step = usableWidthPx / count.toFloat()
-
-                for (i in 0 until count) {
-                    val x = handleWidthPx + i * step + step * 0.5f
-                    val barH = (fullPeaks[i] * maxBarH).coerceAtLeast(4f)
-                    val inside = x >= leftEdgePx && x <= rightEdgePx
-                    drawLine(
-                        color = if (inside) waveAccent else waveAccent.copy(alpha = 0.22f),
-                        start = Offset(x, cy - barH / 2f),
-                        end = Offset(x, cy + barH / 2f),
-                        strokeWidth = (step * 0.55f).coerceIn(1.5f, 4f),
-                        cap = StrokeCap.Round
-                    )
-                }
-
-                // Dimmed curtains outside [leftEdgePx..rightEdgePx]
+                // Subtle outer trim curtain (bars themselves are already dimmed to 0.12 alpha in unified renderer)
                 if (leftEdgePx > 0f) {
                     drawRect(
-                        color = Color.Black.copy(alpha = 0.58f),
+                        color = Color.Black.copy(alpha = 0.30f),
                         topLeft = Offset.Zero,
                         size = Size(leftEdgePx, size.height)
                     )
                 }
                 if (rightEdgePx < size.width) {
                     drawRect(
-                        color = Color.Black.copy(alpha = 0.58f),
+                        color = Color.Black.copy(alpha = 0.30f),
                         topLeft = Offset(rightEdgePx, 0f),
                         size = Size(size.width - rightEdgePx, size.height)
                     )
