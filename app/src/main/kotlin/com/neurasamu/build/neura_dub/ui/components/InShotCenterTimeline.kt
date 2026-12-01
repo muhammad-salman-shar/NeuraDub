@@ -1324,30 +1324,25 @@ private fun AudioCurtainClipBox(
     val latestOnTrimLeft by rememberUpdatedState(onLiveTrimLeft)
     val latestOnTrimRight by rememberUpdatedState(onLiveTrimRight)
 
+    val barColor = if (clip.kind == ClipKind.RECORD) {
+        Color(InShotWaveformConstants.RECORD_CLIP_COLOR_HEX)
+    } else {
+        Color(InShotWaveformConstants.MUSIC_CLIP_COLOR_HEX)
+    }
+
     val startDp = ((clip.startMs / 1000f) * InShotTimelineConstants.PX_PER_SECOND_DP).dp
     val rawWidthDp = ((clip.effectiveDurationMs() / 1000f) * InShotTimelineConstants.PX_PER_SECOND_DP)
-        .coerceAtLeast(10f)
-        .dp
-    val visualInsetDp = if (clip.hasSplitGapLeft) (AudioTimelineConstants.SPLIT_VISUAL_GAP_DP / 2f).dp else 0.dp
+        .coerceAtLeast(24f).dp
+    val visualInsetDp = (AudioTimelineConstants.SPLIT_VISUAL_GAP_DP / 2f).dp
 
-    val barColor = when (clip.kind) {
-        ClipKind.RECORD -> Color(InShotWaveformConstants.RECORD_CLIP_COLOR_HEX)
-        ClipKind.MUSIC -> StudioViolet
-        ClipKind.EXTRACTED -> Color(0xFF26A69A)
+    val cacheVersion by WaveformEnergyCache.cacheVersion.collectAsState()
+    val energy10ms = remember(clip.sourcePathOrUri, cacheVersion) {
+        WaveformEnergyCache.getMemory(clip.sourcePathOrUri)
     }
-
-    val cachedEnergy = remember(clip.sourcePathOrUri) {
-        WaveformEnergyCache.getCachedEnergy10ms(clip.sourcePathOrUri)
-    }
-    val cachedPeaks = remember(clip.sourcePathOrUri) {
-        WaveformPeakCache.getCachedPeaks(clip.sourcePathOrUri)
-    }
-    val displayPeaks = remember(clip.id, clip.sourcePathOrUri, clip.waveformPeaks, cachedPeaks) {
-        when {
-            clip.waveformPeaks.isNotEmpty() -> clip.waveformPeaks
-            !cachedPeaks.isNullOrEmpty() -> cachedPeaks
-            else -> emptyList()
-        }
+    val volLabel = if (clip.isMuted || clip.volume <= 0.005f) {
+        "🔇0%"
+    } else {
+        "🔈${(clip.volume * 100f).roundToInt()}%"
     }
 
     val handleWidthDp = 14.dp
@@ -1373,61 +1368,61 @@ private fun AudioCurtainClipBox(
                 shape = RoundedCornerShape(8.dp)
             )
     ) {
-        InShotAudioWaveformCanvas(
-            clip = clip,
-            energy10ms = cachedEnergy,
-            fallbackPeaks = displayPeaks,
+{
+        // Unified InShot RMS Waveform Renderer (fixed time grid, virtualized, crisp pixel-snapped)
+        InShotTimelineWaveformCanvas(
+            energy10ms = energy10ms,
+            sourceDurationMs = clip.durationMs,
+            trimStartRatio = clip.trimStartRatio,
+            trimEndRatio = clip.trimEndRatio,
+            speed = clip.speed,
             pxPerSec = pxPerSec,
-            visibleStartPx = visibleStartPxInClip,
-            visibleEndPx = visibleEndPxInClip,
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 4.dp, vertical = 4.dp)
+            isRecorded = clip.kind == ClipKind.RECORD,
+            visibleStartPxInClip = visibleStartPxInClip,
+            visibleEndPxInClip = visibleEndPxInClip,
+            modifier = Modifier.fillMaxSize()
         )
 
-        val volLabel = if (clip.isMuted || clip.volume <= 0.005f) {
-            "🔇0%"
-        } else {
-            "🔈${(clip.volume * 100f).roundToInt()}%"
-        }
-
-        Row(
+        // Top-left filename (dark text) & bottom-left volume label
+        val textStartPad = if (isSelected) handleWidthDp + 4.dp else 6.dp
+        val textEndPad = if (isSelected) handleWidthDp + 4.dp else 6.dp
+        Column(
             modifier = Modifier
-                .align(Alignment.TopStart)
-                .padding(start = if (isSelected) 16.dp else 6.dp, top = 2.dp, end = if (isSelected) 16.dp else 6.dp)
-                .clip(RoundedCornerShape(4.dp))
-                .background(Color.Black.copy(alpha = 0.45f))
-                .padding(horizontal = 4.dp, vertical = 1.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                .fillMaxSize()
+                .padding(start = textStartPad, end = textEndPad, top = 2.dp, bottom = 2.dp),
+            verticalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
                 text = clip.title,
-                color = Color.White,
-                fontSize = 9.sp,
+                color = Color(0xFF14141A),
+                fontSize = 9.5.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
                 text = volLabel,
-                color = if (clip.isMuted) Color(0xFFFFCDD2) else Color.White.copy(alpha = 0.92f),
-                fontSize = 8.sp,
-                fontWeight = FontWeight.SemiBold
+                color = Color(0xFF1F1F28),
+                fontSize = 8.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1
             )
         }
 
+        // Left & Right White Curtain-Trim Handles when selected
         if (isSelected) {
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .width(handleWidthDp)
                     .fillMaxHeight()
+                    .clip(RoundedCornerShape(topStart = 7.dp, bottomStart = 7.dp))
                     .background(Color.White)
                     .pointerInput(clip.id, pxPerSec) {
                         var lastSnapped = false
                         detectDragGestures(
                             onDragStart = {
+                                lastSnapped = false
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                 latestOnStart()
                             },
@@ -1436,11 +1431,13 @@ private fun AudioCurtainClipBox(
                             onDrag = { change, dragAmount ->
                                 change.consume()
                                 val deltaMs = ((dragAmount.x / pxPerSec) * 1000f).toLong()
-                                val snapped = latestOnTrimLeft(deltaMs)
-                                if (snapped && !lastSnapped) {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                if (deltaMs != 0L) {
+                                    val snapped = latestOnTrimLeft(deltaMs)
+                                    if (snapped && !lastSnapped) {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                    lastSnapped = snapped
                                 }
-                                lastSnapped = snapped
                             }
                         )
                     },
@@ -1450,6 +1447,7 @@ private fun AudioCurtainClipBox(
                     modifier = Modifier
                         .width(2.dp)
                         .height(14.dp)
+                        .clip(RoundedCornerShape(2.dp))
                         .background(Color(0xFF1E1E1E))
                 )
             }
@@ -1459,11 +1457,13 @@ private fun AudioCurtainClipBox(
                     .align(Alignment.CenterEnd)
                     .width(handleWidthDp)
                     .fillMaxHeight()
+                    .clip(RoundedCornerShape(topEnd = 7.dp, bottomEnd = 7.dp))
                     .background(Color.White)
                     .pointerInput(clip.id, pxPerSec) {
                         var lastSnapped = false
                         detectDragGestures(
                             onDragStart = {
+                                lastSnapped = false
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                 latestOnStart()
                             },
@@ -1472,11 +1472,13 @@ private fun AudioCurtainClipBox(
                             onDrag = { change, dragAmount ->
                                 change.consume()
                                 val deltaMs = ((dragAmount.x / pxPerSec) * 1000f).toLong()
-                                val snapped = latestOnTrimRight(deltaMs)
-                                if (snapped && !lastSnapped) {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                if (deltaMs != 0L) {
+                                    val snapped = latestOnTrimRight(deltaMs)
+                                    if (snapped && !lastSnapped) {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                    lastSnapped = snapped
                                 }
-                                lastSnapped = snapped
                             }
                         )
                     },
@@ -1486,9 +1488,11 @@ private fun AudioCurtainClipBox(
                     modifier = Modifier
                         .width(2.dp)
                         .height(14.dp)
+                        .clip(RoundedCornerShape(2.dp))
                         .background(Color(0xFF1E1E1E))
                 )
             }
         }
+    }
     }
 }

@@ -403,9 +403,6 @@ fun StudioVideoSurfacePlayer(
                     val currentVideoGlobalMs = latestClipStartMs + ((actualVideoLocalMs - latestTrimStartMs).coerceAtLeast(0) / latestClipSpeed).toLong()
                     TimelineDebugStore.updateMediaClocks(currentVideoGlobalMs, audioClockGlobalMs)
 
-                    val currentVideoGlobalMs = latestClipStartMs + ((actualVideoLocalMs - latestTrimStartMs).coerceAtLeast(0) / latestClipSpeed).toLong()
-                    TimelineDebugStore.updateMediaClocks(currentVideoGlobalMs, audioClockGlobalMs)
-
                     // 4. Report Telemetry to Dev Perf Overlay every 150ms
                     if (nowMs - lastPerfReportMs >= 150L || droppedDelta > 0) {
                         lastPerfReportMs = nowMs
