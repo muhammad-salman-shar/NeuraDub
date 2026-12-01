@@ -126,6 +126,8 @@ fun InShotCenterTimeline(
     isVideoClipSelected: Boolean,
     selectedAudioClipId: String?,
     liveRecording: LiveRecordingState = LiveRecordingState(),
+    isRecordMode: Boolean = false,
+    sessionRecordedRangeMs: Pair<Long, Long>? = null,
     onUserScrubTimeMs: (Long) -> Unit,
     onPausePlayback: () -> Unit,
     onToggleMuteActiveVideoClip: () -> Unit,
@@ -207,14 +209,18 @@ fun InShotCenterTimeline(
     val latestOnMoveAudio by rememberUpdatedState(onMoveAudioClipToTimeAndLane)
     val latestOnReorderVideo by rememberUpdatedState(onReorderVideoClips)
 
-    // ORIGIN = playheadCenterXPx (when scrollLeft == 0, content t=0 sits at exact playheadCenterXPx)
-    val originXPx = playheadCenterXPx
+    LaunchedEffect(isRecordMode) {
+        if (isRecordMode) leftControlsMeasuredWidthPx = 0f
+    }
+    val latestPlayheadCenterX by rememberUpdatedState(playheadCenterXPx)
+    val latestShowAudioLanes by rememberUpdatedState(showAudioLanes)
+    val latestIsRecordMode by rememberUpdatedState(isRecordMode)
 
     fun freshScrollTimeMs(scrollPx: Int = scrollState.value): Long {
         return TimelineCoordinateEngine.scrollToVisibleTimeMs(
             scrollLeftPx = scrollPx.toFloat(),
             playheadXPx = playheadCenterXPx,
-            originXPx = originXPx,
+            originXPx = latestPlayheadCenterX,
             pxPerSec = pxPerSec,
             clips = latestClips,
             totalDurationMs = latestTotalDurMs
@@ -239,14 +245,14 @@ fun InShotCenterTimeline(
                 val exactRulerMs = TimelineCoordinateEngine.rulerTickTimeAtPlayheadMs(
                     scrollLeftPx = scrollPx.toFloat(),
                     playheadXPx = playheadCenterXPx,
-                    originXPx = originXPx,
+                    originXPx = latestPlayheadCenterX,
                     pxPerSec = pxPerSec,
                     totalDurationMs = latestTotalDurMs
                 )
                 TimelineDebugStore.latestScrollTimeMs = exactScrollMs
                 TimelineDebugStore.latestLabelTimeMs = exactScrollMs
                 TimelineDebugStore.latestRulerTickTimeMs = exactRulerMs
-                TimelineDebugStore.latestOriginX = originXPx
+                TimelineDebugStore.latestOriginX = latestPlayheadCenterX
                 TimelineDebugStore.latestPlayheadX = playheadCenterXPx
                 TimelineDebugStore.latestPxPerSec = pxPerSec
 
@@ -316,6 +322,8 @@ fun InShotCenterTimeline(
     val extraCollapsedLanes = allLanes.drop(3)
     val visibleLanesToRender = if (extraTracksExpanded) allLanes else topThreeLanes
     val hasCollapsedBar = extraCollapsedLanes.isNotEmpty() && !extraTracksExpanded
+    val latestVisibleLanes by rememberUpdatedState(visibleLanesToRender)
+    val latestHasCollapsedBar by rememberUpdatedState(hasCollapsedBar)
 
     // Reconcile state IDs vs rendered IDs every render (Task/Bug 2 guard)
     val stateClipIds = remember(clips, audioClips) {
@@ -379,15 +387,15 @@ fun InShotCenterTimeline(
                         touchXPx = downRootX,
                         touchYPx = downRootY,
                         scrollLeftPx = scrollState.value.toFloat(),
-                        originXPx = originXPx,
+                        originXPx = latestPlayheadCenterX,
                         pxPerSec = pxPerSec,
-                        showAudioLanes = showAudioLanes,
+                        showAudioLanes = latestShowAudioLanes && !latestIsRecordMode,
                         audioViewportTopPx = audioViewportTopInRootPx,
                         audioViewportBottomPx = audioViewportBottomInRootPx,
                         videoRowTopPx = videoRowTopInRootPx,
                         videoRowBottomPx = videoRowBottomInRootPx,
-                        visibleLanesTopToBottom = visibleLanesToRender,
-                        hasCollapsedBar = hasCollapsedBar,
+                        visibleLanesTopToBottom = latestVisibleLanes,
+                        hasCollapsedBar = latestHasCollapsedBar,
                         collapsedBarBottomPx = audioViewportTopInRootPx + collapsedBarHeightPx,
                         rowHeightPx = trackRowHeightPx,
                         audioClips = latestAudioClips,
@@ -554,10 +562,10 @@ fun InShotCenterTimeline(
         ) {
             val timelineViewportWidthDp = maxWidth
             val halfViewportDp = timelineViewportWidthDp / 2f
-            val measuredLeftDp = if (leftControlsMeasuredWidthPx > 0f) {
-                with(density) { leftControlsMeasuredWidthPx.toDp() }
-            } else {
-                (InShotTimelineConstants.PLUS_BUTTON_SIZE_DP + 44 + 14).dp
+            val measuredLeftDp = when {
+                isRecordMode -> 0.dp
+                leftControlsMeasuredWidthPx > 0f -> with(density) { leftControlsMeasuredWidthPx.toDp() }
+                else -> (InShotTimelineConstants.PLUS_BUTTON_SIZE_DP + 44 + 12).dp
             }
             // Exact startSpacer so at scrollState.value == 0, t=0 sits at exact playheadCenterXPx!
             val startSpacerDp = (halfViewportDp - measuredLeftDp).coerceAtLeast(0.dp)
@@ -570,8 +578,8 @@ fun InShotCenterTimeline(
             ) {
                 Spacer(modifier = Modifier.width(startSpacerDp))
 
-                // Left Controls: '+' Button & 50% Icon-Only Mute Button (measured dynamically)
-                Row(
+                // Left Controls: '+' Button & 50% Icon-Only Mute Button (hidden in Record Mode like InShot)
+                if (!isRecordMode) Row(
                     modifier = Modifier
                         .onGloballyPositioned { c ->
                             leftControlsMeasuredWidthPx = c.size.width.toFloat()
@@ -637,7 +645,7 @@ fun InShotCenterTimeline(
                     modifier = Modifier.width(fullSourceStripWidthDp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    if (showAudioLanes) {
+                    if (showAudioLanes && !isRecordMode) {
                         val fixedAudioViewportHeightDp = (
                             AudioTimelineConstants.AUDIO_TRACK_HEIGHT_DP * AudioTimelineConstants.MAX_VISIBLE_TRACKS_BEFORE_SCROLL +
                                 AudioTimelineConstants.AUDIO_TRACK_SPACING_DP * (AudioTimelineConstants.MAX_VISIBLE_TRACKS_BEFORE_SCROLL - 1)
@@ -789,15 +797,22 @@ fun InShotCenterTimeline(
                                 videoRowBottomInRootPx = videoRowTopInRootPx + c.size.height.toFloat()
                             }
                     ) {
-                        if (liveRecording.isActive && liveRecording.durationMs > 0L) {
-                            val sweepStartDp = ((liveRecording.startTimeMs / 1000f) * InShotTimelineConstants.PX_PER_SECOND_DP).dp
-                            val sweepWidthDp = ((liveRecording.durationMs / 1000f) * InShotTimelineConstants.PX_PER_SECOND_DP).coerceAtLeast(4f).dp
+                        val activeRedSpan: Pair<Long, Long>? = when {
+                            liveRecording.isActive && liveRecording.durationMs > 0L ->
+                                liveRecording.startTimeMs to (liveRecording.startTimeMs + liveRecording.durationMs)
+                            isRecordMode && sessionRecordedRangeMs != null -> sessionRecordedRangeMs
+                            else -> null
+                        }
+                        if (activeRedSpan != null) {
+                            val spanDurMs = (activeRedSpan.second - activeRedSpan.first).coerceAtLeast(50L)
+                            val sweepStartDp = ((activeRedSpan.first / 1000f) * InShotTimelineConstants.PX_PER_SECOND_DP).dp
+                            val sweepWidthDp = ((spanDurMs / 1000f) * InShotTimelineConstants.PX_PER_SECOND_DP).coerceAtLeast(4f).dp
                             Box(
                                 modifier = Modifier
                                     .offset(x = sweepStartDp)
                                     .width(sweepWidthDp)
                                     .fillMaxHeight()
-                                    .background(Color(0xFFE53935).copy(alpha = 0.58f))
+                                    .background(Color(0xFFE53935).copy(alpha = 0.62f))
                             )
                         }
                         if (isVideoReorderMode) {
@@ -897,8 +912,8 @@ fun InShotCenterTimeline(
                                             clip = clip,
                                             isSelected = isSelected,
                                             hasSplitDivider = clips.size > 1 && clipIdx > 0,
-                                            showAudioModeLabels = showAudioLanes,
-                                            showOriginalIndigoTint = showAudioLanes && clipIdx == 0,
+                                            showAudioModeLabels = showAudioLanes && !isRecordMode,
+                                            showOriginalIndigoTint = showAudioLanes && !isRecordMode,
                                             filmstripThumbs = filmstripThumbs,
                                             pxPerSec = pxPerSec,
                                             onHandleGrabbed = {
@@ -949,7 +964,7 @@ fun InShotCenterTimeline(
 
             // FIXED 3dp WHITE VERTICAL PLAYHEAD LINE AT EXACT HORIZONTAL CENTER (NEVER MOVES!)
             val visibleAudioRows = visibleLanesToRender.size.coerceAtMost(AudioTimelineConstants.MAX_VISIBLE_TRACKS_BEFORE_SCROLL)
-            val audioExtraHeightDp = if (showAudioLanes && visibleAudioRows > 0) {
+            val audioExtraHeightDp = if (showAudioLanes && !isRecordMode && visibleAudioRows > 0) {
                 (visibleAudioRows * (AudioTimelineConstants.AUDIO_TRACK_HEIGHT_DP + AudioTimelineConstants.AUDIO_TRACK_SPACING_DP)).dp
             } else {
                 0.dp

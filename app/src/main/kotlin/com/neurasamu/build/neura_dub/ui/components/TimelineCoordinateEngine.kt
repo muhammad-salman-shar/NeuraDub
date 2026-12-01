@@ -127,7 +127,8 @@ object TimelineCoordinateEngine {
         totalDurationMs: Long
     ): Long {
         if (pxPerSec <= 0.01f || clips.isEmpty()) return 0L
-        val effectiveScrollPx = (scrollLeftPx + (playheadXPx - originXPx)).coerceAtLeast(0f)
+        // startSpacer aligns content t=0 directly under playheadCenterXPx at scrollLeft==0
+        val effectiveScrollPx = scrollLeftPx.coerceAtLeast(0f)
         var accFullPx = 0f
         var accVisibleMs = 0L
         for (c in clips) {
@@ -187,7 +188,7 @@ object TimelineCoordinateEngine {
         totalDurationMs: Long
     ): Long {
         if (pxPerSec <= 0.01f) return 0L
-        val rawSec = ((scrollLeftPx + (playheadXPx - originXPx)) / pxPerSec).coerceAtLeast(0f)
+        val rawSec = (scrollLeftPx.coerceAtLeast(0f) / pxPerSec).coerceAtLeast(0f)
         return (rawSec * 1000.0).roundToLong().coerceIn(0L, totalDurationMs)
     }
 
@@ -218,9 +219,11 @@ object TimelineCoordinateEngine {
         if (contentXPx < 0f) return TimelineModelHit.EmptyHit
         val touchTimeMs = ((contentXPx / pxPerSec) * 1000.0).roundToLong()
 
-        // 1. Check Audio Lanes region
-        if (showAudioLanes && touchYPx in audioViewportTopPx..audioViewportBottomPx) {
-            if (hasCollapsedBar && touchYPx <= collapsedBarBottomPx) {
+        // 1. Check Audio Lanes region (generous +/- 8px vertical touch slack)
+        if (showAudioLanes && audioViewportBottomPx > audioViewportTopPx &&
+            touchYPx in (audioViewportTopPx - 8f)..(audioViewportBottomPx + 8f)
+        ) {
+            if (hasCollapsedBar && touchYPx <= collapsedBarBottomPx + 4f) {
                 return TimelineModelHit.CollapsedBarHit
             }
             val lanesStartY = if (hasCollapsedBar) collapsedBarBottomPx else audioViewportTopPx
@@ -230,14 +233,14 @@ object TimelineCoordinateEngine {
                 val targetLane = visibleLanesTopToBottom[rowIdx]
                 val hitAudio = audioClips.firstOrNull { ac ->
                     ac.laneIndex == targetLane &&
-                        touchTimeMs in (ac.startMs - 40L)..(ac.endMs() + 40L)
+                        touchTimeMs in (ac.startMs - 80L)..(ac.endMs() + 80L)
                 }
                 if (hitAudio != null) return TimelineModelHit.AudioHit(hitAudio)
             }
         }
 
         // 2. Check Video Filmstrip region
-        if (touchYPx in videoRowTopPx..videoRowBottomPx) {
+        if (videoRowBottomPx > videoRowTopPx && touchYPx in (videoRowTopPx - 6f)..(videoRowBottomPx + 6f)) {
             var accFullPx = 0f
             videoClips.forEachIndexed { idx, vc ->
                 val segSourceSec = ((vc.sourceMaxRatio - vc.sourceMinRatio).coerceIn(0.005f, 1f) * vc.durationMs) / 1000f

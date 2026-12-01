@@ -521,6 +521,10 @@ class StudioViewModel @Inject constructor(
         _selectedAudioClipId.value = null
         _activeClipIndex.value = 0
         _currentTimeMs.value = 0L
+        _sessionRecordedRangeMs.value = null
+        com.neurasamu.build.neura_dub.ui.components.TimelineDebugStore.latestScrollTimeMs = 0L
+        com.neurasamu.build.neura_dub.ui.components.TimelineDebugStore.latestLabelTimeMs = 0L
+        com.neurasamu.build.neura_dub.ui.components.TimelineDebugStore.latestRulerTickTimeMs = 0L
         _isPlayerReady.value = project.mediaUri.isNullOrBlank() || project.mode == ProjectMode.AUDIO_ONLY
         _perfTelemetry.value = PerfTelemetryState(
             overlayVisible = _perfTelemetry.value.overlayVisible,
@@ -743,6 +747,8 @@ class StudioViewModel @Inject constructor(
     private var recordingStartPlayheadMs: Long = 0L
     private var stagedToolSnapshot: EditSnapshot? = null
     private var lastRecordedClipIdInSession: String? = null
+    private val _sessionRecordedRangeMs = MutableStateFlow<Pair<Long, Long>?>(null)
+    val sessionRecordedRangeMs: StateFlow<Pair<Long, Long>?> = _sessionRecordedRangeMs.asStateFlow()
 
     fun startDubRecordingWithTimer() {
         if (_isRecordingDub.value || _countdownSeconds.value > 0) return
@@ -827,6 +833,7 @@ class StudioViewModel @Inject constructor(
 
         val staleId = lastRecordedClipIdInSession
         lastRecordedClipIdInSession = null
+        _sessionRecordedRangeMs.value = null
         if (staleId != null) {
             updateEdit { snap ->
                 snap.copy(audioClips = snap.audioClips.filterNot { it.id == staleId })
@@ -852,6 +859,7 @@ class StudioViewModel @Inject constructor(
         _liveMicAmplitude.value = 0f
         _liveRecording.value = LiveRecordingState()
         lastRecordedClipIdInSession = null
+        _sessionRecordedRangeMs.value = null
         cancelToolEditSession()
     }
 
@@ -981,8 +989,9 @@ class StudioViewModel @Inject constructor(
                     )
                 }
                 lastRecordedClipIdInSession = newRecClip.id
+                _sessionRecordedRangeMs.value = syncedStartMs to (syncedStartMs + result.durationMs)
                 _selectedAudioClipId.value = newRecClip.id
-                userScrubToTimeMs(syncedStartMs)
+                userScrubToTimeMs((syncedStartMs + result.durationMs).coerceAtMost(current.effectiveTotalDurationMs()))
                 if (!result.hadBufferUnderrun) {
                     showBanner("Saved Rec $recNumber (${String.format("%.1fs", result.durationMs / 1000f)})")
                 }
@@ -1143,7 +1152,7 @@ class StudioViewModel @Inject constructor(
 
     fun splitVideoClipAtPlayhead(explicitScrollTimeMs: Long? = null) {
         val current = _activeProject.value ?: return
-        val playheadMs = explicitScrollTimeMs ?: com.neurasamu.build.neura_dub.ui.components.TimelineDebugStore.latestScrollTimeMs.takeIf { it > 0L } ?: _currentTimeMs.value
+        val playheadMs = explicitScrollTimeMs ?: _currentTimeMs.value
         val clips = current.effectiveVideoClips()
         var accMs = 0L
         var splitDone = false
@@ -1596,7 +1605,7 @@ class StudioViewModel @Inject constructor(
 
     fun splitSelectedAudioClipAtPlayhead(explicitScrollTimeMs: Long? = null) {
         val current = _activeProject.value ?: return
-        val freshTimeMs = explicitScrollTimeMs ?: com.neurasamu.build.neura_dub.ui.components.TimelineDebugStore.latestScrollTimeMs.takeIf { it > 0L } ?: _currentTimeMs.value
+        val freshTimeMs = explicitScrollTimeMs ?: _currentTimeMs.value
         val res = AudioTimelineEngine.splitAudioClip(
             audioClips = current.editState.audioClips,
             selectedClipId = _selectedAudioClipId.value,
@@ -1934,6 +1943,7 @@ class StudioViewModel @Inject constructor(
         }
         stagedToolSnapshot = null
         lastRecordedClipIdInSession = null
+        _sessionRecordedRangeMs.value = null
         if (_activeVideoTool.value != null) {
             _activeVideoTool.value = null
             _dockLevel.value = DockLevel.VIDEO_TOOLS

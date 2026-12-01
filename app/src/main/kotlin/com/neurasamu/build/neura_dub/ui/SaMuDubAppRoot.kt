@@ -36,6 +36,7 @@ fun SaMuDubAppRoot(
     val muteOthersWhileRecording by viewModel.muteOthersWhileRecording.collectAsState()
     val globalSyncOffsetMs by viewModel.globalSyncOffsetMs.collectAsState()
     val liveRecording by viewModel.liveRecording.collectAsState()
+    val sessionRecordedRangeMs by viewModel.sessionRecordedRangeMs.collectAsState()
     val countdownSeconds by viewModel.countdownSeconds.collectAsState()
     val undoStack by viewModel.undoStack.collectAsState()
     val redoStack by viewModel.redoStack.collectAsState()
@@ -104,6 +105,7 @@ fun SaMuDubAppRoot(
                 muteOthersWhileRecording = muteOthersWhileRecording,
                 globalSyncOffsetMs = globalSyncOffsetMs,
                 liveRecording = liveRecording,
+                sessionRecordedRangeMs = sessionRecordedRangeMs,
                 countdownSeconds = countdownSeconds,
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty(),

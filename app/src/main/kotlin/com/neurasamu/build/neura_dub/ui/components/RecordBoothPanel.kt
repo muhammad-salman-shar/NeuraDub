@@ -1,18 +1,16 @@
 package com.neurasamu.build.neura_dub.ui.components
 
 import android.Manifest
-import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
-import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,15 +23,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -41,41 +34,35 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import com.neurasamu.build.neura_dub.ui.theme.StudioAmber
-import com.neurasamu.build.neura_dub.ui.theme.StudioBg
-import com.neurasamu.build.neura_dub.ui.theme.StudioBorder
 import com.neurasamu.build.neura_dub.ui.theme.StudioCyan
-import com.neurasamu.build.neura_dub.ui.theme.StudioRose
 import com.neurasamu.build.neura_dub.ui.theme.StudioSurfaceElevated
 import com.neurasamu.build.neura_dub.ui.theme.StudioSurfaceHighest
-import com.neurasamu.build.neura_dub.ui.theme.TextMuted
-import com.neurasamu.build.neura_dub.ui.theme.TextPrimary
 import com.neurasamu.build.neura_dub.ui.theme.TextSecondary
 import kotlin.math.roundToInt
 
-object RecordBoothConstants {
-    const val HOLD_THRESHOLD_MS = 300L
-    const val TIMER_COUNTDOWN_SECONDS = 3
-    const val SYNC_OFFSET_MIN_MS = -500
-    const val SYNC_OFFSET_MAX_MS = 500
-}
-
+/**
+ * 100% InShot-style Record Booth Panel:
+ * - Ready: "Record (?)" + right ✓ | Left: Solo/OFF | Center: 66dp white-ring red circle | Right: Timer (3s/OFF)
+ * - Recording: "Record" only | Center: white-ring red stop square (■)
+ * - Take Recorded: Left ✕ (discard) & ↺ (reset/re-record) | Center "Record (?)" | Right ✓ (save)
+ */
 @Composable
 fun RecordBoothPanel(
     isMicWarmed: Boolean,
     isRecording: Boolean,
+    hasRecordedTake: Boolean = false,
     countdownSeconds: Int,
     timerEnabled: Boolean,
     muteOthersWhileRecording: Boolean,
@@ -89,6 +76,8 @@ fun RecordBoothPanel(
     onStartRecordingWithTimer: () -> Unit,
     onCancelCountdown: () -> Unit,
     onStopRecording: () -> Unit,
+    onResetRecording: () -> Unit = {},
+    onCancelAndClose: () -> Unit = {},
     onPermissionDeniedBanner: () -> Unit,
     onClosePanel: () -> Unit
 ) {
@@ -99,307 +88,258 @@ fun RecordBoothPanel(
                 PackageManager.PERMISSION_GRANTED
         )
     }
-    var permissionDenied by remember { mutableStateOf(false) }
-
-    val micPermissionLauncher = rememberLauncherForActivityResult(
+    val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         hasMicPermission = granted
-        permissionDenied = !granted
-        if (granted) {
-            onWarmUpMic()
-        } else {
-            onPermissionDeniedBanner()
-        }
+        if (granted) onWarmUpMic() else onPermissionDeniedBanner()
     }
 
-    // Request mic permission ONCE on panel open & warm up raw 48kHz AudioRecord stream
-    LaunchedEffect(Unit) {
-        if (hasMicPermission) {
-            onWarmUpMic()
-        } else {
-            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-        }
+    LaunchedEffect(hasMicPermission) {
+        if (hasMicPermission) onWarmUpMic()
     }
-
     DisposableEffect(Unit) {
-        onDispose {
-            onReleaseMicWarmUp()
-        }
+        onDispose { onReleaseMicWarmUp() }
     }
 
-    val latestIsRecording by rememberUpdatedState(isRecording)
-    val latestCountdown by rememberUpdatedState(countdownSeconds)
-    val latestTimerEnabled by rememberUpdatedState(timerEnabled)
-    val latestMicWarmed by rememberUpdatedState(isMicWarmed)
-    val latestHasPerm by rememberUpdatedState(hasMicPermission)
+    var showSyncDrawer by remember { mutableStateOf(false) }
+    var isPressed by remember { mutableStateOf(false) }
+    val btnScale by animateFloatAsState(
+        targetValue = if (isPressed) 0.93f else 1.0f,
+        animationSpec = tween(durationMillis = 130),
+        label = "inShotRecScale"
+    )
 
     Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color(0xFF1E1E1E))
+            .padding(horizontal = 6.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        if (permissionDenied && !hasMicPermission) {
+        // TOP ROW: [✕] [↺] (when take recorded) | "Record (?)" | [✓] (when not actively recording)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(30.dp)
+        ) {
+            if (!isRecording && hasRecordedTake) {
+                Row(
+                    modifier = Modifier.align(Alignment.CenterStart),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = onCancelAndClose),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("✕", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = onResetRecording),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("↺", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+
             Row(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(StudioRose.copy(alpha = 0.16f))
-                    .border(1.dp, StudioRose.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    .align(Alignment.Center)
+                    .clickable(enabled = !isRecording) { showSyncDrawer = !showSyncDrawer },
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
-                    text = "Mic permission denied. Enable it in App Settings.",
-                    style = MaterialTheme.typography.labelSmall,
+                    text = if (countdownSeconds > 0) "Record (${countdownSeconds}s)" else "Record",
                     color = Color.White,
-                    modifier = Modifier.weight(1f)
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold
                 )
-                Spacer(modifier = Modifier.width(8.dp))
-                Button(
-                    onClick = {
-                        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                            data = Uri.fromParts("package", context.packageName, null)
-                        }
-                        context.startActivity(intent)
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = StudioRose),
-                    shape = RoundedCornerShape(8.dp)
+                if (!isRecording) {
+                    Box(
+                        modifier = Modifier
+                            .size(16.dp)
+                            .clip(CircleShape)
+                            .border(1.dp, Color(0xFF6A6A6A), CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("?", color = Color(0xFF8A8A8A), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+
+            if (!isRecording) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onClosePanel),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Text("Settings", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text("✓", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
 
-        // Main Row: TIMER Toggle (Left) | BIG RED RECORD BUTTON (Center) | CLOSE X (Right)
+        // CENTER CONTROLS ROW: [Solo/OFF]   [ 66dp White Ring Red Circle / Square ]   [Timer OFF/3s]
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.SpaceEvenly
         ) {
-            // TIMER Toggle Button (ON = "3s" amber badge, OFF = grey)
+            // Left: Mute-others / Solo Rec toggle
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(if (timerEnabled) StudioAmber.copy(alpha = 0.22f) else StudioSurfaceHighest)
-                    .border(
-                        1.dp,
-                        if (timerEnabled) StudioAmber else StudioBorder,
-                        RoundedCornerShape(10.dp)
-                    )
-                    .clickable(enabled = !isRecording) { onToggleTimer() }
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    .width(56.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { onToggleMuteOthers(!muteOthersWhileRecording) }
+                    .padding(vertical = 6.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Icon(
-                        imageVector = StudioIcons.Timer,
-                        contentDescription = "3s Timer Toggle",
-                        tint = if (timerEnabled) StudioAmber else TextMuted,
-                        modifier = Modifier.size(16.dp)
+                        imageVector = if (muteOthersWhileRecording) StudioIcons.VolumeOff else StudioIcons.VolumeOn,
+                        contentDescription = "Solo Rec",
+                        tint = if (muteOthersWhileRecording) StudioCyan else Color.White,
+                        modifier = Modifier.size(21.dp)
                     )
-                    Spacer(modifier = Modifier.width(5.dp))
                     Text(
-                        text = if (timerEnabled) "3s" else "OFF",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (timerEnabled) StudioAmber else TextMuted,
+                        text = if (muteOthersWhileRecording) "SOLO" else "OFF",
+                        color = if (muteOthersWhileRecording) StudioCyan else Color(0xFF9E9E9E),
+                        fontSize = 8.sp,
                         fontWeight = FontWeight.Bold
                     )
                 }
             }
 
-            // CENTER: BIG RED ROUND RECORD BUTTON (SINGLE UNIFIED POINTER GESTURE HANDLER)
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(
-                    modifier = Modifier
-                        .size(62.dp)
-                        .clip(CircleShape)
-                        .background(
-                            when {
-                                !hasMicPermission || !isMicWarmed -> Color(0xFF4A252A)
-                                isRecording -> StudioRose
-                                else -> Color(0xFFE53935)
-                            }
-                        )
-                        .border(
-                            width = 3.dp,
-                            color = if (isRecording) Color.White else Color(0xFFFF8A80),
-                            shape = CircleShape
-                        )
-                        .pointerInput(Unit) {
-                            awaitEachGesture {
-                                val down = awaitFirstDown(requireUnconsumed = false)
-                                down.consume()
-
-                                if (!latestHasPerm) {
-                                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                    waitForUpOrCancellation()
-                                    return@awaitEachGesture
-                                }
-                                if (!latestMicWarmed) {
-                                    waitForUpOrCancellation()
-                                    return@awaitEachGesture
-                                }
-
-                                // If counting down -> tap cancels countdown immediately
-                                if (latestCountdown > 0) {
-                                    onCancelCountdown()
-                                    waitForUpOrCancellation()
-                                    return@awaitEachGesture
-                                }
-
-                                // If already recording (tap mode) -> tap stops recording
-                                if (latestIsRecording) {
-                                    onStopRecording()
-                                    waitForUpOrCancellation()
-                                    return@awaitEachGesture
-                                }
-
-                                // TIMER ON -> start 3-2-1 countdown (tap mode, hold ignored)
-                                if (latestTimerEnabled) {
-                                    onStartRecordingWithTimer()
-                                    waitForUpOrCancellation()
-                                    return@awaitEachGesture
-                                }
-
-                                // TIMER OFF -> start immediately on pointerdown
-                                val downTimeMs = System.currentTimeMillis()
-                                onStartRecordingImmediate()
-
-                                // Wait for pointerup OR pointercancel (both treated identically)
-                                waitForUpOrCancellation()
-                                val pressDurationMs = System.currentTimeMillis() - downTimeMs
-
-                                // >= 300ms = Hold mode -> stop on release
-                                // < 300ms = Tap mode -> keep recording until next tap
-                                if (pressDurationMs >= RecordBoothConstants.HOLD_THRESHOLD_MS) {
-                                    onStopRecording()
-                                }
-                            }
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    when {
-                        !isMicWarmed && hasMicPermission -> {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(22.dp),
-                                color = Color.White,
-                                strokeWidth = 2.2.dp
-                            )
-                        }
-                        countdownSeconds > 0 -> {
-                            Text(
-                                text = countdownSeconds.toString(),
-                                color = Color.White,
-                                fontSize = 22.sp,
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                        }
-                        isRecording -> {
-                            Box(
-                                modifier = Modifier
-                                    .size(20.dp)
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(Color.White)
-                            )
-                        }
-                        else -> {
-                            Icon(
-                                imageVector = StudioIcons.MicStudio,
-                                contentDescription = "Record Voice",
-                                tint = Color.White,
-                                modifier = Modifier.size(26.dp)
-                            )
-                        }
-                    }
-                }
-                Spacer(modifier = Modifier.height(3.dp))
-                Text(
-                    text = if (isRecording) "Tap to stop" else "Tap to record · Hold to talk",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (isRecording) StudioRose else TextSecondary,
-                    fontSize = 10.sp
-                )
-            }
-
-            // CLOSE X Button
+            // Center: 66dp InShot White-Ring Record/Stop Button
             Box(
                 modifier = Modifier
-                    .size(38.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(StudioSurfaceHighest)
-                    .border(1.dp, StudioBorder, RoundedCornerShape(10.dp))
-                    .clickable {
-                        if (isRecording) onStopRecording()
-                        onClosePanel()
+                    .size(66.dp)
+                    .graphicsLayer {
+                        scaleX = btnScale
+                        scaleY = btnScale
+                    }
+                    .clip(CircleShape)
+                    .background(Color(0xFF1E1E1E))
+                    .border(2.5.dp, Color.White, CircleShape)
+                    .pointerInput(hasMicPermission, timerEnabled, isRecording) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            down.consume()
+                            isPressed = true
+                            val downMs = System.currentTimeMillis()
+                            if (!hasMicPermission) {
+                                permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                isPressed = false
+                                return@awaitEachGesture
+                            }
+                            var startedByHold = false
+                            val wasAlreadyRecording = isRecording
+                            if (!wasAlreadyRecording && !timerEnabled) {
+                                onStartRecordingImmediate()
+                                startedByHold = true
+                            }
+                            while (true) {
+                                val ev = awaitPointerEvent()
+                                val ch = ev.changes.firstOrNull { it.id == down.id }
+                                if (ch == null || !ch.pressed) break
+                                ch.consume()
+                            }
+                            isPressed = false
+                            val heldMs = System.currentTimeMillis() - downMs
+                            if (wasAlreadyRecording) {
+                                onStopRecording()
+                            } else if (timerEnabled) {
+                                onStartRecordingWithTimer()
+                            } else if (startedByHold && heldMs >= 260L) {
+                                onStopRecording()
+                            }
+                        }
                     },
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = StudioIcons.Close,
-                    contentDescription = "Close Record Panel",
-                    tint = TextPrimary,
-                    modifier = Modifier.size(18.dp)
+                Box(
+                    modifier = Modifier
+                        .size(if (isRecording) 24.dp else 52.dp)
+                        .clip(if (isRecording) RoundedCornerShape(5.dp) else CircleShape)
+                        .background(Color(0xFFF03E3E))
                 )
+            }
+
+            // Right: Countdown Timer toggle (hidden during active recording just like 1000200987)
+            Box(
+                modifier = Modifier
+                    .width(56.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(enabled = !isRecording) {
+                        if (countdownSeconds > 0) onCancelCountdown() else onToggleTimer()
+                    }
+                    .padding(vertical = 6.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                if (!isRecording) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = if (countdownSeconds > 0) "${countdownSeconds}s" else "⏱",
+                            color = if (timerEnabled || countdownSeconds > 0) StudioCyan else Color.White,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (timerEnabled) "3s ON" else "OFF",
+                            color = if (timerEnabled) StudioCyan else Color(0xFF9E9E9E),
+                            fontSize = 8.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                } else {
+                    Spacer(modifier = Modifier.size(24.dp))
+                }
             }
         }
 
-        // Setting: "Mute others while recording" (default ON) + Bluetooth Sync Offset (-500..+500ms)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(8.dp))
-                .background(StudioSurfaceElevated)
-                .padding(horizontal = 10.dp, vertical = 3.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = "Mute others while recording",
-                style = MaterialTheme.typography.labelSmall,
-                color = TextPrimary,
-                fontWeight = FontWeight.Medium
-            )
-            Switch(
-                checked = muteOthersWhileRecording,
-                onCheckedChange = onToggleMuteOthers,
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = StudioBg,
-                    checkedTrackColor = StudioCyan,
-                    uncheckedThumbColor = TextSecondary,
-                    uncheckedTrackColor = StudioSurfaceHighest
-                )
-            )
-        }
-
-        Column {
+        // Collapsible Mic Sync Drawer (opens when tapping "Record ?")
+        if (showSyncDrawer && !isRecording) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(StudioSurfaceElevated)
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = "Sync offset (${if (syncOffsetMs >= 0) "+" else ""}$syncOffsetMs ms)",
+                    text = "Sync ${if (syncOffsetMs >= 0) "+" else ""}${syncOffsetMs}ms",
                     style = MaterialTheme.typography.labelSmall,
-                    color = TextPrimary
+                    color = TextSecondary
                 )
-                Text(
-                    text = "Wired headphones recommended (BT adds 150-300ms)",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = StudioCyan,
-                    fontSize = 9.sp
+                Slider(
+                    value = syncOffsetMs.toFloat(),
+                    onValueChange = { onSetSyncOffsetMs(it.roundToInt()) },
+                    valueRange = -300f..300f,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(20.dp),
+                    colors = SliderDefaults.colors(
+                        thumbColor = StudioCyan,
+                        activeTrackColor = StudioCyan,
+                        inactiveTrackColor = StudioSurfaceHighest
+                    )
                 )
             }
-            Slider(
-                value = syncOffsetMs.toFloat(),
-                onValueChange = { onSetSyncOffsetMs(it.roundToInt()) },
-                valueRange = RecordBoothConstants.SYNC_OFFSET_MIN_MS.toFloat()..RecordBoothConstants.SYNC_OFFSET_MAX_MS.toFloat(),
-                modifier = Modifier.height(24.dp),
-                colors = SliderDefaults.colors(
-                    thumbColor = StudioCyan,
-                    activeTrackColor = StudioCyan,
-                    inactiveTrackColor = StudioSurfaceHighest
-                )
-            )
         }
     }
 }

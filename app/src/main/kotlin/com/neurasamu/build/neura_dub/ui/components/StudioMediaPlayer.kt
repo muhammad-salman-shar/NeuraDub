@@ -251,9 +251,7 @@ fun StudioVideoSurfacePlayer(
                         val effTrimEnd = (activeClip.trimEndRatio * realDur).toInt().coerceAtLeast(effTrimStart + 100)
                         val initialLocalMs = (effTrimStart + ((initialGlobalMs - latestClipStartMs) * latestClipSpeed).toInt())
                             .coerceIn(effTrimStart, effTrimEnd)
-                        if (initialLocalMs > 0) {
-                            playbackController.seekLocalMsCoalesced(initialLocalMs)
-                        }
+                        playbackController.seekLocalMsCoalesced(initialLocalMs.coerceAtLeast(0))
                     } catch (_: Exception) {
                     }
                     isPrepared = true
