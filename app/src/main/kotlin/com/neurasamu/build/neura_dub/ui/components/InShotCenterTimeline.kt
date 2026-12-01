@@ -1319,10 +1319,13 @@ private fun AudioCurtainClipBox(
     onLiveTrimRight: (Long) -> Boolean
 ) {
     val haptics = LocalHapticFeedback.current
+    val latestClip by rememberUpdatedState(clip)
+    val latestOnTap by rememberUpdatedState(onTap)
     val latestOnStart by rememberUpdatedState(onGestureStart)
     val latestOnEnd by rememberUpdatedState(onGestureEnd)
     val latestOnTrimLeft by rememberUpdatedState(onLiveTrimLeft)
     val latestOnTrimRight by rememberUpdatedState(onLiveTrimRight)
+    val latestOnMove by rememberUpdatedState(onMoveToTimeAndLane)
 
     val barColor = if (clip.kind == ClipKind.RECORD) {
         Color(InShotWaveformConstants.RECORD_CLIP_COLOR_HEX)
@@ -1346,6 +1349,27 @@ private fun AudioCurtainClipBox(
     }
 
     val handleWidthDp = 14.dp
+    var isDraggingMove by remember(clip.id) { mutableStateOf(false) }
+    var dragTx by remember(clip.id) { mutableStateOf(0f) }
+    var dragTy by remember(clip.id) { mutableStateOf(0f) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(clip.id, lifecycleOwner) {
+        val obs = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                isDraggingMove = false
+                dragTx = 0f
+                dragTy = 0f
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(obs)
+            isDraggingMove = false
+            dragTx = 0f
+            dragTy = 0f
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -1368,7 +1392,6 @@ private fun AudioCurtainClipBox(
                 shape = RoundedCornerShape(8.dp)
             )
     ) {
-{
         // Unified InShot RMS Waveform Renderer (fixed time grid, virtualized, crisp pixel-snapped)
         InShotTimelineWaveformCanvas(
             energy10ms = energy10ms,
@@ -1493,6 +1516,5 @@ private fun AudioCurtainClipBox(
                 )
             }
         }
-    }
     }
 }
