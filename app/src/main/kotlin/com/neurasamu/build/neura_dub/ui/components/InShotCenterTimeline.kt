@@ -1320,12 +1320,10 @@ private fun AudioCurtainClipBox(
 ) {
     val haptics = LocalHapticFeedback.current
     val latestClip by rememberUpdatedState(clip)
-    val latestOnTap by rememberUpdatedState(onTap)
     val latestOnStart by rememberUpdatedState(onGestureStart)
     val latestOnEnd by rememberUpdatedState(onGestureEnd)
     val latestOnTrimLeft by rememberUpdatedState(onLiveTrimLeft)
     val latestOnTrimRight by rememberUpdatedState(onLiveTrimRight)
-    val latestOnMove by rememberUpdatedState(onMoveToTimeAndLane)
 
     val barColor = if (clip.kind == ClipKind.RECORD) {
         Color(InShotWaveformConstants.RECORD_CLIP_COLOR_HEX)
