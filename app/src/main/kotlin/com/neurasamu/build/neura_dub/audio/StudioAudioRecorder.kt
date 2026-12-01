@@ -104,6 +104,22 @@ class StudioAudioRecorder(private val context: Context) {
         false
     }
 
+    fun cancelRecording() {
+        isRecording.set(false)
+        recordJob?.cancel()
+        recordJob = null
+        val staleFile = activeFile
+        activeFile = null
+        recordedFramesCount = 0L
+        hadUnderrunFlag = false
+        try {
+            if (staleFile != null && staleFile.exists()) {
+                staleFile.delete()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     fun releaseWarmUp() {
         if (isRecording.get()) return
         val rec = warmedRecorder

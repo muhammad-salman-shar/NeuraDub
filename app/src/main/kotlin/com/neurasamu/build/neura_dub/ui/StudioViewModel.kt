@@ -741,6 +741,7 @@ class StudioViewModel @Inject constructor(
     }
 
     private var recordingStartPlayheadMs: Long = 0L
+    private var stagedToolSnapshot: EditSnapshot? = null
 
     fun startDubRecordingWithTimer() {
         if (_isRecordingDub.value || _countdownSeconds.value > 0) return
@@ -813,19 +814,56 @@ class StudioViewModel @Inject constructor(
         }
     }
 
+    fun resetDubRecording() {
+        countdownJob?.cancel()
+        _countdownSeconds.value = 0
+        masterAudioEngine.setMasterDuckForRecording(false)
+        audioRecorder.cancelRecording()
+        _isRecordingDub.value = false
+        pausePlayback()
+        _liveMicAmplitude.value = 0f
+        _liveRecording.value = LiveRecordingState()
+        userScrubToTimeMs(recordingStartPlayheadMs)
+        warmUpMic()
+        showBanner("Recording reset — ready to re-record")
+    }
+
+    fun cancelDubRecordingAndClose() {
+        if (_isRecordingDub.value) {
+            audioRecorder.cancelRecording()
+            _isRecordingDub.value = false
+            pausePlayback()
+        }
+        countdownJob?.cancel()
+        _countdownSeconds.value = 0
+        masterAudioEngine.setMasterDuckForRecording(false)
+        _liveMicAmplitude.value = 0f
+        _liveRecording.value = LiveRecordingState()
+        cancelToolEditSession()
+    }
+
     fun stopDubRecording() {
         countdownJob?.cancel()
         _countdownSeconds.value = 0
         masterAudioEngine.setMasterDuckForRecording(false)
 
-        if (!_isRecordingDub.value) return
+        if (!_isRecordingDub.value) {
+            _liveRecording.value = LiveRecordingState()
+            _liveMicAmplitude.value = 0f
+            return
+        }
         _isRecordingDub.value = false
         pausePlayback()
         _liveMicAmplitude.value = 0f
         _liveRecording.value = LiveRecordingState()
 
         viewModelScope.launch {
-            val result = audioRecorder.stopRecording()
+            val result = try {
+                audioRecorder.stopRecording()
+            } finally {
+                _liveRecording.value = LiveRecordingState()
+                _liveMicAmplitude.value = 0f
+            }
             val current = _activeProject.value ?: return@launch
 
             // Re-warm mic immediately if user is still inside Record panel
@@ -1089,9 +1127,9 @@ class StudioViewModel @Inject constructor(
         scheduleAudioCacheRebuild(updatedProject)
     }
 
-    fun splitVideoClipAtPlayhead() {
+    fun splitVideoClipAtPlayhead(explicitScrollTimeMs: Long? = null) {
         val current = _activeProject.value ?: return
-        val playheadMs = _currentTimeMs.value
+        val playheadMs = explicitScrollTimeMs ?: com.neurasamu.build.neura_dub.ui.components.TimelineDebugStore.latestScrollTimeMs.takeIf { it > 0L } ?: _currentTimeMs.value
         val clips = current.effectiveVideoClips()
         var accMs = 0L
         var splitDone = false
@@ -1171,11 +1209,12 @@ class StudioViewModel @Inject constructor(
     fun deleteSelectedVideoClip() {
         val current = _activeProject.value ?: return
         val clips = current.effectiveVideoClips()
-        if (!_isVideoClipSelected.value || clips.size <= 1) {
-            showBanner(if (clips.size <= 1) "Cannot delete the only remaining video clip" else "Tap a clip first to delete")
+        if (clips.size <= 1) {
+            showBanner("Cannot delete the only remaining video clip")
             return
         }
-        val targetId = _selectedVideoClipId.value ?: return
+        val targetId = _selectedVideoClipId.value
+            ?: resolveGlobalTimeMsToClip(clips, com.neurasamu.build.neura_dub.ui.components.TimelineDebugStore.latestScrollTimeMs).second.id
         val targetIdx = clips.indexOfFirst { it.id == targetId }
         if (targetIdx < 0) return
 
@@ -1541,12 +1580,13 @@ class StudioViewModel @Inject constructor(
         ) != null
     }
 
-    fun splitSelectedAudioClipAtPlayhead() {
+    fun splitSelectedAudioClipAtPlayhead(explicitScrollTimeMs: Long? = null) {
         val current = _activeProject.value ?: return
+        val freshTimeMs = explicitScrollTimeMs ?: com.neurasamu.build.neura_dub.ui.components.TimelineDebugStore.latestScrollTimeMs.takeIf { it > 0L } ?: _currentTimeMs.value
         val res = AudioTimelineEngine.splitAudioClip(
             audioClips = current.editState.audioClips,
             selectedClipId = _selectedAudioClipId.value,
-            playheadMs = _currentTimeMs.value
+            playheadMs = freshTimeMs
         )
         if (res == null) {
             showBanner("Move playhead at least 0.1s inside an audio clip to split")
@@ -1869,11 +1909,54 @@ class StudioViewModel @Inject constructor(
         _dockLevel.value = DockLevel.AUDIO_TOOLS
     }
 
+    fun confirmToolEditSession() {
+        val current = _activeProject.value
+        val snap = stagedToolSnapshot
+        if (current != null && snap != null && snap != current.editState) {
+            _undoStack.value = (_undoStack.value + snap).takeLast(40)
+            _redoStack.value = emptyList()
+            scheduleDebouncedDraftSave(current)
+            scheduleAudioCacheRebuild(current)
+        }
+        stagedToolSnapshot = null
+        if (_activeVideoTool.value != null) {
+            _activeVideoTool.value = null
+            _dockLevel.value = DockLevel.VIDEO_TOOLS
+        } else if (_activeAudioTool.value != null) {
+            _activeAudioTool.value = null
+            _dockLevel.value = DockLevel.AUDIO_TOOLS
+        }
+    }
+
+    fun cancelToolEditSession() {
+        val current = _activeProject.value
+        val snap = stagedToolSnapshot
+        if (current != null && snap != null) {
+            val reverted = current.copy(
+                durationMs = snap.videoClips.sumOf { it.visibleDurationMs() }.coerceAtLeast(100L),
+                editState = snap,
+                updatedAt = System.currentTimeMillis()
+            )
+            _activeProject.value = reverted
+            scheduleDebouncedDraftSave(reverted)
+            scheduleAudioCacheRebuild(reverted)
+        }
+        stagedToolSnapshot = null
+        if (_activeVideoTool.value != null) {
+            _activeVideoTool.value = null
+            _dockLevel.value = DockLevel.VIDEO_TOOLS
+        } else if (_activeAudioTool.value != null) {
+            _activeAudioTool.value = null
+            _dockLevel.value = DockLevel.AUDIO_TOOLS
+        }
+    }
+
     fun selectVideoTool(tool: VideoTool) {
         when (tool) {
             VideoTool.SPLIT -> splitVideoClipAtPlayhead()
             VideoTool.DELETE -> deleteSelectedVideoClip()
             else -> {
+                stagedToolSnapshot = _activeProject.value?.editState
                 _selectedAudioClipId.value = null
                 _activeVideoTool.value = tool
                 _activeAudioTool.value = null
@@ -1895,6 +1978,7 @@ class StudioViewModel @Inject constructor(
             AudioTool.COPY -> copySelectedAudioClip()
             AudioTool.DUPLICATE -> duplicateSelectedAudioClip()
             else -> {
+                stagedToolSnapshot = _activeProject.value?.editState
                 _activeAudioTool.value = tool
                 _activeVideoTool.value = null
                 _dockLevel.value = DockLevel.TOOL_DETAIL
