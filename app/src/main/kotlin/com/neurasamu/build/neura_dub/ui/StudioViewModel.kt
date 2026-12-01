@@ -742,6 +742,7 @@ class StudioViewModel @Inject constructor(
 
     private var recordingStartPlayheadMs: Long = 0L
     private var stagedToolSnapshot: EditSnapshot? = null
+    private var lastRecordedClipIdInSession: String? = null
 
     fun startDubRecordingWithTimer() {
         if (_isRecordingDub.value || _countdownSeconds.value > 0) return
@@ -823,9 +824,20 @@ class StudioViewModel @Inject constructor(
         pausePlayback()
         _liveMicAmplitude.value = 0f
         _liveRecording.value = LiveRecordingState()
+
+        val staleId = lastRecordedClipIdInSession
+        lastRecordedClipIdInSession = null
+        if (staleId != null) {
+            updateEdit { snap ->
+                snap.copy(audioClips = snap.audioClips.filterNot { it.id == staleId })
+            }
+            if (_selectedAudioClipId.value == staleId) {
+                _selectedAudioClipId.value = null
+            }
+        }
         userScrubToTimeMs(recordingStartPlayheadMs)
         warmUpMic()
-        showBanner("Recording reset — ready to re-record")
+        showBanner("Reset — tap Record to re-record")
     }
 
     fun cancelDubRecordingAndClose() {
@@ -839,6 +851,7 @@ class StudioViewModel @Inject constructor(
         masterAudioEngine.setMasterDuckForRecording(false)
         _liveMicAmplitude.value = 0f
         _liveRecording.value = LiveRecordingState()
+        lastRecordedClipIdInSession = null
         cancelToolEditSession()
     }
 
@@ -967,6 +980,7 @@ class StudioViewModel @Inject constructor(
                         audioClips = it.audioClips + newRecClip
                     )
                 }
+                lastRecordedClipIdInSession = newRecClip.id
                 _selectedAudioClipId.value = newRecClip.id
                 userScrubToTimeMs(syncedStartMs)
                 if (!result.hadBufferUnderrun) {
@@ -1919,6 +1933,7 @@ class StudioViewModel @Inject constructor(
             scheduleAudioCacheRebuild(current)
         }
         stagedToolSnapshot = null
+        lastRecordedClipIdInSession = null
         if (_activeVideoTool.value != null) {
             _activeVideoTool.value = null
             _dockLevel.value = DockLevel.VIDEO_TOOLS

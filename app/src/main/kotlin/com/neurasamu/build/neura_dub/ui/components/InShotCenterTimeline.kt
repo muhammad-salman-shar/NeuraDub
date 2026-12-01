@@ -646,15 +646,16 @@ fun InShotCenterTimeline(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(fixedAudioViewportHeightDp)
-                                .onGloballyPositioned { c ->
-                                    audioViewportTopInRootPx = c.positionInRoot().y
-                                    audioViewportBottomInRootPx = audioViewportTopInRootPx + c.size.height.toFloat()
-                                },
+                                .height(fixedAudioViewportHeightDp),
                             contentAlignment = Alignment.BottomStart
                         ) {
                             Column(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .onGloballyPositioned { c ->
+                                        audioViewportTopInRootPx = c.positionInRoot().y
+                                        audioViewportBottomInRootPx = audioViewportTopInRootPx + c.size.height.toFloat()
+                                    },
                                 verticalArrangement = Arrangement.spacedBy(trackSpacingDp)
                             ) {
                                 if (hasCollapsedBar) {
@@ -788,6 +789,17 @@ fun InShotCenterTimeline(
                                 videoRowBottomInRootPx = videoRowTopInRootPx + c.size.height.toFloat()
                             }
                     ) {
+                        if (liveRecording.isActive && liveRecording.durationMs > 0L) {
+                            val sweepStartDp = ((liveRecording.startTimeMs / 1000f) * InShotTimelineConstants.PX_PER_SECOND_DP).dp
+                            val sweepWidthDp = ((liveRecording.durationMs / 1000f) * InShotTimelineConstants.PX_PER_SECOND_DP).coerceAtLeast(4f).dp
+                            Box(
+                                modifier = Modifier
+                                    .offset(x = sweepStartDp)
+                                    .width(sweepWidthDp)
+                                    .fillMaxHeight()
+                                    .background(Color(0xFFE53935).copy(alpha = 0.58f))
+                            )
+                        }
                         if (isVideoReorderMode) {
                             Row(
                                 modifier = Modifier
