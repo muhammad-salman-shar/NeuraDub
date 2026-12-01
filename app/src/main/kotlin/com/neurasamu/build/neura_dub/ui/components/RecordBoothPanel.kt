@@ -52,6 +52,13 @@ import com.neurasamu.build.neura_dub.ui.theme.StudioSurfaceHighest
 import com.neurasamu.build.neura_dub.ui.theme.TextSecondary
 import kotlin.math.roundToInt
 
+object RecordBoothConstants {
+    const val HOLD_THRESHOLD_MS = 300L
+    const val TIMER_COUNTDOWN_SECONDS = 3
+    const val SYNC_OFFSET_MIN_MS = -500
+    const val SYNC_OFFSET_MAX_MS = 500
+}
+
 /**
  * 100% InShot-style Record Booth Panel:
  * - Ready: "Record (?)" + right ✓ | Left: Solo/OFF | Center: 66dp white-ring red circle | Right: Timer (3s/OFF)

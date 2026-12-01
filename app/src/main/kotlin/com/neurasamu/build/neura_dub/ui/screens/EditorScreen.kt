@@ -1713,7 +1713,6 @@ private fun AudioToolDetailPanel(
                 title = clip.title,
                 volume = clip.volume,
                 isMuted = clip.isMuted,
-                maxVolume = if (clip.kind == ClipKind.RECORD) 4f else 2f,
                 onVolumeChangeLive = onSetAudioClipVolumeLive,
                 onConfirm = onClosePanel
             )
