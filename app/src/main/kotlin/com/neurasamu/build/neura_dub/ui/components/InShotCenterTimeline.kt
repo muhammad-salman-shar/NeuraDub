@@ -74,6 +74,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -174,6 +175,7 @@ fun InShotCenterTimeline(
     var draggingAudioClipId by remember { mutableStateOf<String?>(null) }
     var audioDragOffsetX by remember { mutableFloatStateOf(0f) }
     var audioDragOffsetY by remember { mutableFloatStateOf(0f) }
+    var isAudioDragOverlapping by remember { mutableStateOf(false) }
 
     var isVideoReorderMode by remember { mutableStateOf(false) }
     var reorderDragIndex by remember { mutableIntStateOf(-1) }
@@ -309,19 +311,10 @@ fun InShotCenterTimeline(
     val isMuted = activeClip?.isMuted ?: false
 
     val audioClips = project.editState.audioClips
-    val distinctLanes = audioClips.map { it.laneIndex }.distinct().sortedDescending()
-    val allLanes = remember(distinctLanes, liveRecording.isActive, liveRecording.laneIndex) {
-        val base = if (liveRecording.isActive) {
-            (distinctLanes + liveRecording.laneIndex).distinct()
-        } else {
-            distinctLanes
-        }
-        base.sortedDescending().take(AudioTimelineConstants.MAX_AUDIO_TRACKS)
-    }
-    val topThreeLanes = allLanes.take(3)
-    val extraCollapsedLanes = allLanes.drop(3)
-    val visibleLanesToRender = if (extraTracksExpanded) allLanes else topThreeLanes
-    val hasCollapsedBar = extraCollapsedLanes.isNotEmpty() && !extraTracksExpanded
+    val allLanes = remember { (AudioTimelineConstants.MAX_AUDIO_TRACKS - 1 downTo 0).toList() }
+    val extraCollapsedLanes = emptyList<Int>()
+    val visibleLanesToRender = allLanes
+    val hasCollapsedBar = false
     val latestVisibleLanes by rememberUpdatedState(visibleLanesToRender)
     val latestHasCollapsedBar by rememberUpdatedState(hasCollapsedBar)
 
@@ -468,8 +461,10 @@ fun InShotCenterTimeline(
                             draggingAudioClipId = targetAudio.id
                             audioDragOffsetX = 0f
                             audioDragOffsetY = 0f
+                            isAudioDragOverlapping = false
                             val originStartMs = targetAudio.startMs
                             val originLane = targetAudio.laneIndex
+                            val clipEffDurMs = targetAudio.effectiveDurationMs()
                             var accumDx = 0f
                             var accumDy = 0f
 
@@ -481,9 +476,20 @@ fun InShotCenterTimeline(
                                     accumDy += delta.y
                                     audioDragOffsetX = accumDx
                                     audioDragOffsetY = accumDy
+
                                     val hoverLane = (originLane + (-accumDy / trackRowHeightPx).roundToInt())
                                         .coerceIn(0, AudioTimelineConstants.MAX_AUDIO_TRACKS - 1)
                                     hoveredAudioLane = hoverLane
+
+                                    val provStartMs = (originStartMs + ((accumDx / pxPerSec) * 1000.0).toLong()).coerceAtLeast(0L)
+                                    val provEndMs = provStartMs + clipEffDurMs
+                                    val overlaps = latestAudioClips.any { other ->
+                                        other.id != targetAudio.id &&
+                                            other.laneIndex == hoverLane &&
+                                            provStartMs < other.endMs() &&
+                                            provEndMs > other.startMs
+                                    }
+                                    isAudioDragOverlapping = overlaps
 
                                     if (change.position.x > viewportWidthPx - 36f) {
                                         coroutineScope.launch {
@@ -499,14 +505,23 @@ fun InShotCenterTimeline(
                                 val laneDelta = (-accumDy / trackRowHeightPx).roundToInt()
                                 val reqStartMs = (originStartMs + deltaMs).coerceAtLeast(0L)
                                 val reqLane = (originLane + laneDelta).coerceIn(0, AudioTimelineConstants.MAX_AUDIO_TRACKS - 1)
-                                val snapped = latestOnMoveAudio(targetAudio.id, reqStartMs, reqLane, pxPerSec)
-                                if (snapped) {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                val dropOverlaps = latestAudioClips.any { other ->
+                                    other.id != targetAudio.id &&
+                                        other.laneIndex == reqLane &&
+                                        reqStartMs < other.endMs() &&
+                                        (reqStartMs + clipEffDurMs) > other.startMs
+                                }
+                                if (!dropOverlaps) {
+                                    val snapped = latestOnMoveAudio(targetAudio.id, reqStartMs, reqLane, pxPerSec)
+                                    if (snapped) {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
                                 }
                             } finally {
                                 draggingAudioClipId = null
                                 audioDragOffsetX = 0f
                                 audioDragOffsetY = 0f
+                                isAudioDragOverlapping = false
                                 hoveredAudioLane = null
                             }
                         }
@@ -646,7 +661,66 @@ fun InShotCenterTimeline(
                     modifier = Modifier.width(fullSourceStripWidthDp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    if (showAudioLanes && !isRecordMode) {
+                    if (isRecordMode) {
+                        // Dedicated live recording clip column directly above the video filmstrip
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(trackHeightDp)
+                                .background(Color(0xFF1C1C1C).copy(alpha = 0.55f), RoundedCornerShape(5.dp))
+                        ) {
+                            val sessionClips = audioClips.filter { ac ->
+                                sessionRecordedRangeMs != null &&
+                                    ac.kind == ClipKind.RECORD &&
+                                    abs(ac.startMs - sessionRecordedRangeMs.first) <= 250L
+                            }
+                            sessionClips.forEach { rc ->
+                                val rcStartDp = ((rc.startMs / 1000f) * InShotTimelineConstants.PX_PER_SECOND_DP).dp
+                                val rcWidthDp = ((rc.effectiveDurationMs() / 1000f) * InShotTimelineConstants.PX_PER_SECOND_DP)
+                                    .coerceAtLeast(14f).dp
+                                Box(
+                                    modifier = Modifier
+                                        .offset(x = rcStartDp)
+                                        .width(rcWidthDp)
+                                        .fillMaxHeight()
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(Color(InShotWaveformConstants.RECORD_CLIP_COLOR_HEX).copy(alpha = 0.96f))
+                                        .border(1.5.dp, Color.White, RoundedCornerShape(6.dp)),
+                                    contentAlignment = Alignment.CenterStart
+                                ) {
+                                    Text(
+                                        text = rc.title,
+                                        color = Color.White,
+                                        fontSize = 8.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 6.dp)
+                                    )
+                                }
+                            }
+                            if (liveRecording.isActive) {
+                                val liveStartDp = ((liveRecording.startTimeMs / 1000f) * InShotTimelineConstants.PX_PER_SECOND_DP).dp
+                                val liveWidthDp = ((liveRecording.durationMs / 1000f) * InShotTimelineConstants.PX_PER_SECOND_DP)
+                                    .coerceAtLeast(14f).dp
+                                Box(
+                                    modifier = Modifier
+                                        .offset(x = liveStartDp)
+                                        .width(liveWidthDp)
+                                        .fillMaxHeight()
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(Color(InShotWaveformConstants.RECORD_CLIP_COLOR_HEX).copy(alpha = 0.98f))
+                                        .border(1.5.dp, Color.White, RoundedCornerShape(6.dp))
+                                ) {
+                                    InShotLiveRecordWaveformCanvas(
+                                        liveRms50ms = liveRecording.livePeaks,
+                                        pxPerSec = pxPerSec,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                            }
+                        }
+                    } else if (showAudioLanes) {
                         val fixedAudioViewportHeightDp = (
                             AudioTimelineConstants.AUDIO_TRACK_HEIGHT_DP * AudioTimelineConstants.MAX_VISIBLE_TRACKS_BEFORE_SCROLL +
                                 AudioTimelineConstants.AUDIO_TRACK_SPACING_DP * (AudioTimelineConstants.MAX_VISIBLE_TRACKS_BEFORE_SCROLL - 1)
@@ -718,12 +792,20 @@ fun InShotCenterTimeline(
                                     key(laneIdx) {
                                         val clipsInLane = audioClips.filter { it.laneIndex == laneIdx }
                                         val isTargetLane = hoveredAudioLane == laneIdx
+                                        val laneHasDraggedClip = clipsInLane.any { it.id == draggingAudioClipId }
                                         Box(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .height(if (extraTracksExpanded) 28.dp else trackHeightDp)
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .background(if (isTargetLane) StudioCyan.copy(alpha = 0.14f) else Color.Transparent)
+                                                .height(trackHeightDp)
+                                                .zIndex(if (laneHasDraggedClip) 20f else 0f)
+                                                .background(
+                                                    color = when {
+                                                        isTargetLane && isAudioDragOverlapping -> StudioRose.copy(alpha = 0.16f)
+                                                        isTargetLane -> StudioCyan.copy(alpha = 0.14f)
+                                                        else -> Color(0xFF1C1C1C).copy(alpha = 0.45f)
+                                                    },
+                                                    shape = RoundedCornerShape(5.dp)
+                                                )
                                         ) {
                                             if (liveRecording.isActive && liveRecording.laneIndex == laneIdx) {
                                                 val liveStartDp = ((liveRecording.startTimeMs / 1000f) * InShotTimelineConstants.PX_PER_SECOND_DP).dp
@@ -760,6 +842,7 @@ fun InShotCenterTimeline(
                                                         clip = ac,
                                                         isSelected = ac.id == selectedAudioClipId,
                                                         isDraggingMove = isBeingDragged,
+                                                        isDragOverlapping = isBeingDragged && isAudioDragOverlapping,
                                                         dragTx = if (isBeingDragged) audioDragOffsetX else 0f,
                                                         dragTy = if (isBeingDragged) audioDragOffsetY else 0f,
                                                         pxPerSec = pxPerSec,
@@ -965,10 +1048,11 @@ fun InShotCenterTimeline(
 
             // FIXED 3dp WHITE VERTICAL PLAYHEAD LINE AT EXACT HORIZONTAL CENTER (NEVER MOVES!)
             val visibleAudioRows = visibleLanesToRender.size.coerceAtMost(AudioTimelineConstants.MAX_VISIBLE_TRACKS_BEFORE_SCROLL)
-            val audioExtraHeightDp = if (showAudioLanes && !isRecordMode && visibleAudioRows > 0) {
-                (visibleAudioRows * (AudioTimelineConstants.AUDIO_TRACK_HEIGHT_DP + AudioTimelineConstants.AUDIO_TRACK_SPACING_DP)).dp
-            } else {
-                0.dp
+            val audioExtraHeightDp = when {
+                isRecordMode -> (AudioTimelineConstants.AUDIO_TRACK_HEIGHT_DP + AudioTimelineConstants.AUDIO_TRACK_SPACING_DP).dp
+                showAudioLanes && visibleAudioRows > 0 ->
+                    (visibleAudioRows * (AudioTimelineConstants.AUDIO_TRACK_HEIGHT_DP + AudioTimelineConstants.AUDIO_TRACK_SPACING_DP)).dp
+                else -> 0.dp
             }
             Box(
                 modifier = Modifier
@@ -1339,6 +1423,7 @@ private fun AudioCurtainClipBox(
     clip: AudioClipItem,
     isSelected: Boolean,
     isDraggingMove: Boolean,
+    isDragOverlapping: Boolean = false,
     dragTx: Float,
     dragTy: Float,
     pxPerSec: Float,
@@ -1400,25 +1485,44 @@ private fun AudioCurtainClipBox(
         }
     }
 
+    val dragAlpha by animateFloatAsState(
+        targetValue = when {
+            isDraggingMove && isDragOverlapping -> 0.35f
+            isDraggingMove -> 0.94f
+            else -> 1.0f
+        },
+        animationSpec = tween(durationMillis = 120),
+        label = "audioDragAlpha"
+    )
+
     Box(
         modifier = Modifier
+            .zIndex(if (isDraggingMove) 30f else 0f)
             .offset(x = startDp)
             .graphicsLayer {
                 translationX = dragTx
                 translationY = dragTy
                 scaleX = if (isDraggingMove) 1.03f else 1.0f
                 scaleY = if (isDraggingMove) 1.03f else 1.0f
-                alpha = if (isDraggingMove) 0.90f else 1f
+                alpha = dragAlpha
             }
             .width(rawWidthDp)
             .fillMaxHeight()
             .padding(horizontal = visualInsetDp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(barColor.copy(alpha = 0.96f))
+            .clip(RoundedCornerShape(6.dp))
+            .background(if (isDraggingMove && isDragOverlapping) StudioRose.copy(alpha = 0.72f) else barColor.copy(alpha = 0.96f))
             .border(
-                width = if (isSelected) 2.5.dp else 1.dp,
-                color = if (isSelected) Color.White else barColor.copy(alpha = 0.65f),
-                shape = RoundedCornerShape(8.dp)
+                width = when {
+                    isDraggingMove && isDragOverlapping -> 2.dp
+                    isSelected || isDraggingMove -> 2.dp
+                    else -> 1.dp
+                },
+                color = when {
+                    isDraggingMove && isDragOverlapping -> StudioRose
+                    isSelected || isDraggingMove -> Color.White
+                    else -> barColor.copy(alpha = 0.65f)
+                },
+                shape = RoundedCornerShape(6.dp)
             )
     ) {
         // Unified InShot RMS Waveform Renderer (fixed time grid, virtualized, crisp pixel-snapped)

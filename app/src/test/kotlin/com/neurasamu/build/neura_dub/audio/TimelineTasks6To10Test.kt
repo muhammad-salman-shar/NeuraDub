@@ -11,7 +11,7 @@ class TimelineTasks6To10Test {
 
     @Test
     fun audioTracksAreCappedAtMax5() {
-        assertEquals(5, AudioTimelineConstants.MAX_AUDIO_TRACKS)
+        assertEquals(4, AudioTimelineConstants.MAX_AUDIO_TRACKS)
         val clip = AudioClipItem(
             id = "c1",
             kind = ClipKind.RECORD,
@@ -31,7 +31,7 @@ class TimelineTasks6To10Test {
             pxPerSec = 64f
         )
         assertTrue(moved.accepted)
-        assertTrue(moved.clip.laneIndex in 0 until 5)
+        assertTrue(moved.clip.laneIndex in 0 until 4)
     }
 
     @Test

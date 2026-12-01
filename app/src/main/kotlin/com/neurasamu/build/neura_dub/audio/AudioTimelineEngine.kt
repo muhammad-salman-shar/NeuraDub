@@ -14,10 +14,10 @@ object AudioTimelineConstants {
     const val LONG_PRESS_DRAG_MS: Long = 250L
     const val MIN_CLIP_DURATION_MS: Long = 100L
     const val MIN_SPLIT_EDGE_MS: Long = 100L
-    const val MAX_AUDIO_TRACKS: Int = 5
-    const val MAX_VISIBLE_TRACKS_BEFORE_SCROLL: Int = 3
-    const val AUDIO_TRACK_HEIGHT_DP: Int = 42
-    const val AUDIO_TRACK_SPACING_DP: Int = 4
+    const val MAX_AUDIO_TRACKS: Int = 4
+    const val MAX_VISIBLE_TRACKS_BEFORE_SCROLL: Int = 4
+    const val AUDIO_TRACK_HEIGHT_DP: Int = 25
+    const val AUDIO_TRACK_SPACING_DP: Int = 3
     const val SPLIT_VISUAL_GAP_DP: Int = 2
     const val REANCHOR_AUDIO_ON_TRIM: Boolean = false
     const val RIPPLE_DELETE_AUDIO: Boolean = false

@@ -607,8 +607,7 @@ class StudioViewModel @Inject constructor(
         durationMs: Long
     ): Int {
         val endMs = startMs + durationMs.coerceAtLeast(100L)
-        var lane = 0
-        while (true) {
+        for (lane in 0 until AudioTimelineConstants.MAX_AUDIO_TRACKS) {
             val overlaps = existingClips.any { c ->
                 if (c.laneIndex != lane) return@any false
                 val cStart = c.startMs
@@ -616,8 +615,8 @@ class StudioViewModel @Inject constructor(
                 startMs < cEnd && endMs > cStart
             }
             if (!overlaps) return lane
-            lane++
         }
+        return AudioTimelineConstants.MAX_AUDIO_TRACKS - 1
     }
 
     /**
@@ -811,10 +810,11 @@ class StudioViewModel @Inject constructor(
             )
             // Start video picture & master clock simultaneously for lip-sync
             if (!_isPlaying.value) {
-                _isPlaying.value = true
+                masterAudioEngine.syncPositionMs(recordingStartPlayheadMs)
                 masterAudioEngine.startFrom(recordingStartPlayheadMs, viewModelScope) {
                     stopDubRecording()
                 }
+                _isPlaying.value = true
             }
         } else {
             masterAudioEngine.setMasterDuckForRecording(false)

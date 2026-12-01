@@ -19,6 +19,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlin.math.tanh
 import kotlin.math.sqrt
 
 data class RecordedTakeResult(
@@ -194,7 +195,7 @@ class StudioAudioRecorder(private val context: Context) {
                         if (readFrames > 0) {
                             if (useFloat) {
                                 for (i in 0 until readFrames) {
-                                    val boosted = (preallocFloat[i] * MIC_PREAMP_GAIN).coerceIn(-0.99f, 0.99f)
+                                    val boosted = tanh((preallocFloat[i] * MIC_PREAMP_GAIN).toDouble()).toFloat()
                                     sumSqWindow += boosted.toDouble() * boosted.toDouble()
                                     countWindow++
                                     val s = (boosted * 32767f).roundToInt().coerceIn(-32767, 32767)
@@ -204,7 +205,7 @@ class StudioAudioRecorder(private val context: Context) {
                             } else {
                                 for (i in 0 until readFrames) {
                                     val norm = (preallocShort[i].toFloat() / 32768f) * MIC_PREAMP_GAIN
-                                    val clamped = norm.coerceIn(-0.99f, 0.99f)
+                                    val clamped = tanh(norm.toDouble()).toFloat()
                                     sumSqWindow += clamped.toDouble() * clamped.toDouble()
                                     countWindow++
                                     val s = (clamped * 32767f).roundToInt().coerceIn(-32767, 32767)
@@ -248,6 +249,7 @@ class StudioAudioRecorder(private val context: Context) {
                 } catch (_: Exception) {
                 }
                 writeWavHeader(outFile, totalAudioBytes, SAMPLE_RATE, CHANNELS, 16)
+                normalizeRecordedWavLoudness(outFile)
             }
         }
         return true
@@ -283,15 +285,13 @@ class StudioAudioRecorder(private val context: Context) {
         encoding: Int,
         bufferSizeBytes: Int
     ): AudioRecord? {
-        // UNPROCESSED disables OS echoCancellation, noiseSuppression & autoGainControl
-        val sources = buildList {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                add(MediaRecorder.AudioSource.UNPROCESSED)
-            }
-            add(MediaRecorder.AudioSource.VOICE_RECOGNITION)
-            add(MediaRecorder.AudioSource.MIC)
-            add(MediaRecorder.AudioSource.DEFAULT)
-        }
+        // MIC / CAMCORDER use full native hardware mic preamp (UNPROCESSED is -18dB quieter)
+        val sources = listOf(
+            MediaRecorder.AudioSource.MIC,
+            MediaRecorder.AudioSource.CAMCORDER,
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            MediaRecorder.AudioSource.DEFAULT
+        )
         for (src in sources) {
             try {
                 val rec = AudioRecord(src, sampleRate, AudioFormat.CHANNEL_IN_MONO, encoding, bufferSizeBytes)
@@ -350,6 +350,46 @@ class StudioAudioRecorder(private val context: Context) {
                 raf.seek(0L)
                 raf.write(header)
             }
+        } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * Brings recorded 16-bit PCM WAV up to full native-recorder loudness (~ -0.9 dBFS peak)
+     * with soft-knee limiting so normal voice is loud & clear at 100% volume without clipping.
+     */
+    private fun normalizeRecordedWavLoudness(file: File) {
+        if (!file.exists() || file.length() <= 44L) return
+        try {
+            val allBytes = file.readBytes()
+            val sampleCount = (allBytes.size - 44) / 2
+            if (sampleCount <= 0) return
+
+            var maxAbs = 0f
+            for (i in 0 until sampleCount) {
+                val idx = 44 + i * 2
+                val lo = allBytes[idx].toInt() and 0xFF
+                val hi = allBytes[idx + 1].toInt()
+                val s = (hi shl 8) or lo
+                val a = abs(s) / 32768f
+                if (a > maxAbs) maxAbs = a
+            }
+            // Only normalize if real speech is present and peak is below target 0.90
+            if (maxAbs < 0.012f || maxAbs >= 0.88f) return
+            val gain = (0.90f / maxAbs).coerceIn(1.0f, 3.5f)
+            if (gain <= 1.04f) return
+
+            for (i in 0 until sampleCount) {
+                val idx = 44 + i * 2
+                val lo = allBytes[idx].toInt() and 0xFF
+                val hi = allBytes[idx + 1].toInt()
+                val raw = ((hi shl 8) or lo) / 32768f
+                val scaled = tanh((raw * gain).toDouble()).toFloat()
+                val outS = (scaled * 32767f).roundToInt().coerceIn(-32767, 32767)
+                allBytes[idx] = (outS and 0xFF).toByte()
+                allBytes[idx + 1] = ((outS shr 8) and 0xFF).toByte()
+            }
+            file.writeBytes(allBytes)
         } catch (_: Exception) {
         }
     }
