@@ -759,7 +759,7 @@ fun InShotCenterTimeline(
         if (!proxyStatusChipText.isNullOrBlank()) {
             Box(
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
+                    .align(Alignment.End)
                     .padding(end = 8.dp, top = 2.dp)
                     .clip(RoundedCornerShape(6.dp))
                     .background(Color(0xFF1F2430).copy(alpha = 0.90f))
@@ -1134,6 +1134,8 @@ private fun AudioCurtainClipBox(
     onTap: () -> Unit,
     onGestureStart: () -> Unit,
     onGestureEnd: () -> Unit,
+    onDragHoverLane: (Int?) -> Unit = {},
+    onEdgeAutoScroll: (Float) -> Unit = {},
     onLiveTrimLeft: (Long) -> Boolean,
     onLiveTrimRight: (Long) -> Boolean,
     onMoveToTimeAndLane: (Long, Int) -> Boolean
