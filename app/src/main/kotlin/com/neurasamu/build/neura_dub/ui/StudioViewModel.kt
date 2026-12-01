@@ -1072,9 +1072,11 @@ class StudioViewModel @Inject constructor(
         val totalDur = current.effectiveTotalDurationMs()
         val safeMs = targetMs.coerceIn(0L, totalDur)
         _currentTimeMs.value = safeMs
+        masterAudioEngine.syncPositionMs(safeMs)
 
         if (_isPlaying.value && !_isRecordingDub.value) {
             pausePlayback()
+            masterAudioEngine.syncPositionMs(safeMs)
         }
 
         val clips = current.effectiveVideoClips()
@@ -1164,9 +1166,11 @@ class StudioViewModel @Inject constructor(
             if (!splitDone && playheadMs >= accMs && playheadMs <= accMs + visDur) {
                 val offsetInVis = playheadMs - accMs
                 if (offsetInVis >= MIN_SPLIT_EDGE_MS && offsetInVis <= (visDur - MIN_SPLIT_EDGE_MS)) {
-                    val srcOffsetMs = offsetInVis * c.speed.coerceIn(0.25f, 4.0f)
-                    val splitRatio = (c.trimStartRatio + (srcOffsetMs / c.durationMs.toFloat()))
-                        .coerceIn(c.trimStartRatio + 0.005f, c.trimEndRatio - 0.005f)
+                    val minRatioGuard = (MIN_SPLIT_EDGE_MS.toDouble() / c.durationMs.coerceAtLeast(1000L).toDouble()).toFloat()
+                    val srcOffsetMs = offsetInVis.toDouble() * c.speed.coerceIn(0.1f, 4.0f).toDouble()
+                    val splitRatio = (c.trimStartRatio.toDouble() + (srcOffsetMs / c.durationMs.coerceAtLeast(1000L).toDouble()))
+                        .toFloat()
+                        .coerceIn(c.trimStartRatio + minRatioGuard, c.trimEndRatio - minRatioGuard)
                     val leftPart = c.copy(
                         trimEndRatio = splitRatio,
                         sourceMaxRatio = splitRatio
@@ -1225,6 +1229,9 @@ class StudioViewModel @Inject constructor(
         if (newlySelectedId != null) {
             _selectedVideoClipId.value = newlySelectedId
             _isVideoClipSelected.value = true
+            val exactSplitMs = newClips.takeWhile { it.id != newlySelectedId }.sumOf { it.visibleDurationMs() }
+            _currentTimeMs.value = exactSplitMs
+            masterAudioEngine.syncPositionMs(exactSplitMs)
         }
         showBanner("Split clip at playhead")
     }
@@ -2203,10 +2210,12 @@ class StudioViewModel @Inject constructor(
             _seekTrigger.value += 1
         }
 
-        _isPlaying.value = true
-        masterAudioEngine.startFrom(_currentTimeMs.value, viewModelScope) {
+        val startPlayMs = _currentTimeMs.value.coerceIn(0L, totalDur)
+        masterAudioEngine.syncPositionMs(startPlayMs)
+        masterAudioEngine.startFrom(startPlayMs, viewModelScope) {
             onMediaPlaybackCompleted()
         }
+        _isPlaying.value = true
 
         val hasRealVideo = current.mode == ProjectMode.VIDEO &&
             current.effectiveVideoClips().any { !it.uriString.isNullOrBlank() }

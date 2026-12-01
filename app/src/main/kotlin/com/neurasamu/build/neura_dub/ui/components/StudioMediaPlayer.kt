@@ -303,8 +303,8 @@ fun StudioVideoSurfacePlayer(
                     .coerceIn(latestTrimStartMs, latestTrimEndMs)
 
                 val curPos = try { mp.currentPosition } catch (_: Exception) { -1 }
-                if (abs(curPos - targetLocalMs) > 60) {
-                    kotlinx.coroutines.withTimeoutOrNull(120L) {
+                if (abs(curPos - targetLocalMs) > 35) {
+                    kotlinx.coroutines.withTimeoutOrNull(250L) {
                         kotlinx.coroutines.suspendCancellableCoroutine<Unit> { cont ->
                             mp.setOnSeekCompleteListener {
                                 mp.setOnSeekCompleteListener(null)
@@ -351,7 +351,8 @@ fun StudioVideoSurfacePlayer(
                     }
                     prevFrameNanos = nowNanos
 
-                    // 1. Read authoritative Master Audio Clock
+                    // 1. Read authoritative Master Audio Clock (ignore frame if AudioTrack not yet started)
+                    if (!masterAudioEngine.isPlaying()) return@withFrameNanos
                     val audioClockGlobalMs = masterAudioEngine.currentClockTimeMs()
                     latestOnFrameTime(audioClockGlobalMs)
 

@@ -240,8 +240,18 @@ class MasterAudioMixerEngine(private val context: Context) {
         }
     }
 
+    fun isPlaying(): Boolean = isPlayingFlag.get()
+
+    fun syncPositionMs(positionMs: Long) {
+        val safeMs = positionMs.coerceAtLeast(0L)
+        startOffsetFrame = ((safeMs / 1000.0) * SAMPLE_RATE).toLong()
+        lastWrittenFrame = startOffsetFrame
+    }
+
     fun pause() {
+        val exactMs = currentClockTimeMs()
         stopInternal()
+        syncPositionMs(exactMs)
     }
 
     fun release() {

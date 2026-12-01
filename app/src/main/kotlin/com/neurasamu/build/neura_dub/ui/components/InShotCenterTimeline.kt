@@ -361,8 +361,9 @@ fun InShotCenterTimeline(
     TimelineDebugStore.latestLabelTimeMs = displayTimeMs
 
     val fullSourceStripWidthDp = clips.sumOf { c ->
-        val spanSec = ((c.sourceMaxRatio - c.sourceMinRatio).coerceIn(0.005f, 1f) * c.durationMs) / 1000.0
-        (spanSec * InShotTimelineConstants.PX_PER_SECOND_DP).toDouble()
+        val spd = c.speed.coerceIn(0.1f, 4.0f).toDouble()
+        val spanSec = (((c.sourceMaxRatio - c.sourceMinRatio).coerceIn(0.0005f, 1f).toDouble() * c.durationMs.toDouble()) / spd) / 1000.0
+        spanSec * InShotTimelineConstants.PX_PER_SECOND_DP.toDouble()
     }.coerceAtLeast(32.0).dp
 
     Column(
@@ -1042,12 +1043,15 @@ private fun CurtainTrimFilmstripClipBox(
     val latestOnGrab by rememberUpdatedState(onHandleGrabbed)
     val latestOnRelease by rememberUpdatedState(onHandleReleased)
 
-    val segSourceSpan = (clip.sourceMaxRatio - clip.sourceMinRatio).coerceIn(0.005f, 1f)
-    val segSourceSec = ((clip.durationMs * segSourceSpan) / 1000f).coerceAtLeast(InShotTimelineConstants.MIN_CLIP_DURATION_SEC)
+    val spd = clip.speed.coerceIn(0.1f, 4.0f).toDouble()
+    val segSourceSpan = (clip.sourceMaxRatio - clip.sourceMinRatio).coerceIn(0.0005f, 1f).toDouble()
+    val segSourceSec = (((clip.durationMs.toDouble() * segSourceSpan) / spd) / 1000.0)
+        .toFloat()
+        .coerceAtLeast(InShotTimelineConstants.MIN_CLIP_DURATION_SEC)
     val fullSegWidthDp = (segSourceSec * InShotTimelineConstants.PX_PER_SECOND_DP).dp
 
-    val leftCurtainSec = ((clip.trimStartRatio - clip.sourceMinRatio).coerceAtLeast(0f) * clip.durationMs) / 1000f
-    val rightCurtainSec = ((clip.sourceMaxRatio - clip.trimEndRatio).coerceAtLeast(0f) * clip.durationMs) / 1000f
+    val leftCurtainSec = ((((clip.trimStartRatio - clip.sourceMinRatio).coerceAtLeast(0f).toDouble() * clip.durationMs.toDouble()) / spd) / 1000.0).toFloat()
+    val rightCurtainSec = ((((clip.sourceMaxRatio - clip.trimEndRatio).coerceAtLeast(0f).toDouble() * clip.durationMs.toDouble()) / spd) / 1000.0).toFloat()
     val visibleSec = (clip.visibleDurationMs() / 1000f).coerceAtLeast(InShotTimelineConstants.MIN_CLIP_DURATION_SEC)
 
     val leftCurtainWidthDp = (leftCurtainSec * InShotTimelineConstants.PX_PER_SECOND_DP).dp

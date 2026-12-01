@@ -132,15 +132,16 @@ object TimelineCoordinateEngine {
         var accFullPx = 0f
         var accVisibleMs = 0L
         for (c in clips) {
-            val segSourceSec = ((c.sourceMaxRatio - c.sourceMinRatio).coerceIn(0.005f, 1f) * c.durationMs) / 1000f
-            val segFullPx = segSourceSec * pxPerSec
-            val leftCurtainPx = (((c.trimStartRatio - c.sourceMinRatio).coerceAtLeast(0f) * c.durationMs) / 1000f) * pxPerSec
-            val visiblePx = (c.visibleDurationMs() / 1000f) * pxPerSec
+            val spd = c.speed.coerceIn(0.1f, 4.0f).toDouble()
+            val segSourceSec = (((c.sourceMaxRatio - c.sourceMinRatio).coerceIn(0.0005f, 1f).toDouble() * c.durationMs.toDouble()) / spd) / 1000.0
+            val segFullPx = (segSourceSec * pxPerSec.toDouble()).toFloat()
+            val leftCurtainPx = ((((c.trimStartRatio - c.sourceMinRatio).coerceAtLeast(0f).toDouble() * c.durationMs.toDouble()) / spd) / 1000.0 * pxPerSec.toDouble()).toFloat()
+            val visiblePx = ((c.visibleDurationMs().toDouble() / 1000.0) * pxPerSec.toDouble()).toFloat()
 
-            if (effectiveScrollPx <= accFullPx + segFullPx || c == clips.last()) {
+            if (effectiveScrollPx <= accFullPx + segFullPx + 0.5f || c == clips.last()) {
                 val localPxInSeg = (effectiveScrollPx - accFullPx).coerceIn(0f, segFullPx)
                 val visibleOffsetPx = (localPxInSeg - leftCurtainPx).coerceIn(0f, visiblePx)
-                val visibleOffsetMs = ((visibleOffsetPx / pxPerSec) * 1000.0).roundToLong()
+                val visibleOffsetMs = ((visibleOffsetPx.toDouble() / pxPerSec.toDouble()) * 1000.0).roundToLong()
                 return (accVisibleMs + visibleOffsetMs).coerceIn(0L, totalDurationMs)
             }
             accFullPx += segFullPx
@@ -161,14 +162,15 @@ object TimelineCoordinateEngine {
         var accFullPx = 0f
         var accVisibleMs = 0L
         for (c in clips) {
-            val segSourceSec = ((c.sourceMaxRatio - c.sourceMinRatio).coerceIn(0.005f, 1f) * c.durationMs) / 1000f
-            val segFullPx = segSourceSec * pxPerSec
-            val leftCurtainPx = (((c.trimStartRatio - c.sourceMinRatio).coerceAtLeast(0f) * c.durationMs) / 1000f) * pxPerSec
+            val spd = c.speed.coerceIn(0.1f, 4.0f).toDouble()
+            val segSourceSec = (((c.sourceMaxRatio - c.sourceMinRatio).coerceIn(0.0005f, 1f).toDouble() * c.durationMs.toDouble()) / spd) / 1000.0
+            val segFullPx = (segSourceSec * pxPerSec.toDouble()).toFloat()
+            val leftCurtainPx = ((((c.trimStartRatio - c.sourceMinRatio).coerceAtLeast(0f).toDouble() * c.durationMs.toDouble()) / spd) / 1000.0 * pxPerSec.toDouble()).toFloat()
             val visDurMs = c.visibleDurationMs()
 
             if (globalMs <= accVisibleMs + visDurMs || c == clips.last()) {
                 val offsetInVisMs = (globalMs - accVisibleMs).coerceIn(0L, visDurMs)
-                val targetPx = accFullPx + leftCurtainPx + ((offsetInVisMs / 1000f) * pxPerSec)
+                val targetPx = accFullPx + leftCurtainPx + ((offsetInVisMs.toDouble() / 1000.0) * pxPerSec.toDouble()).toFloat()
                 return targetPx.roundToInt().coerceAtLeast(0)
             }
             accFullPx += segFullPx
