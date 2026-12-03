@@ -1189,12 +1189,7 @@ private fun InShotTransportBar(
                         .clickable(onClick = onDockBack),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = "✓",
-                        color = Color.White,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Icon(imageVector = StudioIcons.CheckMark, contentDescription = "Done", tint = Color.White, modifier = Modifier.size(18.dp))
                 }
             } else {
                 Box(
@@ -2127,9 +2122,9 @@ private fun OriginalVideoAudioControlBar(
     val isExtracted = clip.isAudioExtracted
     val displayVol = if (isExtracted || clip.isMuted) 0f else clip.volume.coerceIn(0f, 2f)
     val volText = if (isExtracted || clip.isMuted || displayVol <= 0.005f) {
-        "🔇0%"
+        "0%"
     } else {
-        "🔈${(displayVol * 100f).roundToInt()}%"
+        "${(displayVol * 100f).roundToInt()}%"
     }
 
     Row(

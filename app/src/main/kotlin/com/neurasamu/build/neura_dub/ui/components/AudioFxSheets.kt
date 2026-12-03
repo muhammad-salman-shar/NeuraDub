@@ -75,7 +75,7 @@ fun ClipVolumeBottomSheet(
     onConfirm: () -> Unit
 ) {
     val displayVol = if (isMuted) 0f else volume.coerceIn(0f, 2f)
-    val volLabel = if (isMuted || displayVol <= 0.005f) "🔇0%" else "🔈${(displayVol * 100f).roundToInt()}%"
+    val volLabel = if (isMuted || displayVol <= 0.005f) "0%" else "${(displayVol * 100f).roundToInt()}%"
 
     Column(
         modifier = Modifier
@@ -152,7 +152,7 @@ fun ClipVolumeBottomSheet(
                         .clickable(onClick = onConfirm),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("✓", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
+                    Icon(imageVector = StudioIcons.CheckMark, contentDescription = "Save", tint = Color.White, modifier = Modifier.size(16.dp))
                 }
             }
         }
@@ -262,7 +262,7 @@ fun ClipSpeedBottomSheet(
                         .clickable(onClick = onConfirm),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("✓", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
+                    Icon(imageVector = StudioIcons.CheckMark, contentDescription = "Save", tint = Color.White, modifier = Modifier.size(16.dp))
                 }
             }
         }
@@ -416,7 +416,7 @@ fun AudioEqFxPanel(
                     .clickable(onClick = onConfirm),
                 contentAlignment = Alignment.Center
             ) {
-                Text("✓", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold)
+                Icon(imageVector = StudioIcons.CheckMark, contentDescription = "Save", tint = Color.White, modifier = Modifier.size(15.dp))
             }
         }
 
@@ -450,7 +450,16 @@ fun AudioEqFxPanel(
         when (activeTab) {
             // TAB 0: 21 VOICE/AUDIO PRESETS
             0 -> {
-                LazyRow(
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Presets", color = Color(0xFFC5C5D6), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        TabResetPill(onClick = { onSelectPreset(VoiceFxPreset.NORMAL) })
+                    }
+                    LazyRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                     contentPadding = PaddingValues(vertical = 4.dp)
@@ -478,6 +487,7 @@ fun AudioEqFxPanel(
                         }
                     }
                 }
+                }
             }
 
             // TAB 1: 10-BAND GRAPHIC EQ (±12dB, Reset)
@@ -489,16 +499,7 @@ fun AudioEqFxPanel(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text("10-Band EQ (±12 dB)", color = Color(0xFFC5C5D6), fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(FxCardBg)
-                                .border(1.dp, Color(0xFF3E3E4F), RoundedCornerShape(6.dp))
-                                .clickable(onClick = onResetEq)
-                                .padding(horizontal = 8.dp, vertical = 3.dp)
-                        ) {
-                            Text("Reset", color = FxCyan, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
-                        }
+                        TabResetPill(onClick = onResetEq)
                     }
 
                     Column(
@@ -555,6 +556,18 @@ fun AudioEqFxPanel(
             // TAB 2: PITCH & SPEED
             2 -> {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Pitch & Speed", color = Color(0xFFC5C5D6), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        TabResetPill(onClick = {
+                            onPitchChange(0f)
+                            onSpeedChange(1.0f)
+                            onKeepPitchToggle(true)
+                        })
+                    }
                     FxSliderRow(
                         label = "Pitch",
                         valueText = String.format(Locale.US, "%+.1f st", clip.pitchSemitones),
@@ -647,13 +660,22 @@ fun AudioEqFxPanel(
             // TAB 3: FX SLIDERS + COMPRESSOR TOGGLE
             else -> {
                 val fx = clip.fx
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 175.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("FX", color = Color(0xFFC5C5D6), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        TabResetPill(onClick = { onUpdateFx { ClipFxState(presetName = "Normal") } })
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 152.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
                     FxSliderRow(
                         label = "Bass Boost",
                         valueText = String.format(Locale.US, "%+.1f dB", fx.bassBoostDb),
@@ -720,8 +742,31 @@ fun AudioEqFxPanel(
                         )
                     }
                 }
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun TabResetPill(onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(FxCardBg)
+            .border(1.dp, Color(0xFF3E3E4F), RoundedCornerShape(6.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Icon(
+            imageVector = StudioIcons.ResetArrow,
+            contentDescription = "Reset",
+            tint = FxCyan,
+            modifier = Modifier.size(12.dp)
+        )
+        Text("Reset", color = FxCyan, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
     }
 }
 

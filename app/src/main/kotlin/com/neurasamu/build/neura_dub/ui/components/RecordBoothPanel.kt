@@ -143,7 +143,7 @@ fun RecordBoothPanel(
                             .clickable(onClick = onCancelAndClose),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text("✕", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                        Icon(imageVector = StudioIcons.CloseCross, contentDescription = "Discard", tint = Color.White, modifier = Modifier.size(18.dp))
                     }
                     Box(
                         modifier = Modifier
@@ -152,7 +152,7 @@ fun RecordBoothPanel(
                             .clickable(onClick = onResetRecording),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text("↺", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                        Icon(imageVector = StudioIcons.ResetArrow, contentDescription = "Reset", tint = Color.White, modifier = Modifier.size(18.dp))
                     }
                 }
             }
@@ -192,7 +192,7 @@ fun RecordBoothPanel(
                         .clickable(onClick = onClosePanel),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("✓", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Icon(imageVector = StudioIcons.CheckMark, contentDescription = "Confirm", tint = Color.White, modifier = Modifier.size(20.dp))
                 }
             }
         }

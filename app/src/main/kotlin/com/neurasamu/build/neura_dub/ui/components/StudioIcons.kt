@@ -779,4 +779,379 @@ object StudioIcons {
             }
         }.build()
     }
+
+    val CheckMark: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "CheckMark",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2.4f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(5f, 12.5f)
+                lineTo(10f, 17.5f)
+                lineTo(19f, 7f)
+            }
+        }.build()
+    }
+
+    val CloseCross: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "CloseCross",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2.2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(6f, 6f)
+                lineTo(18f, 18f)
+                moveTo(18f, 6f)
+                lineTo(6f, 18f)
+            }
+        }.build()
+    }
+
+    val ResetArrow: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "ResetArrow",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2.0f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(4f, 12f)
+                arcTo(8f, 8f, 0f, true, true, 7f, 18.2f)
+                moveTo(4f, 6.5f)
+                verticalLineTo(12f)
+                horizontalLineTo(9.5f)
+            }
+        }.build()
+    }
+
+    val SpeakerOn: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "SpeakerOn",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(4f, 9f)
+                horizontalLineTo(8f)
+                lineTo(13f, 5f)
+                verticalLineTo(19f)
+                lineTo(8f, 15f)
+                horizontalLineTo(4f)
+                close()
+                moveTo(16.5f, 8.5f)
+                arcTo(5f, 5f, 0f, false, true, 16.5f, 15.5f)
+                moveTo(19f, 6f)
+                arcTo(8.5f, 8.5f, 0f, false, true, 19f, 18f)
+            }
+        }.build()
+    }
+
+    val SpeakerMute: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "SpeakerMute",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(4f, 9f)
+                horizontalLineTo(8f)
+                lineTo(13f, 5f)
+                verticalLineTo(19f)
+                lineTo(8f, 15f)
+                horizontalLineTo(4f)
+                close()
+                moveTo(16.5f, 9.5f)
+                lineTo(21f, 14.5f)
+                moveTo(21f, 9.5f)
+                lineTo(16.5f, 14.5f)
+            }
+        }.build()
+    }
+
+    val CompareSplit: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "CompareSplit",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.8f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(12f, 4f)
+                verticalLineTo(20f)
+                moveTo(9f, 7f)
+                horizontalLineTo(5f)
+                verticalLineTo(17f)
+                horizontalLineTo(9f)
+                moveTo(15f, 7f)
+                horizontalLineTo(19f)
+                verticalLineTo(17f)
+                horizontalLineTo(15f)
+            }
+        }.build()
+    }
+
+    val AdjustLightness: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "AdjustLightness",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(12f, 7.5f)
+                arcTo(4.5f, 4.5f, 0f, true, true, 11.99f, 7.5f)
+                close()
+                moveTo(12f, 2.5f); verticalLineTo(5f)
+                moveTo(12f, 19f); verticalLineTo(21.5f)
+                moveTo(2.5f, 12f); horizontalLineTo(5f)
+                moveTo(19f, 12f); horizontalLineTo(21.5f)
+                moveTo(5.3f, 5.3f); lineTo(7.1f, 7.1f)
+                moveTo(16.9f, 16.9f); lineTo(18.7f, 18.7f)
+                moveTo(18.7f, 5.3f); lineTo(16.9f, 7.1f)
+                moveTo(7.1f, 16.9f); lineTo(5.3f, 18.7f)
+            }
+        }.build()
+    }
+
+    val AdjustContrast: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "AdjustContrast",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f
+            ) {
+                moveTo(12f, 3.5f)
+                arcTo(8.5f, 8.5f, 0f, true, true, 11.99f, 3.5f)
+                close()
+            }
+            path(fill = SolidColor(Color.White)) {
+                moveTo(12f, 3.5f)
+                arcTo(8.5f, 8.5f, 0f, false, true, 12f, 20.5f)
+                close()
+            }
+        }.build()
+    }
+
+    val AdjustWarmth: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "AdjustWarmth",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(15.5f, 4.5f)
+                lineTo(19.5f, 8.5f)
+                lineTo(11f, 17f)
+                arcTo(4f, 4f, 0f, true, true, 7f, 13f)
+                close()
+            }
+        }.build()
+    }
+
+    val AdjustSaturation: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "AdjustSaturation",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                fill = SolidColor(Color.White),
+                pathFillType = PathFillType.NonZero
+            ) {
+                moveTo(12f, 3f)
+                curveTo(12f, 3f, 6f, 10.2f, 6f, 14.5f)
+                arcTo(6f, 6f, 0f, false, false, 18f, 14.5f)
+                curveTo(18f, 10.2f, 12f, 3f, 12f, 3f)
+                close()
+            }
+        }.build()
+    }
+
+    val AdjustHsl: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "AdjustHsl",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.8f
+            ) {
+                moveTo(12f, 4f)
+                arcTo(4.2f, 4.2f, 0f, true, true, 11.99f, 4f)
+                close()
+                moveTo(8.2f, 11.2f)
+                arcTo(4.2f, 4.2f, 0f, true, true, 8.19f, 11.2f)
+                close()
+                moveTo(15.8f, 11.2f)
+                arcTo(4.2f, 4.2f, 0f, true, true, 15.79f, 11.2f)
+                close()
+            }
+        }.build()
+    }
+
+    val AdjustHighlight: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "AdjustHighlight",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(12f, 3.5f)
+                arcTo(8.5f, 8.5f, 0f, true, true, 11.99f, 3.5f)
+                close()
+                moveTo(9.2f, 8.5f); verticalLineTo(15.5f)
+                moveTo(14.8f, 8.5f); verticalLineTo(15.5f)
+                moveTo(9.2f, 12f); horizontalLineTo(14.8f)
+            }
+        }.build()
+    }
+
+    val AdjustShadow: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "AdjustShadow",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(12f, 3.5f)
+                arcTo(8.5f, 8.5f, 0f, true, true, 11.99f, 3.5f)
+                close()
+                moveTo(14.6f, 9.2f)
+                curveTo(14.2f, 8.3f, 13.2f, 8f, 12f, 8f)
+                curveTo(10.4f, 8f, 9.5f, 8.8f, 9.5f, 9.8f)
+                curveTo(9.5f, 11f, 10.6f, 11.5f, 12f, 11.9f)
+                curveTo(13.5f, 12.3f, 14.6f, 12.9f, 14.6f, 14.2f)
+                curveTo(14.6f, 15.3f, 13.5f, 16f, 12f, 16f)
+                curveTo(10.6f, 16f, 9.6f, 15.4f, 9.2f, 14.6f)
+            }
+        }.build()
+    }
+
+    val AdjustVignette: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "AdjustVignette",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(4f, 5f)
+                horizontalLineTo(20f)
+                verticalLineTo(19f)
+                horizontalLineTo(4f)
+                close()
+            }
+            path(fill = SolidColor(Color.White)) {
+                moveTo(12f, 7.5f)
+                arcTo(4.5f, 4.5f, 0f, true, true, 11.99f, 7.5f)
+                close()
+            }
+        }.build()
+    }
+
+    val AdjustSharpen: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "AdjustSharpen",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(12f, 4f)
+                lineTo(20f, 19f)
+                horizontalLineTo(4f)
+                close()
+            }
+        }.build()
+    }
 }

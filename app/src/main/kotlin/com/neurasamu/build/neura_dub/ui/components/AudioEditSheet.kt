@@ -154,12 +154,7 @@ fun AudioEditSheet(
                         .clickable(onClick = onDiscard),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = "✕",
-                        color = Color(0xFFB5B5C5),
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Icon(imageVector = StudioIcons.CloseCross, contentDescription = "Cancel", tint = Color(0xFFB5B5C5, modifier = Modifier.size(16.dp))
                 }
                 Box(
                     modifier = Modifier
@@ -169,12 +164,7 @@ fun AudioEditSheet(
                         .clickable(onClick = onConfirm),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = "✓",
-                        color = Color.White,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
+                    Icon(imageVector = StudioIcons.CheckMark, contentDescription = "Save", tint = Color.White, modifier = Modifier.size(16.dp))
                 }
             }
         }
@@ -418,7 +408,7 @@ fun AudioEditSheet(
         CompactSheetSlider(
             modifier = Modifier.fillMaxWidth(),
             label = "Volume",
-            valueLabel = if (clip.isMuted || clip.volume <= 0.005f) "🔇0%" else "🔈${(clip.volume * 100f).roundToInt()}%",
+            valueLabel = if (clip.isMuted || clip.volume <= 0.005f) "0%" else "${(clip.volume * 100f).roundToInt()}%",
             value = if (clip.isMuted) 0f else clip.volume.coerceIn(0f, 2f),
             range = 0f..2f,
             accent = EditSheetPurple,

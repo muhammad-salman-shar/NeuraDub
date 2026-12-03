@@ -368,14 +368,7 @@ fun AddMusicBottomSheet(
                                 innerTextField()
                             }
                             if (searchQuery.isNotEmpty()) {
-                                Text(
-                                    text = "✕",
-                                    color = TextSecondary,
-                                    fontSize = 13.sp,
-                                    modifier = Modifier
-                                        .clickable { searchQuery = "" }
-                                        .padding(start = 8.dp)
-                                )
+                                Icon(imageVector = StudioIcons.CloseCross, contentDescription = "Close", tint = TextSecondary, modifier = Modifier.size(16.dp))
                             }
                         }
                     }
@@ -471,12 +464,7 @@ fun AddMusicBottomSheet(
                                             .clickable { togglePreviewFor(row) },
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        Text(
-                                            text = if (isRowPlaying) "❚❚" else "▶",
-                                            color = if (isRowPlaying) Color.White else StudioCyan,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
+                                        Icon(imageVector = if (isRowPlaying) StudioIcons.Pause else StudioIcons.Play, contentDescription = if (isRowPlaying) "Pause" else "Play", tint = if (isRowPlaying, modifier = Modifier.size(16.dp))
                                     }
 
                                     Column(modifier = Modifier.weight(1f)) {

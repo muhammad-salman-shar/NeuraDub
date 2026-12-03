@@ -467,6 +467,7 @@ fun InShotCenterTimeline(
                             isAudioDragOverlapping = false
                             val originStartMs = targetAudio.startMs
                             val originLane = targetAudio.laneIndex
+                            val originScrollPx = scrollState.value.toFloat()
                             val clipEffDurMs = targetAudio.effectiveDurationMs()
                             var accumDx = 0f
                             var accumDy = 0f
@@ -477,14 +478,15 @@ fun InShotCenterTimeline(
                                     change.consume()
                                     accumDx += delta.x
                                     accumDy += delta.y
-                                    audioDragOffsetX = accumDx
+                                    val totalDx = accumDx + (scrollState.value.toFloat() - originScrollPx)
+                                    audioDragOffsetX = totalDx
                                     audioDragOffsetY = accumDy
 
                                     val hoverLane = (originLane + (-accumDy / trackRowHeightPx).roundToInt())
                                         .coerceIn(0, AudioTimelineConstants.MAX_AUDIO_TRACKS - 1)
                                     hoveredAudioLane = hoverLane
 
-                                    val provStartMs = (originStartMs + ((accumDx / pxPerSec) * 1000.0).toLong()).coerceAtLeast(0L)
+                                    val provStartMs = (originStartMs + ((totalDx / pxPerSec) * 1000.0).toLong()).coerceAtLeast(0L)
                                     val provEndMs = provStartMs + clipEffDurMs
                                     val overlaps = latestAudioClips.any { other ->
                                         other.id != targetAudio.id &&
@@ -504,7 +506,8 @@ fun InShotCenterTimeline(
                                         }
                                     }
                                 }
-                                val deltaMs = ((accumDx / pxPerSec) * 1000.0).toLong()
+                                val finalDx = accumDx + (scrollState.value.toFloat() - originScrollPx)
+                                val deltaMs = ((finalDx / pxPerSec) * 1000.0).toLong()
                                 val laneDelta = (-accumDy / trackRowHeightPx).roundToInt()
                                 val reqStartMs = (originStartMs + deltaMs).coerceAtLeast(0L)
                                 val reqLane = (originLane + laneDelta).coerceIn(0, AudioTimelineConstants.MAX_AUDIO_TRACKS - 1)
@@ -724,7 +727,7 @@ fun InShotCenterTimeline(
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Text(
-                                            text = "▾ Collapse extra tracks",
+                                            text = "Collapse extra tracks",
                                             color = StudioCyan,
                                             fontSize = 8.sp,
                                             fontWeight = FontWeight.Bold
@@ -1178,11 +1181,8 @@ private fun CurtainTrimFilmstripClipBox(
                 )
         ) {
             if (showAudioModeLabels) {
-                val volLabel = if (clip.isAudioExtracted || clip.isMuted || clip.volume <= 0.005f) {
-                    "🔇0%"
-                } else {
-                    "🔈${(clip.volume * 100f).roundToInt()}%"
-                }
+                val isVolMuted = clip.isAudioExtracted || clip.isMuted || clip.volume <= 0.005f
+                val volLabel = if (isVolMuted) "0%" else "${(clip.volume * 100f).roundToInt()}%"
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopStart)
@@ -1206,12 +1206,24 @@ private fun CurtainTrimFilmstripClipBox(
                         .background(Color.Black.copy(alpha = 0.65f))
                         .padding(horizontal = 4.dp, vertical = 1.dp)
                 ) {
-                    Text(
-                        text = volLabel,
-                        color = if (clip.isAudioExtracted || clip.isMuted) Color(0xFFFFB4B4) else Color.White,
-                        fontSize = 8.5.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                    val badgeTint = if (clip.isAudioExtracted || clip.isMuted) Color(0xFFFFB4B4) else Color.White
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isVolMuted) StudioIcons.SpeakerMute else StudioIcons.SpeakerOn,
+                            contentDescription = "Volume",
+                            tint = badgeTint,
+                            modifier = Modifier.size(9.dp)
+                        )
+                        Text(
+                            text = volLabel,
+                            color = badgeTint,
+                            fontSize = 8.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                 }
             }
 
@@ -1402,34 +1414,11 @@ private fun AudioCurtainClipBox(
     val energy10ms = remember(clip.sourcePathOrUri, cacheVersion) {
         WaveformEnergyCache.getMemory(clip.sourcePathOrUri)
     }
-    val volLabel = if (clip.isMuted || clip.volume <= 0.005f) {
-        "🔇0%"
-    } else {
-        "🔈${(clip.volume * 100f).roundToInt()}%"
-    }
+    val isAudioMuted = clip.isMuted || clip.volume <= 0.005f
+    val volLabel = if (isAudioMuted) "0%" else "${(clip.volume * 100f).roundToInt()}%"
 
     val handleWidthDp = 14.dp
-    var isDraggingMove by remember(clip.id) { mutableStateOf(false) }
-    var dragTx by remember(clip.id) { mutableStateOf(0f) }
-    var dragTy by remember(clip.id) { mutableStateOf(0f) }
-    val lifecycleOwner = LocalLifecycleOwner.current
-
-    DisposableEffect(clip.id, lifecycleOwner) {
-        val obs = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
-                isDraggingMove = false
-                dragTx = 0f
-                dragTy = 0f
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(obs)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(obs)
-            isDraggingMove = false
-            dragTx = 0f
-            dragTy = 0f
-        }
-    }
+    // Live drag state is driven directly by parent gesture controller parameters (zero shadowing)
 
     val dragAlpha by animateFloatAsState(
         targetValue = when {
@@ -1502,13 +1491,24 @@ private fun AudioCurtainClipBox(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Text(
-                text = volLabel,
-                color = Color(0xFF1F1F28),
-                fontSize = 8.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Icon(
+                    imageVector = if (isAudioMuted) StudioIcons.SpeakerMute else StudioIcons.SpeakerOn,
+                    contentDescription = "Volume",
+                    tint = Color(0xFF1F1F28),
+                    modifier = Modifier.size(9.dp)
+                )
+                Text(
+                    text = volLabel,
+                    color = Color(0xFF1F1F28),
+                    fontSize = 8.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
+                )
+            }
         }
 
         // Left & Right White Curtain-Trim Handles when selected

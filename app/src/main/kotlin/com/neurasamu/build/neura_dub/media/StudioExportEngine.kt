@@ -1428,6 +1428,8 @@ object StudioExportEngine {
     ) {
         val textureId: Int
         private val programId: Int
+        private val texelW: Float = 1f / width.coerceAtLeast(1)
+        private val texelH: Float = 1f / height.coerceAtLeast(1)
         private val vertexBuffer: FloatBuffer
 
         private var overlayTextureId: Int = 0
@@ -1483,9 +1485,11 @@ object StudioExportEngine {
                 attribute vec4 aTex;
                 uniform mat4 uTexMatrix;
                 varying vec2 vTex;
+                varying vec2 vQuadUv;
                 void main() {
                     gl_Position = aPos;
                     vTex = (uTexMatrix * aTex).xy;
+                    vQuadUv = aTex.xy;
                 }
             """.trimIndent()
 
@@ -1493,15 +1497,117 @@ object StudioExportEngine {
                 #extension GL_OES_EGL_image_external : require
                 precision mediump float;
                 varying vec2 vTex;
+                varying vec2 vQuadUv;
                 uniform samplerExternalOES sTex;
+                uniform vec2 uTexelSize;
                 uniform float uBrightness;
                 uniform float uContrast;
+                uniform float uWarmth;
                 uniform float uSaturation;
+                uniform float uHighlight;
+                uniform float uShadow;
+                uniform float uVignette;
+                uniform float uSharpen;
+                uniform vec4 uHslH0;
+                uniform vec4 uHslH1;
+                uniform vec4 uHslS0;
+                uniform vec4 uHslS1;
+                uniform vec4 uHslL0;
+                uniform vec4 uHslL1;
+
+                vec3 rgbToHsv(vec3 c) {
+                    vec4 K = vec4(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0);
+                    vec4 p = mix(vec4(c.bg, K.wz), vec4(c.gb, K.xy), step(c.b, c.g));
+                    vec4 q = mix(vec4(p.xyw, c.r), vec4(c.r, p.yzx), step(p.x, c.r));
+                    float d = q.x - min(q.w, q.y);
+                    float e = 1.0e-5;
+                    return vec3(abs(q.z + (q.w - q.y) / (6.0 * d + e)), d / (q.x + e), q.x);
+                }
+
+                vec3 hsvToRgb(vec3 c) {
+                    vec4 K = vec4(1.0, 2.0 / 3.0, 1.0 / 3.0, 3.0);
+                    vec3 p = abs(fract(c.xxx + K.xyz) * 6.0 - K.www);
+                    return c.z * mix(K.xxx, clamp(p - K.xxx, 0.0, 1.0), c.y);
+                }
+
+                float hueWeight(float h, float center, float width) {
+                    float d = abs(h - center);
+                    d = min(d, 1.0 - d);
+                    return clamp(1.0 - d / width, 0.0, 1.0);
+                }
+
                 void main() {
                     vec4 c = texture2D(sTex, vTex);
-                    vec3 rgb = (c.rgb - 0.5) * uContrast + 0.5 + uBrightness;
-                    float luma = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
-                    rgb = mix(vec3(luma), rgb, uSaturation);
+                    vec3 rgb = c.rgb;
+
+                    if (uSharpen > 0.005) {
+                        vec3 blur = (
+                            texture2D(sTex, vTex + vec2(uTexelSize.x, 0.0)).rgb +
+                            texture2D(sTex, vTex - vec2(uTexelSize.x, 0.0)).rgb +
+                            texture2D(sTex, vTex + vec2(0.0, uTexelSize.y)).rgb +
+                            texture2D(sTex, vTex - vec2(0.0, uTexelSize.y)).rgb
+                        ) * 0.25;
+                        rgb = clamp(rgb + (rgb - blur) * (uSharpen * 2.5), 0.0, 1.0);
+                    }
+
+                    rgb = clamp((rgb - 0.5) * uContrast + 0.5 + vec3(uBrightness * 1.15), 0.0, 1.0);
+
+                    float luma0 = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
+                    if (abs(uHighlight) > 0.005) {
+                        float hiMask = smoothstep(0.42, 0.98, luma0);
+                        rgb += (rgb * 0.55 + 0.24) * (uHighlight * hiMask);
+                    }
+                    if (abs(uShadow) > 0.005) {
+                        float shMask = 1.0 - smoothstep(0.02, 0.58, luma0);
+                        if (uShadow > 0.0) {
+                            rgb += vec3(uShadow * 0.36 * shMask);
+                        } else {
+                            rgb *= (1.0 + uShadow * 0.72 * shMask);
+                        }
+                    }
+                    rgb = clamp(rgb, 0.0, 1.0);
+
+                    if (abs(uWarmth) > 0.005) {
+                        rgb.r += uWarmth * 0.22;
+                        rgb.g += uWarmth * 0.05;
+                        rgb.b -= uWarmth * 0.24;
+                        rgb = clamp(rgb, 0.0, 1.0);
+                    }
+
+                    float luma1 = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
+                    rgb = clamp(mix(vec3(luma1), rgb, uSaturation), 0.0, 1.0);
+
+                    vec3 hsv = rgbToHsv(rgb);
+                    float satGate = smoothstep(0.03, 0.16, hsv.y);
+                    if (satGate > 0.001) {
+                        float w0 = hueWeight(hsv.x, 0.000, 0.085);
+                        float w1 = hueWeight(hsv.x, 0.083, 0.085);
+                        float w2 = hueWeight(hsv.x, 0.167, 0.110);
+                        float w3 = hueWeight(hsv.x, 0.333, 0.145);
+                        float w4 = hueWeight(hsv.x, 0.500, 0.130);
+                        float w5 = hueWeight(hsv.x, 0.667, 0.120);
+                        float w6 = hueWeight(hsv.x, 0.778, 0.110);
+                        float w7 = hueWeight(hsv.x, 0.889, 0.110);
+
+                        float dH = w0 * uHslH0.x + w1 * uHslH0.y + w2 * uHslH0.z + w3 * uHslH0.w +
+                                   w4 * uHslH1.x + w5 * uHslH1.y + w6 * uHslH1.z + w7 * uHslH1.w;
+                        float dS = w0 * uHslS0.x + w1 * uHslS0.y + w2 * uHslS0.z + w3 * uHslS0.w +
+                                   w4 * uHslS1.x + w5 * uHslS1.y + w6 * uHslS1.z + w7 * uHslS1.w;
+                        float dL = w0 * uHslL0.x + w1 * uHslL0.y + w2 * uHslL0.z + w3 * uHslL0.w +
+                                   w4 * uHslL1.x + w5 * uHslL1.y + w6 * uHslL1.z + w7 * uHslL1.w;
+
+                        hsv.x = fract(hsv.x + dH * 0.14 * satGate);
+                        hsv.y = clamp(hsv.y * (1.0 + dS * 0.95 * satGate), 0.0, 1.0);
+                        hsv.z = clamp(hsv.z + dL * 0.42 * satGate, 0.0, 1.0);
+                        rgb = hsvToRgb(hsv);
+                    }
+
+                    if (uVignette > 0.005) {
+                        float dist = distance(vQuadUv, vec2(0.5, 0.5)) * 1.4142;
+                        float vig = smoothstep(0.32, 1.12, dist);
+                        rgb *= (1.0 - vig * uVignette * 0.90);
+                    }
+
                     gl_FragColor = vec4(clamp(rgb, 0.0, 1.0), 1.0);
                 }
             """.trimIndent()
@@ -1625,9 +1731,7 @@ object StudioExportEngine {
             val aPos = GLES20.glGetAttribLocation(programId, "aPos")
             val aTex = GLES20.glGetAttribLocation(programId, "aTex")
             val uMat = GLES20.glGetUniformLocation(programId, "uTexMatrix")
-            val uBri = GLES20.glGetUniformLocation(programId, "uBrightness")
-            val uCon = GLES20.glGetUniformLocation(programId, "uContrast")
-            val uSat = GLES20.glGetUniformLocation(programId, "uSaturation")
+            val adj = VideoAdjustEngine.resolve(state)
 
             vertexBuffer.position(0)
             GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 16, vertexBuffer)
@@ -1638,9 +1742,21 @@ object StudioExportEngine {
             GLES20.glEnableVertexAttribArray(aTex)
 
             GLES20.glUniformMatrix4fv(uMat, 1, false, stMatrix, 0)
-            GLES20.glUniform1f(uBri, state.brightness.coerceIn(-0.5f, 0.5f))
-            GLES20.glUniform1f(uCon, state.contrast.coerceIn(0.5f, 1.8f))
-            GLES20.glUniform1f(uSat, state.saturation.coerceIn(0f, 4f))
+            GLES20.glUniform2f(GLES20.glGetUniformLocation(programId, "uTexelSize"), texelW, texelH)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uBrightness"), adj.brightness)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uContrast"), adj.contrast)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uWarmth"), adj.warmth)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uSaturation"), adj.saturation)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uHighlight"), adj.highlight)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uShadow"), adj.shadow)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uVignette"), adj.vignette)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uSharpen"), adj.sharpness)
+            GLES20.glUniform4f(GLES20.glGetUniformLocation(programId, "uHslH0"), adj.hslH[0], adj.hslH[1], adj.hslH[2], adj.hslH[3])
+            GLES20.glUniform4f(GLES20.glGetUniformLocation(programId, "uHslH1"), adj.hslH[4], adj.hslH[5], adj.hslH[6], adj.hslH[7])
+            GLES20.glUniform4f(GLES20.glGetUniformLocation(programId, "uHslS0"), adj.hslS[0], adj.hslS[1], adj.hslS[2], adj.hslS[3])
+            GLES20.glUniform4f(GLES20.glGetUniformLocation(programId, "uHslS1"), adj.hslS[4], adj.hslS[5], adj.hslS[6], adj.hslS[7])
+            GLES20.glUniform4f(GLES20.glGetUniformLocation(programId, "uHslL0"), adj.hslL[0], adj.hslL[1], adj.hslL[2], adj.hslL[3])
+            GLES20.glUniform4f(GLES20.glGetUniformLocation(programId, "uHslL1"), adj.hslL[4], adj.hslL[5], adj.hslL[6], adj.hslL[7])
 
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
             GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId)

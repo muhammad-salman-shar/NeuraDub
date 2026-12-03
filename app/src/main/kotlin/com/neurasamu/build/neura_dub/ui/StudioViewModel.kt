@@ -21,6 +21,7 @@ import com.neurasamu.build.neura_dub.data.MediaMetadataHelper
 import com.neurasamu.build.neura_dub.data.MusicLibraryRepository
 import com.neurasamu.build.neura_dub.media.PreviewProxyTranscoder
 import com.neurasamu.build.neura_dub.media.StudioExportEngine
+import com.neurasamu.build.neura_dub.media.StudioNotificationHelper
 import com.neurasamu.build.neura_dub.model.AudioClipItem
 import com.neurasamu.build.neura_dub.model.AudioTool
 import com.neurasamu.build.neura_dub.model.ClipKind
@@ -2336,7 +2337,15 @@ class StudioViewModel @Inject constructor(
         _exportError.value = null
 
         val chosenSettings = _exportSettings.value
+        StudioNotificationHelper.showSavingInProgress(
+            context = appContext,
+            projectTitle = current.title,
+            progressPercent = 2,
+            stageText = "Preparing export..."
+        )
         activeExportJob = viewModelScope.launch {
+            var lastNotifPct = 2
+            var lastNotifTimeMs = 0L
             try {
                 val res = StudioExportEngine.exportProject(
                     context = appContext,
@@ -2345,19 +2354,44 @@ class StudioViewModel @Inject constructor(
                     onProgress = { pct, stage ->
                         _exportProgress.value = pct
                         _exportStageMessage.value = stage
+                        val pctInt = (pct * 100f).toInt().coerceIn(0, 99)
+                        val nowMs = System.currentTimeMillis()
+                        if (pctInt >= lastNotifPct + 3 || nowMs - lastNotifTimeMs >= 350L) {
+                            lastNotifPct = pctInt
+                            lastNotifTimeMs = nowMs
+                            StudioNotificationHelper.showSavingInProgress(
+                                context = appContext,
+                                projectTitle = current.title,
+                                progressPercent = pctInt,
+                                stageText = stage
+                            )
+                        }
                     }
                 )
                 _exportProgress.value = 1.0f
                 _exportResult.value = res
+                StudioNotificationHelper.showSavedComplete(
+                    context = appContext,
+                    projectTitle = current.title,
+                    outputLabel = chosenSettings.format.title
+                )
             } catch (_: CancellationException) {
+                StudioNotificationHelper.cancelSavingProgress(appContext)
             } catch (e: Exception) {
-                _exportError.value = e.message ?: "Hardware encoder could not finish this clip."
+                val errMsg = e.message ?: "Hardware encoder could not finish this clip."
+                _exportError.value = errMsg
+                StudioNotificationHelper.showSaveFailed(
+                    context = appContext,
+                    projectTitle = current.title,
+                    reason = errMsg
+                )
             }
         }
     }
 
     fun closeExportScreenToEditor() {
         activeExportJob?.cancel()
+        StudioNotificationHelper.cancelSavingProgress(appContext)
         activeExportJob = null
         _isExportScreenOpen.value = false
         _exportResult.value = null
@@ -2366,6 +2400,7 @@ class StudioViewModel @Inject constructor(
 
     fun closeExportScreenToHome() {
         activeExportJob?.cancel()
+        StudioNotificationHelper.cancelSavingProgress(appContext)
         activeExportJob = null
         _isExportScreenOpen.value = false
         _exportResult.value = null

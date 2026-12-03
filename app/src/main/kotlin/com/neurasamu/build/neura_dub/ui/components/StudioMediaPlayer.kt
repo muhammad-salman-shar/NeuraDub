@@ -1,6 +1,10 @@
 package com.neurasamu.build.neura_dub.ui.components
 
 import android.graphics.ColorMatrix
+import com.neurasamu.build.neura_dub.media.VideoAdjustEngine
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.foundation.Canvas
+import android.graphics.RuntimeShader
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.RenderEffect
 import android.graphics.SurfaceTexture
@@ -451,24 +455,42 @@ fun StudioVideoSurfacePlayer(
                     translationY = transY
                     rotationZ = editState.rotationDeg.toFloat()
 
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        val cm = ColorMatrix()
-                        cm.setSaturation(editState.saturation.coerceIn(0f, 2f))
-                        val c = editState.contrast.coerceIn(0.5f, 1.8f)
-                        val b = editState.brightness.coerceIn(-0.5f, 0.5f) * 255f
-                        val translate = (-0.5f * c + 0.5f) * 255f + b
-                        val scaleMatrix = ColorMatrix(
-                            floatArrayOf(
-                                c, 0f, 0f, 0f, translate,
-                                0f, c, 0f, 0f, translate,
-                                0f, 0f, c, 0f, translate,
-                                0f, 0f, 0f, 1f, 0f
-                            )
-                        )
-                        cm.postConcat(scaleMatrix)
+                    val adj = VideoAdjustEngine.resolve(editState)
+                    if (!adj.isNeutral() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        renderEffect = try {
+                            val sh = RuntimeShader(VideoAdjustEngine.AGSL_ADJUST_SHADER).apply {
+                                setFloatUniform("uResolution", boxWpx, boxHpx)
+                                setFloatUniform("uBrightness", adj.brightness)
+                                setFloatUniform("uContrast", adj.contrast)
+                                setFloatUniform("uWarmth", adj.warmth)
+                                setFloatUniform("uSaturation", adj.saturation)
+                                setFloatUniform("uHighlight", adj.highlight)
+                                setFloatUniform("uShadow", adj.shadow)
+                                setFloatUniform("uVignette", adj.vignette)
+                                setFloatUniform("uSharpen", adj.sharpness)
+                                setFloatUniform("uHslH0", adj.hslH[0], adj.hslH[1], adj.hslH[2], adj.hslH[3])
+                                setFloatUniform("uHslH1", adj.hslH[4], adj.hslH[5], adj.hslH[6], adj.hslH[7])
+                                setFloatUniform("uHslS0", adj.hslS[0], adj.hslS[1], adj.hslS[2], adj.hslS[3])
+                                setFloatUniform("uHslS1", adj.hslS[4], adj.hslS[5], adj.hslS[6], adj.hslS[7])
+                                setFloatUniform("uHslL0", adj.hslL[0], adj.hslL[1], adj.hslL[2], adj.hslL[3])
+                                setFloatUniform("uHslL1", adj.hslL[4], adj.hslL[5], adj.hslL[6], adj.hslL[7])
+                            }
+                            RenderEffect
+                                .createRuntimeShaderEffect(sh, "content")
+                                .asComposeRenderEffect()
+                        } catch (_: Exception) {
+                            val cm = VideoAdjustEngine.buildFallbackColorMatrix(adj)
+                            RenderEffect
+                                .createColorFilterEffect(ColorMatrixColorFilter(cm))
+                                .asComposeRenderEffect()
+                        }
+                    } else if (!adj.isNeutral() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        val cm = VideoAdjustEngine.buildFallbackColorMatrix(adj)
                         renderEffect = RenderEffect
                             .createColorFilterEffect(ColorMatrixColorFilter(cm))
                             .asComposeRenderEffect()
+                    } else {
+                        renderEffect = null
                     }
                 },
             factory = { ctx ->
@@ -503,5 +525,22 @@ fun StudioVideoSurfacePlayer(
                 }
             }
         )
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            val adjVig = VideoAdjustEngine.resolve(editState).vignette
+            if (adjVig > 0.01f) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            colorStops = arrayOf(
+                                0.35f to Color.Transparent,
+                                1.0f to Color.Black.copy(alpha = (adjVig * 0.85f).coerceIn(0f, 0.92f))
+                            ),
+                            center = center,
+                            radius = size.maxDimension * 0.72f
+                        )
+                    )
+                }
+            }
+        }
     }
 }
