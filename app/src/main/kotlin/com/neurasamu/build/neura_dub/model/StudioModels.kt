@@ -150,6 +150,43 @@ data class AudioClipItem(
 }
 
 @Serializable
+data class TextClipItem(
+    val id: String,
+    val text: String = "Text",
+    val startMs: Long = 0L,
+    val durationMs: Long = 3_000L,
+    val laneIndex: Int = 0,
+    val posX: Float = 0.5f,
+    val posY: Float = 0.78f,
+    val scale: Float = 1.0f,
+    val rotationDeg: Float = 0f,
+    val fontId: String = "bold",
+    val fontSizeSp: Float = 24f,
+    val textColorHex: Long = 0xFFFFFFFF,
+    val borderColorHex: Long = 0xFF000000,
+    val borderWidthDp: Float = 2.5f,
+    val shadowEnabled: Boolean = true,
+    val shadowColorHex: Long = 0xCC000000,
+    val shadowRadius: Float = 4f,
+    val labelBgColorHex: Long = 0x00000000,
+    val labelCornerDp: Float = 8f,
+    val opacity: Float = 1.0f,
+    val alignment: Int = 1,
+    val isBold: Boolean = true,
+    val isItalic: Boolean = false,
+    val isUnderline: Boolean = false,
+    val isAllCaps: Boolean = false,
+    val letterSpacing: Float = 0f,
+    val lineHeightMult: Float = 1.15f,
+    val animIn: String = "none",
+    val animOut: String = "none",
+    val animInDurationMs: Long = 400L,
+    val animOutDurationMs: Long = 400L
+) {
+    fun endMs(): Long = startMs + durationMs.coerceAtLeast(300L)
+}
+
+@Serializable
 data class EditSnapshot(
     val videoClips: List<VideoClipItem> = emptyList(),
     val trimStartRatio: Float = 0f,
@@ -180,8 +217,14 @@ data class EditSnapshot(
     val filterPresetId: String = "original",
     val filterStrength: Float = 1.0f,
     val pipEnabled: Boolean = false,
+    val watermarkEnabled: Boolean = true,
+    val watermarkX: Float = 0.04f,
+    val watermarkY: Float = 0.04f,
+    val watermarkScale: Float = 1.0f,
+    val watermarkOpacity: Float = 0.88f,
     val captionText: String = "",
     val audioClips: List<AudioClipItem> = emptyList(),
+    val textClips: List<TextClipItem> = emptyList(),
     val enhanceEngineEnabled: Boolean = true,
     val latestDubWavPath: String? = null,
     val voicePreset: String = "Studio Clean",
@@ -273,6 +316,7 @@ enum class DockLevel {
 enum class VideoTool(val title: String, val subtitle: String) {
     CANVAS("Canvas", "Aspect ratio, zoom & crop framing"),
     FILTER("Filter", "Brightness, contrast & saturation"),
+    TEXT("Text", "Subtitles, styling & motion"),
     PIP("PIP", "Overlay / watermark layer"),
     SPEED("Speed", "0.5x slow-mo to 2.0x fast"),
     SPLIT("Split", "Cut clip at playhead"),

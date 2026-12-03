@@ -1,0 +1,276 @@
+package com.neurasamu.build.neura_dub.media
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
+import com.neurasamu.build.neura_dub.R
+import com.neurasamu.build.neura_dub.model.EditSnapshot
+import com.neurasamu.build.neura_dub.model.TextClipItem
+import kotlin.math.ceil
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+data class MeasuredTextBounds(
+    val centerX: Float,
+    val centerY: Float,
+    val boxWidth: Float,
+    val boxHeight: Float,
+    val rotationDeg: Float
+)
+
+object TextClipRenderer {
+
+    val FONT_OPTIONS: List<Pair<String, String>> = listOf(
+        "bold" to "Bold",
+        "sans" to "Sans",
+        "serif" to "Serif",
+        "condensed" to "Tall",
+        "mono" to "Mono",
+        "display" to "Heavy"
+    )
+
+    fun resolveTypeface(fontId: String, isBold: Boolean, isItalic: Boolean): Typeface {
+        val style = when {
+            isBold && isItalic -> Typeface.BOLD_ITALIC
+            isBold -> Typeface.BOLD
+            isItalic -> Typeface.ITALIC
+            else -> Typeface.NORMAL
+        }
+        val base = when (fontId) {
+            "serif" -> Typeface.SERIF
+            "mono" -> Typeface.MONOSPACE
+            "condensed" -> Typeface.create("sans-serif-condensed", Typeface.NORMAL)
+            "display" -> Typeface.create("sans-serif-black", Typeface.NORMAL)
+            "bold" -> Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            else -> Typeface.SANS_SERIF
+        }
+        return Typeface.create(base, style)
+    }
+
+    private fun buildTextPaint(
+        clip: TextClipItem,
+        stageMinDim: Float,
+        alphaScale: Float,
+        isStroke: Boolean
+    ): TextPaint {
+        val basePx = (stageMinDim * (clip.fontSizeSp.coerceIn(12f, 64f) / 360f)) * clip.scale.coerceIn(0.35f, 3.2f)
+        val totalAlpha = (clip.opacity.coerceIn(0.05f, 1f) * alphaScale.coerceIn(0f, 1f))
+        return TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = basePx.coerceAtLeast(10f)
+            typeface = resolveTypeface(clip.fontId, clip.isBold, clip.isItalic)
+            isUnderlineText = clip.isUnderline && !isStroke
+            letterSpacing = clip.letterSpacing.coerceIn(-2f, 12f) * 0.04f
+            if (isStroke) {
+                style = Paint.Style.STROKE
+                strokeJoin = Paint.Join.ROUND
+                strokeCap = Paint.Cap.ROUND
+                strokeWidth = (stageMinDim * (clip.borderWidthDp.coerceIn(0f, 12f) / 180f)) * clip.scale.coerceIn(0.4f, 2.5f)
+                color = applyAlphaToArgb(clip.borderColorHex.toInt(), totalAlpha)
+            } else {
+                style = Paint.Style.FILL
+                color = applyAlphaToArgb(clip.textColorHex.toInt(), totalAlpha)
+                if (clip.shadowEnabled) {
+                    val rad = (stageMinDim * (clip.shadowRadius.coerceIn(0f, 12f) / 260f)).coerceAtLeast(1f)
+                    val shCol = applyAlphaToArgb(clip.shadowColorHex.toInt(), totalAlpha)
+                    setShadowLayer(rad, rad * 0.35f, rad * 0.45f, shCol)
+                }
+            }
+        }
+    }
+
+    private fun applyAlphaToArgb(argb: Int, factor: Float): Int {
+        val origA = Color.alpha(argb)
+        val newA = (origA * factor.coerceIn(0f, 1f)).roundToInt().coerceIn(0, 255)
+        return Color.argb(newA, Color.red(argb), Color.green(argb), Color.blue(argb))
+    }
+
+    private fun makeLayout(
+        text: String,
+        paint: TextPaint,
+        maxWidthPx: Int,
+        alignment: Int,
+        lineMult: Float
+    ): StaticLayout {
+        val align = when (alignment) {
+            0 -> Layout.Alignment.ALIGN_NORMAL
+            2 -> Layout.Alignment.ALIGN_OPPOSITE
+            else -> Layout.Alignment.ALIGN_CENTER
+        }
+        return StaticLayout.Builder
+            .obtain(text, 0, text.length, paint, maxWidthPx.coerceAtLeast(32))
+            .setAlignment(align)
+            .setLineSpacing(0f, lineMult.coerceIn(0.8f, 2.2f))
+            .setIncludePad(false)
+            .build()
+    }
+
+    fun drawTextClip(
+        canvas: Canvas,
+        clip: TextClipItem,
+        stageWidth: Float,
+        stageHeight: Float,
+        globalTimeMs: Long
+    ): MeasuredTextBounds? {
+        val eval = TextTimelineEngine.evaluateAnimation(clip, globalTimeMs)
+        if (!eval.visible) return null
+
+        val rawText = if (clip.isAllCaps) clip.text.uppercase() else clip.text
+        val fullText = rawText.ifEmpty { "Text" }
+        val displayText = if (eval.revealCharFraction < 0.999f) {
+            val count = ceil(fullText.length * eval.revealCharFraction.toDouble()).toInt().coerceIn(1, fullText.length)
+            fullText.substring(0, count)
+        } else {
+            fullText
+        }
+
+        val minDim = minOf(stageWidth, stageHeight).coerceAtLeast(100f)
+        val maxTextW = (stageWidth * 0.88f).roundToInt().coerceAtLeast(64)
+        val fillPaint = buildTextPaint(clip, minDim, eval.alpha, isStroke = false)
+        val fullLayout = makeLayout(fullText, fillPaint, maxTextW, clip.alignment, clip.lineHeightMult)
+
+        var maxLineW = 0f
+        for (i in 0 until fullLayout.lineCount) {
+            maxLineW = max(maxLineW, fullLayout.getLineWidth(i))
+        }
+        val tightW = ceil(maxLineW.toDouble()).toInt().coerceIn(32, maxTextW)
+        val fillLayout = makeLayout(displayText, fillPaint, tightW, clip.alignment, clip.lineHeightMult)
+
+        val padX = minDim * 0.028f * clip.scale.coerceIn(0.5f, 2.0f)
+        val padY = minDim * 0.016f * clip.scale.coerceIn(0.5f, 2.0f)
+        val contentW = tightW.toFloat()
+        val contentH = fullLayout.height.toFloat().coerceAtLeast(fillPaint.textSize)
+        val boxW = contentW + padX * 2f
+        val boxH = contentH + padY * 2f
+
+        val cx = (clip.posX + eval.offsetXFraction) * stageWidth
+        val cy = (clip.posY + eval.offsetYFraction) * stageHeight
+
+        canvas.save()
+        canvas.translate(cx, cy)
+        canvas.rotate(clip.rotationDeg)
+        canvas.scale(eval.scale, eval.scale)
+
+        // 1. Optional Label Background Pill / Box
+        val labelArgb = clip.labelBgColorHex.toInt()
+        if (Color.alpha(labelArgb) > 4) {
+            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.FILL
+                color = applyAlphaToArgb(labelArgb, clip.opacity * eval.alpha)
+            }
+            val rect = RectF(-boxW / 2f, -boxH / 2f, boxW / 2f, boxH / 2f)
+            val corner = (minDim * (clip.labelCornerDp / 360f)) * clip.scale.coerceIn(0.5f, 2.0f)
+            canvas.drawRoundRect(rect, corner, corner, bgPaint)
+        }
+
+        // 2. Border Stroke Pass (drawn behind fill)
+        canvas.translate(-contentW / 2f, -contentH / 2f)
+        if (clip.borderWidthDp > 0.1f && Color.alpha(clip.borderColorHex.toInt()) > 4) {
+            val strokePaint = buildTextPaint(clip, minDim, eval.alpha, isStroke = true)
+            val strokeLayout = makeLayout(displayText, strokePaint, tightW, clip.alignment, clip.lineHeightMult)
+            strokeLayout.draw(canvas)
+        }
+
+        // 3. Fill Pass (with optional drop shadow)
+        fillLayout.draw(canvas)
+        canvas.restore()
+
+        return MeasuredTextBounds(
+            centerX = cx,
+            centerY = cy,
+            boxWidth = boxW * eval.scale,
+            boxHeight = boxH * eval.scale,
+            rotationDeg = clip.rotationDeg
+        )
+    }
+
+    fun loadAppWatermarkBitmap(context: Context): Bitmap? {
+        return try {
+            BitmapFactory.decodeResource(context.resources, R.mipmap.ic_launcher)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Draws the SaMuDub watermark (left icon + right "SaMuDub" wordmark) onto export Canvas.
+     */
+    fun drawSaMuDubWatermark(
+        canvas: Canvas,
+        state: EditSnapshot,
+        logoBitmap: Bitmap?,
+        stageWidth: Float,
+        stageHeight: Float
+    ) {
+        if (!state.watermarkEnabled) return
+        val minDim = minOf(stageWidth, stageHeight).coerceAtLeast(120f)
+        val scale = state.watermarkScale.coerceIn(0.6f, 1.8f)
+        val alphaFactor = state.watermarkOpacity.coerceIn(0.2f, 1.0f)
+
+        val iconSize = minDim * 0.052f * scale
+        val textSizePx = minDim * 0.036f * scale
+        val gap = minDim * 0.015f * scale
+        val padH = minDim * 0.018f * scale
+        val padV = minDim * 0.010f * scale
+        val margin = minDim * 0.024f
+
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = applyAlphaToArgb(Color.WHITE, alphaFactor)
+            textSize = textSizePx
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setShadowLayer(
+                max(2f, textSizePx * 0.12f),
+                max(1f, textSizePx * 0.05f),
+                max(1f, textSizePx * 0.05f),
+                applyAlphaToArgb(Color.argb(215, 0, 0, 0), alphaFactor)
+            )
+        }
+        val textW = textPaint.measureText("SaMuDub")
+        val fm = textPaint.fontMetrics
+        val textH = fm.descent - fm.ascent
+
+        val contentW = (if (logoBitmap != null) iconSize + gap else 0f) + textW
+        val contentH = max(iconSize, textH)
+        val badgeW = contentW + padH * 2f
+        val badgeH = contentH + padV * 2f
+
+        val availW = (stageWidth - badgeW - margin * 2f).coerceAtLeast(0f)
+        val availH = (stageHeight - badgeH - margin * 2f).coerceAtLeast(0f)
+        val left = margin + state.watermarkX.coerceIn(0f, 1f) * availW
+        val top = margin + state.watermarkY.coerceIn(0f, 1f) * availH
+
+        val bgRect = RectF(left, top, left + badgeW, top + badgeH)
+        val corner = badgeH * 0.28f
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = applyAlphaToArgb(Color.argb(72, 0, 0, 0), alphaFactor)
+        }
+        canvas.drawRoundRect(bgRect, corner, corner, bgPaint)
+
+        var cursorX = left + padH
+        if (logoBitmap != null && !logoBitmap.isRecycled) {
+            val iconTop = top + (badgeH - iconSize) / 2f
+            val iconRect = RectF(cursorX, iconTop, cursorX + iconSize, iconTop + iconSize)
+            val iconCorner = iconSize * 0.24f
+            canvas.save()
+            val clipPath = Path().apply { addRoundRect(iconRect, iconCorner, iconCorner, Path.Direction.CW) }
+            canvas.clipPath(clipPath)
+            val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                alpha = (255 * alphaFactor).roundToInt().coerceIn(0, 255)
+            }
+            canvas.drawBitmap(logoBitmap, null, iconRect, bmpPaint)
+            canvas.restore()
+            cursorX += iconSize + gap
+        }
+
+        val baseline = top + badgeH / 2f - (fm.ascent + fm.descent) / 2f
+        canvas.drawText("SaMuDub", cursorX, baseline, textPaint)
+    }
+}

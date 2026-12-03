@@ -14,6 +14,16 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import com.neurasamu.build.neura_dub.ui.components.WatermarkEditorPanel
+import com.neurasamu.build.neura_dub.ui.components.TextStyleEditorSheet
+import com.neurasamu.build.neura_dub.ui.components.TextStageOverlay
+import com.neurasamu.build.neura_dub.ui.components.TextActionToolbar
+import com.neurasamu.build.neura_dub.model.TextClipItem
+import com.neurasamu.build.neura_dub.media.TextTimelineEngine
+import com.neurasamu.build.neura_dub.ui.components.SaMuDubWatermarkOverlay
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -320,6 +330,24 @@ fun EditorScreen(
     val selectedAudioClip = project.editState.audioClips.find { it.id == selectedAudioClipId }
 
     val canPlayNow = perfTelemetry.isProxyReady && isPlayerReady && !isDspCacheRendering
+    var isCompareOriginalHeld by remember { mutableStateOf(false) }
+    var isWatermarkEditorOpen by remember { mutableStateOf(false) }
+    val isFilterAdjustMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.FILTER
+    val isTextToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.TEXT
+    var selectedTextClipId by remember { mutableStateOf<String?>(null) }
+    var isTextStyleEditorOpen by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isFilterAdjustMode) {
+        if (!isFilterAdjustMode) isCompareOriginalHeld = false
+    }
+    LaunchedEffect(isTextToolMode) {
+        if (!isTextToolMode) {
+            isTextStyleEditorOpen = false
+            selectedTextClipId = null
+        } else if (selectedTextClipId == null) {
+            selectedTextClipId = project.editState.textClips.firstOrNull()?.id
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -332,9 +360,10 @@ fun EditorScreen(
             EditorTopBar(
                 project = project,
                 selectedAudioClip = selectedAudioClip,
-                perfOverlayVisible = perfTelemetry.overlayVisible,
+                watermarkEditorOpen = isWatermarkEditorOpen,
+                watermarkEnabled = project.editState.watermarkEnabled,
                 onBackClick = onTopLeftBackClick,
-                onTogglePerfOverlay = onTogglePerfOverlay,
+                onToggleWatermarkEditor = { isWatermarkEditorOpen = !isWatermarkEditorOpen },
                 onExportClick = onOpenExport
             )
         }
@@ -381,6 +410,26 @@ fun EditorScreen(
                 countdownSeconds = countdownSeconds,
                 isVideoClipSelected = isVideoClipSelected,
                 isCanvasToolActive = (dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.CANVAS),
+                bypassColorAdjust = isCompareOriginalHeld,
+                isTextToolMode = isTextToolMode,
+                selectedTextClipId = selectedTextClipId,
+                onSelectTextClip = { id -> selectedTextClipId = id },
+                onEditTextClip = { id ->
+                    selectedTextClipId = id
+                    isTextStyleEditorOpen = true
+                },
+                onDeleteTextClip = { id ->
+                    onUpdateEdit { s -> s.copy(textClips = s.textClips.filterNot { it.id == id }) }
+                    if (selectedTextClipId == id) {
+                        selectedTextClipId = null
+                        isTextStyleEditorOpen = false
+                    }
+                },
+                onUpdateTextClip = { id, transform ->
+                    onUpdateEdit { s ->
+                        s.copy(textClips = s.textClips.map { tc -> if (tc.id == id) transform(tc) else tc })
+                    }
+                },
                 liveMicAmplitude = liveMicAmplitude,
                 onPlayerReadyChanged = onPlayerReadyChanged,
                 onPerfTelemetryTick = onPerfTelemetryTick,
@@ -400,6 +449,9 @@ fun EditorScreen(
             isVideoClipSelected = isVideoClipSelected,
             isFullscreenPreview = isFullscreenPreview,
             isRecordMode = (dockLevel == DockLevel.TOOL_DETAIL && activeAudioTool == AudioTool.RECORD),
+            isFilterAdjustMode = isFilterAdjustMode,
+            isCompareOriginalHeld = isCompareOriginalHeld,
+            onCompareHoldChanged = { held -> isCompareOriginalHeld = held },
             isRecordingDub = isRecordingDub,
             canPlayNow = canPlayNow,
             canUndo = canUndo,
@@ -412,6 +464,14 @@ fun EditorScreen(
             onToggleFullscreen = onToggleFullscreen,
             onKeyframeClick = { onSelectVideoTool(VideoTool.CANVAS) }
         )
+
+        if (!isFullscreenPreview && isWatermarkEditorOpen) {
+            WatermarkEditorPanel(
+                state = project.editState,
+                onUpdateEdit = onUpdateEdit,
+                onClose = { isWatermarkEditorOpen = false }
+            )
+        }
 
         if (!isFullscreenPreview) {
             val editingAudioClip = project.editState.audioClips.find { it.id == editingAudioClipId }
@@ -439,6 +499,79 @@ fun EditorScreen(
                     onVolumeChange = { vol -> onSetVideoClipVolume(activeVideoClip.id, vol) },
                     onExtractAudio = { onExtractAudioFromVideoClip(activeVideoClip.id) }
                 )
+            } else if (isTextToolMode) {
+                val selTextClip = project.editState.textClips.find { it.id == selectedTextClipId }
+                if (isTextStyleEditorOpen && selTextClip != null) {
+                    TextStyleEditorSheet(
+                        clip = selTextClip,
+                        onUpdateClip = { transform ->
+                            onUpdateEdit { s ->
+                                s.copy(textClips = s.textClips.map { tc ->
+                                    if (tc.id == selTextClip.id) transform(tc) else tc
+                                })
+                            }
+                        },
+                        onDone = { isTextStyleEditorOpen = false }
+                    )
+                } else {
+                    val canSplitText = TextTimelineEngine.splitAtPlayhead(
+                        allClips = project.editState.textClips,
+                        selectedId = selectedTextClipId,
+                        playheadMs = currentPlayheadMs
+                    ) != null
+                    TextActionToolbar(
+                        hasSelectedClip = selTextClip != null,
+                        canSplit = canSplitText,
+                        onAddText = {
+                            val newClip = TextTimelineEngine.createNewTextClip(
+                                existingClips = project.editState.textClips,
+                                playheadMs = currentPlayheadMs,
+                                totalDurationMs = totalProjectDurMs,
+                                initialText = "Text"
+                            )
+                            onUpdateEdit { s -> s.copy(textClips = s.textClips + newClip) }
+                            selectedTextClipId = newClip.id
+                            isTextStyleEditorOpen = true
+                        },
+                        onEditSelected = {
+                            if (selTextClip != null) isTextStyleEditorOpen = true
+                        },
+                        onSplitSelected = {
+                            val res = TextTimelineEngine.splitAtPlayhead(
+                                allClips = project.editState.textClips,
+                                selectedId = selectedTextClipId,
+                                playheadMs = currentPlayheadMs
+                            )
+                            if (res != null) {
+                                onUpdateEdit { s -> s.copy(textClips = res.clips) }
+                                selectedTextClipId = res.secondHalf.id
+                            }
+                        },
+                        onDuplicateSelected = {
+                            val selId = selectedTextClipId ?: return@TextActionToolbar
+                            val res = TextTimelineEngine.duplicateClip(project.editState.textClips, selId)
+                            if (res != null) {
+                                onUpdateEdit { s -> s.copy(textClips = res.first) }
+                                selectedTextClipId = res.second.id
+                            }
+                        },
+                        onDeleteSelected = {
+                            val selId = selectedTextClipId ?: return@TextActionToolbar
+                            onUpdateEdit { s -> s.copy(textClips = s.textClips.filterNot { it.id == selId }) }
+                            selectedTextClipId = null
+                        },
+                        onCancel = {
+                            isTextStyleEditorOpen = false
+                            selectedTextClipId = null
+                            onCancelToolEditSession()
+                        },
+                        onConfirm = {
+                            isTextStyleEditorOpen = false
+                            selectedTextClipId = null
+                            onConfirmToolEditSession()
+                        }
+                    )
+                }
             } else {
                 StudioToolsRibbon(
                     dockLevel = dockLevel,
@@ -525,7 +658,38 @@ fun EditorScreen(
                 onSelectAudioClip = onSelectAudioClip,
                 onLiveTrimAudioClipLeft = onLiveTrimAudioClipLeft,
                 onLiveTrimAudioClipRight = onLiveTrimAudioClipRight,
-                onMoveAudioClipToTimeAndLane = onMoveAudioClipToTimeAndLane
+                onMoveAudioClipToTimeAndLane = onMoveAudioClipToTimeAndLane,
+                showTextLanes = isTextToolMode && !isTextStyleEditorOpen,
+                selectedTextClipId = selectedTextClipId,
+                onSelectTextClip = { id -> selectedTextClipId = id },
+                onEditTextClip = { id ->
+                    selectedTextClipId = id
+                    isTextStyleEditorOpen = true
+                },
+                onLiveTrimTextClipLeft = { id, deltaMs ->
+                    onUpdateEdit { s ->
+                        val updated = s.textClips.map { tc ->
+                            if (tc.id == id) TextTimelineEngine.trimLeft(tc, deltaMs, s.textClips) else tc
+                        }
+                        s.copy(textClips = updated)
+                    }
+                },
+                onLiveTrimTextClipRight = { id, deltaMs ->
+                    onUpdateEdit { s ->
+                        val updated = s.textClips.map { tc ->
+                            if (tc.id == id) TextTimelineEngine.trimRight(tc, deltaMs, s.textClips, totalProjectDurMs) else tc
+                        }
+                        s.copy(textClips = updated)
+                    }
+                },
+                onMoveTextClip = { id, reqStartMs, reqLane ->
+                    onUpdateEdit { s ->
+                        val target = s.textClips.find { it.id == id } ?: return@onUpdateEdit s
+                        val moved = TextTimelineEngine.moveClip(target, reqStartMs, reqLane, s.textClips, totalProjectDurMs)
+                            ?: return@onUpdateEdit s
+                        s.copy(textClips = s.textClips.map { tc -> if (tc.id == id) moved else tc })
+                    }
+                }
             )
         }
     }
@@ -611,9 +775,10 @@ fun EditorScreen(
 private fun EditorTopBar(
     project: StudioProject,
     selectedAudioClip: AudioClipItem?,
-    perfOverlayVisible: Boolean,
+    watermarkEditorOpen: Boolean,
+    watermarkEnabled: Boolean,
     onBackClick: () -> Unit,
-    onTogglePerfOverlay: () -> Unit,
+    onToggleWatermarkEditor: () -> Unit,
     onExportClick: () -> Unit
 ) {
     val activeEnhance = selectedAudioClip?.enhanceEngineEnabled ?: project.editState.enhanceEngineEnabled
@@ -680,18 +845,34 @@ private fun EditorTopBar(
 
         Spacer(modifier = Modifier.width(6.dp))
 
-        Box(
+        Row(
             modifier = Modifier
                 .clip(RoundedCornerShape(9.dp))
-                .background(if (perfOverlayVisible) StudioCyan.copy(alpha = 0.22f) else StudioSurfaceElevated)
-                .border(1.dp, if (perfOverlayVisible) StudioCyan else StudioBorder, RoundedCornerShape(9.dp))
-                .clickable(onClick = onTogglePerfOverlay)
-                .padding(horizontal = 8.dp, vertical = 7.dp)
+                .background(if (watermarkEditorOpen) StudioCyan.copy(alpha = 0.22f) else StudioSurfaceElevated)
+                .border(
+                    1.dp,
+                    when {
+                        watermarkEditorOpen -> StudioCyan
+                        watermarkEnabled -> StudioCyan.copy(alpha = 0.45f)
+                        else -> StudioBorder
+                    },
+                    RoundedCornerShape(9.dp)
+                )
+                .clickable(onClick = onToggleWatermarkEditor)
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
+            Icon(
+                imageVector = StudioIcons.WatermarkBadge,
+                contentDescription = "Watermark",
+                tint = if (watermarkEditorOpen || watermarkEnabled) StudioCyan else TextSecondary,
+                modifier = Modifier.size(15.dp)
+            )
             Text(
-                text = "PERF",
+                text = "WM",
                 style = MaterialTheme.typography.labelSmall,
-                color = if (perfOverlayVisible) StudioCyan else TextSecondary,
+                color = if (watermarkEditorOpen || watermarkEnabled) StudioCyan else TextSecondary,
                 fontWeight = FontWeight.Bold,
                 fontSize = 10.sp
             )
@@ -737,6 +918,13 @@ private fun StudioStagePreview(
     countdownSeconds: Int,
     isVideoClipSelected: Boolean,
     isCanvasToolActive: Boolean,
+    bypassColorAdjust: Boolean = false,
+    isTextToolMode: Boolean = false,
+    selectedTextClipId: String? = null,
+    onSelectTextClip: (String?) -> Unit = {},
+    onEditTextClip: (String) -> Unit = {},
+    onDeleteTextClip: (String) -> Unit = {},
+    onUpdateTextClip: (String, (TextClipItem) -> TextClipItem) -> Unit = { _, _ -> },
     liveMicAmplitude: Float,
     onPlayerReadyChanged: (Boolean) -> Unit,
     onPerfTelemetryTick: (Long?, Long?, Int, Int, Float, Long) -> Unit,
@@ -781,6 +969,7 @@ private fun StudioStagePreview(
                 editState = state,
                 isPlaying = isPlaying,
                 isProxyReady = perfTelemetry.isProxyReady,
+                bypassColorAdjust = bypassColorAdjust,
                 playbackController = playbackController,
                 masterAudioEngine = masterAudioEngine,
                 getCurrentGlobalTimeMs = { currentTimeMsState.value },
@@ -870,6 +1059,24 @@ private fun StudioStagePreview(
                     fontWeight = FontWeight.Bold
                 )
             }
+        }
+
+        if (!isAudioOnly) {
+            TextStageOverlay(
+                textClips = state.textClips,
+                currentTimeMsState = currentTimeMsState,
+                isTextModeActive = isTextToolMode,
+                selectedTextClipId = selectedTextClipId,
+                onSelectTextClip = onSelectTextClip,
+                onEditTextClip = onEditTextClip,
+                onDeleteTextClip = onDeleteTextClip,
+                onUpdateTextClip = onUpdateTextClip,
+                modifier = Modifier.fillMaxSize()
+            )
+            SaMuDubWatermarkOverlay(
+                state = state,
+                modifier = Modifier.fillMaxSize()
+            )
         }
 
         if (state.pipEnabled && !isAudioOnly) {
@@ -1052,6 +1259,9 @@ private fun InShotTransportBar(
     isVideoClipSelected: Boolean,
     isFullscreenPreview: Boolean,
     isRecordMode: Boolean = false,
+    isFilterAdjustMode: Boolean = false,
+    isCompareOriginalHeld: Boolean = false,
+    onCompareHoldChanged: (Boolean) -> Unit = {},
     isRecordingDub: Boolean = false,
     canPlayNow: Boolean,
     canUndo: Boolean,
@@ -1181,6 +1391,33 @@ private fun InShotTransportBar(
                     modifier = Modifier.size(15.dp)
                 )
             }
+            if (isFilterAdjustMode && !isFullscreenPreview) {
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (isCompareOriginalHeld) StudioCyan.copy(alpha = 0.25f) else Color.Transparent)
+                        .pointerInput(Unit) {
+                            awaitEachGesture {
+                                awaitFirstDown(requireUnconsumed = false)
+                                onCompareHoldChanged(true)
+                                try {
+                                    waitForUpOrCancellation()
+                                } finally {
+                                    onCompareHoldChanged(false)
+                                }
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = StudioIcons.CompareBeforeAfter,
+                        contentDescription = "Compare original",
+                        tint = if (isCompareOriginalHeld) StudioCyan else Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
             if (showCheckmarkDone || isFullscreenPreview) {
                 Box(
                     modifier = Modifier
@@ -1281,7 +1518,7 @@ private fun StudioToolsRibbon(
                     RootDockButton(
                         modifier = Modifier.weight(1f),
                         title = "Video Edit",
-                        subtitle = "Canvas, Filter, PIP, Speed, Split & Delete",
+                        subtitle = "Canvas, Filter, Text, PIP, Speed & Split",
                         icon = StudioIcons.VideoFilm,
                         accent = StudioCyan,
                         onClick = onOpenVideoEdit
@@ -2093,6 +2330,7 @@ private fun formatEstimatedMbSize(bytes: Long): String {
 private fun videoToolIcon(tool: VideoTool): ImageVector = when (tool) {
     VideoTool.CANVAS -> StudioIcons.CropFrame
     VideoTool.FILTER -> StudioIcons.Sliders
+    VideoTool.TEXT -> StudioIcons.TextTool
     VideoTool.PIP -> StudioIcons.LayersPip
     VideoTool.SPEED -> StudioIcons.SpeedGauge
     VideoTool.SPLIT -> StudioIcons.Scissors

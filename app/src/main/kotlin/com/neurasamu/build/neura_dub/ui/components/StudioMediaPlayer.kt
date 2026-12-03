@@ -164,6 +164,7 @@ fun StudioVideoSurfacePlayer(
     editState: EditSnapshot,
     isPlaying: Boolean,
     isProxyReady: Boolean,
+    bypassColorAdjust: Boolean = false,
     playbackController: VideoPlaybackController,
     masterAudioEngine: MasterAudioMixerEngine,
     getCurrentGlobalTimeMs: () -> Long,
@@ -456,7 +457,8 @@ fun StudioVideoSurfacePlayer(
                     rotationZ = editState.rotationDeg.toFloat()
 
                     val adj = VideoAdjustEngine.resolve(editState)
-                    if (!adj.isNeutral() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    val applyAdjust = !bypassColorAdjust && !adj.isNeutral()
+                    if (applyAdjust && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                         renderEffect = try {
                             val sh = RuntimeShader(VideoAdjustEngine.AGSL_ADJUST_SHADER).apply {
                                 setFloatUniform("uResolution", boxWpx, boxHpx)
@@ -484,7 +486,7 @@ fun StudioVideoSurfacePlayer(
                                 .createColorFilterEffect(ColorMatrixColorFilter(cm))
                                 .asComposeRenderEffect()
                         }
-                    } else if (!adj.isNeutral() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    } else if (applyAdjust && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                         val cm = VideoAdjustEngine.buildFallbackColorMatrix(adj)
                         renderEffect = RenderEffect
                             .createColorFilterEffect(ColorMatrixColorFilter(cm))
@@ -525,7 +527,7 @@ fun StudioVideoSurfacePlayer(
                 }
             }
         )
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+        if (!bypassColorAdjust && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
             val adjVig = VideoAdjustEngine.resolve(editState).vignette
             if (adjVig > 0.01f) {
                 Canvas(modifier = Modifier.fillMaxSize()) {

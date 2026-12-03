@@ -2140,7 +2140,24 @@ class StudioViewModel @Inject constructor(
         )
         _activeProject.value = updated
         scheduleDebouncedDraftSave(updated)
-        if (rebuildAudio) {
+        val audioChanged = oldSnapshot.audioClips != newSnapshot.audioClips ||
+            oldSnapshot.videoClips != newSnapshot.videoClips ||
+            oldSnapshot.playbackSpeed != newSnapshot.playbackSpeed ||
+            oldSnapshot.enhanceEngineEnabled != newSnapshot.enhanceEngineEnabled ||
+            oldSnapshot.voicePreset != newSnapshot.voicePreset ||
+            oldSnapshot.noiseGate != newSnapshot.noiseGate ||
+            oldSnapshot.deReverb != newSnapshot.deReverb ||
+            oldSnapshot.eqBass != newSnapshot.eqBass ||
+            oldSnapshot.eqLowMid != newSnapshot.eqLowMid ||
+            oldSnapshot.eqMid != newSnapshot.eqMid ||
+            oldSnapshot.eqPresence != newSnapshot.eqPresence ||
+            oldSnapshot.eqAir != newSnapshot.eqAir ||
+            oldSnapshot.compressorDrive != newSnapshot.compressorDrive ||
+            oldSnapshot.pitchSemitones != newSnapshot.pitchSemitones ||
+            oldSnapshot.formantShift != newSnapshot.formantShift ||
+            oldSnapshot.autoDucking != newSnapshot.autoDucking ||
+            oldSnapshot.vocalSuppression != newSnapshot.vocalSuppression
+        if (rebuildAudio && audioChanged) {
             scheduleAudioCacheRebuild(updated)
         }
     }

@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.PorterDuff
 import android.graphics.RectF
 import android.graphics.SurfaceTexture
 import android.media.AudioFormat
@@ -830,7 +831,7 @@ object StudioExportEngine {
             val srcVideoRatio = firstClip?.nativeAspectRatio() ?: (16f / 9f)
             eglHelper = EglInputSurfaceHelper(encoderInputSurface, outWidth, outHeight)
             eglHelper.makeCurrent()
-            val renderer = OesVideoGlRenderer(state, outWidth, outHeight, srcVideoRatio)
+            val renderer = OesVideoGlRenderer(context, state, outWidth, outHeight, srcVideoRatio)
             oesRenderer = renderer
             val st = SurfaceTexture(renderer.textureId)
             surfaceTexture = st
@@ -925,7 +926,6 @@ object StudioExportEngine {
                             st.updateTexImage()
                             val stMatrix = FloatArray(16)
                             st.getTransformMatrix(stMatrix)
-                            renderer.drawFrame(stMatrix)
 
                             val scaledPtsUs = (((decInfo.presentationTimeUs - startUs).coerceAtLeast(0L)) / speed).toLong()
                             val finalPtsUs = if (lastVideoPtsUs < 0L) {
@@ -934,6 +934,7 @@ object StudioExportEngine {
                                 max(scaledPtsUs, lastVideoPtsUs + minFrameStepUs)
                             }
                             lastVideoPtsUs = finalPtsUs
+                            renderer.drawFrame(stMatrix, finalPtsUs / 1000L)
                             eglHelper.setPresentationTime(finalPtsUs * 1000L)
                             eglHelper.swapBuffers()
 
@@ -1421,9 +1422,10 @@ object StudioExportEngine {
     }
 
     private class OesVideoGlRenderer(
+        context: Context,
         private val state: EditSnapshot,
-        width: Int,
-        height: Int,
+        private val width: Int,
+        private val height: Int,
         sourceVideoRatio: Float
     ) {
         val textureId: Int
@@ -1435,6 +1437,12 @@ object StudioExportEngine {
         private var overlayTextureId: Int = 0
         private var overlayProgramId: Int = 0
         private var overlayVertexBuffer: FloatBuffer? = null
+        private var overlayBitmap: Bitmap? = null
+        private var overlayCanvas: Canvas? = null
+        private var watermarkLogo: Bitmap? = if (state.watermarkEnabled) {
+            TextClipRenderer.loadAppWatermarkBitmap(context)
+        } else null
+        private val hasDynamicText: Boolean = state.textClips.isNotEmpty()
 
         init {
             val flipX = if (state.flipHorizontal) -1f else 1f
@@ -1620,65 +1628,22 @@ object StudioExportEngine {
             GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
             GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
 
-            if (state.captionText.isNotBlank() || state.pipEnabled) {
+            val needsOverlay = state.watermarkEnabled ||
+                state.textClips.isNotEmpty() ||
+                state.captionText.isNotBlank() ||
+                state.pipEnabled
+            if (needsOverlay) {
                 initOverlayTexture(width, height)
             }
         }
 
-        private fun initOverlayTexture(width: Int, height: Int) {
-            val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        private fun initOverlayTexture(w: Int, h: Int) {
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bmp)
-            canvas.drawColor(Color.TRANSPARENT)
+            overlayBitmap = bmp
+            overlayCanvas = canvas
 
-            if (state.pipEnabled) {
-                val pad = max(12f, width * 0.025f)
-                val pipW = width * 0.22f
-                val pipH = height * 0.16f
-                val rect = RectF(width - pad - pipW, pad, width - pad, pad + pipH)
-                val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.argb(175, 25, 33, 46)
-                }
-                val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    style = Paint.Style.STROKE
-                    strokeWidth = max(2f, width * 0.004f)
-                    color = Color.parseColor("#FFB300")
-                }
-                val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.parseColor("#FFB300")
-                    textSize = max(11f, pipH * 0.26f)
-                    textAlign = Paint.Align.CENTER
-                    isFakeBoldText = true
-                }
-                val corner = max(8f, width * 0.015f)
-                canvas.drawRoundRect(rect, corner, corner, bgPaint)
-                canvas.drawRoundRect(rect, corner, corner, strokePaint)
-                canvas.drawText("PIP STUDIO", rect.centerX(), rect.centerY() + labelPaint.textSize * 0.35f, labelPaint)
-            }
-
-            if (state.captionText.isNotBlank()) {
-                val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.WHITE
-                    textSize = max(16f, height * 0.048f)
-                    textAlign = Paint.Align.CENTER
-                    isFakeBoldText = true
-                }
-                val textWidth = textPaint.measureText(state.captionText).coerceAtMost(width * 0.88f)
-                val boxPadX = max(18f, width * 0.03f)
-                val boxPadY = max(10f, height * 0.018f)
-                val centerY = height * 0.89f
-                val rect = RectF(
-                    (width / 2f) - (textWidth / 2f) - boxPadX,
-                    centerY - textPaint.textSize - boxPadY * 0.6f,
-                    (width / 2f) + (textWidth / 2f) + boxPadX,
-                    centerY + boxPadY
-                )
-                val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.argb(205, 10, 14, 20)
-                }
-                val corner = max(10f, height * 0.02f)
-                canvas.drawRoundRect(rect, corner, corner, pillPaint)
-                canvas.drawText(state.captionText, width / 2f, centerY, textPaint)
-            }
+            renderOverlayFrame(canvas, w, h, 0L)
 
             val overlayQuad = floatArrayOf(
                 -1f, -1f, 0f, 1f,
@@ -1720,10 +1685,94 @@ object StudioExportEngine {
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
             GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
-            bmp.recycle()
+
+            if (!hasDynamicText) {
+                bmp.recycle()
+                overlayBitmap = null
+                overlayCanvas = null
+                watermarkLogo?.recycle()
+                watermarkLogo = null
+            }
         }
 
-        fun drawFrame(stMatrix: FloatArray) {
+        private fun renderOverlayFrame(canvas: Canvas, w: Int, h: Int, globalTimeMs: Long) {
+            canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+
+            if (state.pipEnabled) {
+                val pad = max(12f, w * 0.025f)
+                val pipW = w * 0.22f
+                val pipH = h * 0.16f
+                val rect = RectF(w - pad - pipW, pad, w - pad, pad + pipH)
+                val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(175, 25, 33, 46)
+                }
+                val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE
+                    strokeWidth = max(2f, w * 0.004f)
+                    color = Color.parseColor("#FFB300")
+                }
+                val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.parseColor("#FFB300")
+                    textSize = max(11f, pipH * 0.26f)
+                    textAlign = Paint.Align.CENTER
+                    isFakeBoldText = true
+                }
+                val corner = max(8f, w * 0.015f)
+                canvas.drawRoundRect(rect, corner, corner, bgPaint)
+                canvas.drawRoundRect(rect, corner, corner, strokePaint)
+                canvas.drawText("PIP STUDIO", rect.centerX(), rect.centerY() + labelPaint.textSize * 0.35f, labelPaint)
+            }
+
+            if (state.captionText.isNotBlank()) {
+                val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.WHITE
+                    textSize = max(16f, h * 0.048f)
+                    textAlign = Paint.Align.CENTER
+                    isFakeBoldText = true
+                }
+                val textWidth = textPaint.measureText(state.captionText).coerceAtMost(w * 0.88f)
+                val boxPadX = max(18f, w * 0.03f)
+                val boxPadY = max(10f, h * 0.018f)
+                val centerY = h * 0.89f
+                val rect = RectF(
+                    (w / 2f) - (textWidth / 2f) - boxPadX,
+                    centerY - textPaint.textSize - boxPadY * 0.6f,
+                    (w / 2f) + (textWidth / 2f) + boxPadX,
+                    centerY + boxPadY
+                )
+                val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(205, 10, 14, 20)
+                }
+                val corner = max(10f, h * 0.02f)
+                canvas.drawRoundRect(rect, corner, corner, pillPaint)
+                canvas.drawText(state.captionText, w / 2f, centerY, textPaint)
+            }
+
+            if (state.textClips.isNotEmpty()) {
+                val sorted = state.textClips.sortedBy { it.laneIndex }
+                for (clip in sorted) {
+                    TextClipRenderer.drawTextClip(
+                        canvas = canvas,
+                        clip = clip,
+                        stageWidth = w.toFloat(),
+                        stageHeight = h.toFloat(),
+                        globalTimeMs = globalTimeMs
+                    )
+                }
+            }
+
+            if (state.watermarkEnabled) {
+                TextClipRenderer.drawSaMuDubWatermark(
+                    canvas = canvas,
+                    state = state,
+                    logoBitmap = watermarkLogo,
+                    stageWidth = w.toFloat(),
+                    stageHeight = h.toFloat()
+                )
+            }
+        }
+
+        fun drawFrame(stMatrix: FloatArray, globalTimeMs: Long = 0L) {
             GLES20.glClearColor(0f, 0f, 0f, 1f)
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
             GLES20.glUseProgram(programId)
@@ -1764,8 +1813,17 @@ object StudioExportEngine {
 
             val ovBuf = overlayVertexBuffer
             if (overlayTextureId != 0 && overlayProgramId != 0 && ovBuf != null) {
+                if (hasDynamicText) {
+                    val bmp = overlayBitmap
+                    val cvs = overlayCanvas
+                    if (bmp != null && cvs != null && !bmp.isRecycled) {
+                        renderOverlayFrame(cvs, width, height, globalTimeMs)
+                        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, overlayTextureId)
+                        GLUtils.texSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, bmp)
+                    }
+                }
                 GLES20.glEnable(GLES20.GL_BLEND)
-                GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+                GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
                 GLES20.glUseProgram(overlayProgramId)
 
                 val ovPos = GLES20.glGetAttribLocation(overlayProgramId, "aPos")
@@ -1787,6 +1845,11 @@ object StudioExportEngine {
         }
 
         fun release() {
+            overlayBitmap?.recycle()
+            overlayBitmap = null
+            overlayCanvas = null
+            watermarkLogo?.recycle()
+            watermarkLogo = null
             if (overlayTextureId != 0) {
                 GLES20.glDeleteTextures(1, intArrayOf(overlayTextureId), 0)
                 overlayTextureId = 0
