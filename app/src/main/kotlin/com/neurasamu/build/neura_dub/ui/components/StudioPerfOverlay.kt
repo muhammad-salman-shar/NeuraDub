@@ -185,7 +185,7 @@ fun StudioPerfOverlay(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = if (perf.hitTestOverlayEnabled) "◉ HIT-TEST: ON" else "○ HIT-TEST: OFF",
+                    text = if (perf.hitTestOverlayEnabled) "HIT-TEST: ON" else "HIT-TEST: OFF",
                     color = if (perf.hitTestOverlayEnabled) StudioGreen else Color(0xFFCCCCCC),
                     fontSize = 8.5.sp,
                     fontWeight = FontWeight.Bold,

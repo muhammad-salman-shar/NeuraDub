@@ -229,7 +229,7 @@ fun InAppMediaPickerWindow(
                             }
                         }
                         Text(
-                            text = "REC ●",
+                            text = "REC",
                             style = MaterialTheme.typography.labelMedium,
                             color = StudioRose,
                             fontWeight = FontWeight.ExtraBold

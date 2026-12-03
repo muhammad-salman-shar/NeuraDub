@@ -298,12 +298,16 @@ fun RecordBoothPanel(
             ) {
                 if (!isRecording) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            text = if (countdownSeconds > 0) "${countdownSeconds}s" else "⏱",
+                        if (countdownSeconds > 0) {
+                            Text(
+                            text = "${countdownSeconds}s",
                             color = if (timerEnabled || countdownSeconds > 0) StudioCyan else Color.White,
                             fontSize = 18.sp,
                             fontWeight = FontWeight.Bold
                         )
+                        } else {
+                            Icon(imageVector = StudioIcons.TimerClock, contentDescription = "Timer", tint = if (timerEnabled || countdownSeconds > 0) StudioCyan else Color.White, modifier = Modifier.size(18.dp))
+                        }
                         Text(
                             text = if (timerEnabled) "3s ON" else "OFF",
                             color = if (timerEnabled) StudioCyan else Color(0xFF9E9E9E),

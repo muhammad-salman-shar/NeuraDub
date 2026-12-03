@@ -1154,4 +1154,31 @@ object StudioIcons {
             }
         }.build()
     }
+
+    val TimerClock: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "TimerClock",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(9.5f, 2.5f)
+                horizontalLineTo(14.5f)
+                moveTo(12f, 2.5f)
+                verticalLineTo(5.5f)
+                moveTo(12f, 5.5f)
+                arcTo(8f, 8f, 0f, true, true, 11.99f, 5.5f)
+                close()
+                moveTo(12f, 13.5f)
+                lineTo(15.2f, 10.3f)
+            }
+        }.build()
+    }
 }
