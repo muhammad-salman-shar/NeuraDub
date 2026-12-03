@@ -154,7 +154,7 @@ fun AudioEditSheet(
                         .clickable(onClick = onDiscard),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(imageVector = StudioIcons.CloseCross, contentDescription = "Cancel", tint = Color(0xFFB5B5C5, modifier = Modifier.size(16.dp))
+                    Icon(imageVector = StudioIcons.CloseCross, contentDescription = "Cancel", tint = Color(0xFFB5B5C5), modifier = Modifier.size(16.dp))
                 }
                 Box(
                     modifier = Modifier

@@ -464,7 +464,7 @@ fun AddMusicBottomSheet(
                                             .clickable { togglePreviewFor(row) },
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        Icon(imageVector = if (isRowPlaying) StudioIcons.Pause else StudioIcons.Play, contentDescription = if (isRowPlaying) "Pause" else "Play", tint = if (isRowPlaying, modifier = Modifier.size(16.dp))
+                                        Icon(imageVector = if (isRowPlaying) StudioIcons.Pause else StudioIcons.Play, contentDescription = if (isRowPlaying) "Pause" else "Play", tint = if (isRowPlaying) Color.White else StudioCyan, modifier = Modifier.size(16.dp))
                                     }
 
                                     Column(modifier = Modifier.weight(1f)) {
