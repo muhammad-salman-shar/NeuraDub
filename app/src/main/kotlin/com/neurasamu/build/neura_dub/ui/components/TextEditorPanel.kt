@@ -136,9 +136,9 @@ fun TextActionToolbar(
             ) {
                 TextActionTile("Add", StudioIcons.TextTool, Color(0xFFA2C997), enabled = true, onClick = onAddText)
                 TextActionTile("Edit", StudioIcons.EditPencil, Color.White, enabled = hasSelectedClip, onClick = onEditSelected)
-                TextActionTile("Split", StudioIcons.SplitScissors, StudioCyan, enabled = canSplit, onClick = onSplitSelected)
+                TextActionTile("Split", StudioIcons.Scissors, StudioCyan, enabled = canSplit, onClick = onSplitSelected)
                 TextActionTile("Duplicate", StudioIcons.Duplicate, Color.White, enabled = hasSelectedClip, onClick = onDuplicateSelected)
-                TextActionTile("Delete", StudioIcons.TrashDelete, StudioRose, enabled = hasSelectedClip, onClick = onDeleteSelected)
+                TextActionTile("Delete", StudioIcons.Trash, StudioRose, enabled = hasSelectedClip, onClick = onDeleteSelected)
             }
 
             Box(
