@@ -768,7 +768,7 @@ private fun StudioStagePreview(
             .background(Color.Black)
             .border(
                 width = 1.dp,
-                color = if (isRecordingDub) StudioRose else Color(0xFF2D2D2D),
+                color = Color(0xFF2D2D2D),
                 shape = RoundedCornerShape(12.dp)
             )
     ) {
@@ -919,7 +919,7 @@ private fun StudioStagePreview(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-        } else if (isRecordingDub) {
+        } else if (false && isRecordingDub) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)

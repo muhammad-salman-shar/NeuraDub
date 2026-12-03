@@ -844,7 +844,6 @@ class StudioViewModel @Inject constructor(
         }
         userScrubToTimeMs(recordingStartPlayheadMs)
         warmUpMic()
-        showBanner("Reset — tap Record to re-record")
     }
 
     fun cancelDubRecordingAndClose() {
@@ -869,7 +868,11 @@ class StudioViewModel @Inject constructor(
         masterAudioEngine.setMasterDuckForRecording(false)
 
         if (!_isRecordingDub.value) {
-            _liveRecording.value = LiveRecordingState()
+            val curLiveRec = _liveRecording.value
+        if (curLiveRec.isActive && curLiveRec.durationMs > 0L) {
+            _sessionRecordedRangeMs.value = curLiveRec.startTimeMs to (curLiveRec.startTimeMs + curLiveRec.durationMs)
+        }
+        _liveRecording.value = LiveRecordingState()
             _liveMicAmplitude.value = 0f
             return
         }
@@ -929,7 +932,7 @@ class StudioViewModel @Inject constructor(
                     durationMs = result.durationMs,
                     waveformPeaks = peaks
                 )
-                val boostDb = _micBoostDb.value.coerceIn(0f, 24f)
+                val boostDb = 0f // Keep recorded clip 100% raw & distortion-free
                 val rawPcm48 = StudioDspEngine.readWavFileTo48kStereoFloat(
                     wavFile = java.io.File(result.wavPath),
                     trimStartRatio = 0f,
@@ -992,9 +995,7 @@ class StudioViewModel @Inject constructor(
                 _sessionRecordedRangeMs.value = syncedStartMs to (syncedStartMs + result.durationMs)
                 _selectedAudioClipId.value = newRecClip.id
                 userScrubToTimeMs((syncedStartMs + result.durationMs).coerceAtMost(current.effectiveTotalDurationMs()))
-                if (!result.hadBufferUnderrun) {
-                    showBanner("Saved Rec $recNumber (${String.format("%.1fs", result.durationMs / 1000f)})")
-                }
+                // Clean InShot review state without toast clutter
             } else {
                 showBanner("Recording too short — speak longer")
             }

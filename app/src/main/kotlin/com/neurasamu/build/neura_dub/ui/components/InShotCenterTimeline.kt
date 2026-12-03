@@ -273,17 +273,20 @@ fun InShotCenterTimeline(
             }
     }
 
-    // 2. Playback -> Drive scrollState smoothly from hardware clock at 60fps
+    // 2. Playback & Programmatic Seek (Reset ↺ / Split) -> Keep scrollState 1:1 with currentTimeMs
     val currentTimeMs by currentTimeMsState.collectAsState()
     LaunchedEffect(currentTimeMs, isPlaying, pxPerSec) {
-        if (isPlaying && !scrollState.isScrollInProgress && !isDraggingTrimHandle) {
+        if (!scrollState.isScrollInProgress && !isDraggingTrimHandle) {
             val targetScrollPx = visibleGlobalMsToScrollPx(currentTimeMs)
                 .coerceIn(0, scrollState.maxValue)
-            isProgrammaticScroll = true
-            try {
-                scrollState.scrollTo(targetScrollPx)
-            } finally {
-                isProgrammaticScroll = false
+            val threshold = if (isPlaying) 0 else 3
+            if (abs(targetScrollPx - scrollState.value) > threshold) {
+                isProgrammaticScroll = true
+                try {
+                    scrollState.scrollTo(targetScrollPx)
+                } finally {
+                    isProgrammaticScroll = false
+                }
             }
         }
     }
@@ -589,7 +592,7 @@ fun InShotCenterTimeline(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(scrollState),
+                    .horizontalScroll(state = scrollState, enabled = draggingAudioClipId == null && !isVideoReorderMode && !isDraggingTrimHandle),
                 verticalAlignment = Alignment.Bottom
             ) {
                 Spacer(modifier = Modifier.width(startSpacerDp))
@@ -661,66 +664,7 @@ fun InShotCenterTimeline(
                     modifier = Modifier.width(fullSourceStripWidthDp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    if (isRecordMode) {
-                        // Dedicated live recording clip column directly above the video filmstrip
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(trackHeightDp)
-                                .background(Color(0xFF1C1C1C).copy(alpha = 0.55f), RoundedCornerShape(5.dp))
-                        ) {
-                            val sessionClips = audioClips.filter { ac ->
-                                sessionRecordedRangeMs != null &&
-                                    ac.kind == ClipKind.RECORD &&
-                                    abs(ac.startMs - sessionRecordedRangeMs.first) <= 250L
-                            }
-                            sessionClips.forEach { rc ->
-                                val rcStartDp = ((rc.startMs / 1000f) * InShotTimelineConstants.PX_PER_SECOND_DP).dp
-                                val rcWidthDp = ((rc.effectiveDurationMs() / 1000f) * InShotTimelineConstants.PX_PER_SECOND_DP)
-                                    .coerceAtLeast(14f).dp
-                                Box(
-                                    modifier = Modifier
-                                        .offset(x = rcStartDp)
-                                        .width(rcWidthDp)
-                                        .fillMaxHeight()
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(Color(InShotWaveformConstants.RECORD_CLIP_COLOR_HEX).copy(alpha = 0.96f))
-                                        .border(1.5.dp, Color.White, RoundedCornerShape(6.dp)),
-                                    contentAlignment = Alignment.CenterStart
-                                ) {
-                                    Text(
-                                        text = rc.title,
-                                        color = Color.White,
-                                        fontSize = 8.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(horizontal = 6.dp)
-                                    )
-                                }
-                            }
-                            if (liveRecording.isActive) {
-                                val liveStartDp = ((liveRecording.startTimeMs / 1000f) * InShotTimelineConstants.PX_PER_SECOND_DP).dp
-                                val liveWidthDp = ((liveRecording.durationMs / 1000f) * InShotTimelineConstants.PX_PER_SECOND_DP)
-                                    .coerceAtLeast(14f).dp
-                                Box(
-                                    modifier = Modifier
-                                        .offset(x = liveStartDp)
-                                        .width(liveWidthDp)
-                                        .fillMaxHeight()
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(Color(InShotWaveformConstants.RECORD_CLIP_COLOR_HEX).copy(alpha = 0.98f))
-                                        .border(1.5.dp, Color.White, RoundedCornerShape(6.dp))
-                                ) {
-                                    InShotLiveRecordWaveformCanvas(
-                                        liveRms50ms = liveRecording.livePeaks,
-                                        pxPerSec = pxPerSec,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                }
-                            }
-                        }
-                    } else if (showAudioLanes) {
+                    if (showAudioLanes && !isRecordMode) {
                         val fixedAudioViewportHeightDp = (
                             AudioTimelineConstants.AUDIO_TRACK_HEIGHT_DP * AudioTimelineConstants.MAX_VISIBLE_TRACKS_BEFORE_SCROLL +
                                 AudioTimelineConstants.AUDIO_TRACK_SPACING_DP * (AudioTimelineConstants.MAX_VISIBLE_TRACKS_BEFORE_SCROLL - 1)
@@ -802,7 +746,7 @@ fun InShotCenterTimeline(
                                                     color = when {
                                                         isTargetLane && isAudioDragOverlapping -> StudioRose.copy(alpha = 0.16f)
                                                         isTargetLane -> StudioCyan.copy(alpha = 0.14f)
-                                                        else -> Color(0xFF1C1C1C).copy(alpha = 0.45f)
+                                                        else -> Color.Transparent
                                                     },
                                                     shape = RoundedCornerShape(5.dp)
                                                 )
@@ -881,24 +825,6 @@ fun InShotCenterTimeline(
                                 videoRowBottomInRootPx = videoRowTopInRootPx + c.size.height.toFloat()
                             }
                     ) {
-                        val activeRedSpan: Pair<Long, Long>? = when {
-                            liveRecording.isActive && liveRecording.durationMs > 0L ->
-                                liveRecording.startTimeMs to (liveRecording.startTimeMs + liveRecording.durationMs)
-                            isRecordMode && sessionRecordedRangeMs != null -> sessionRecordedRangeMs
-                            else -> null
-                        }
-                        if (activeRedSpan != null) {
-                            val spanDurMs = (activeRedSpan.second - activeRedSpan.first).coerceAtLeast(50L)
-                            val sweepStartDp = ((activeRedSpan.first / 1000f) * InShotTimelineConstants.PX_PER_SECOND_DP).dp
-                            val sweepWidthDp = ((spanDurMs / 1000f) * InShotTimelineConstants.PX_PER_SECOND_DP).coerceAtLeast(4f).dp
-                            Box(
-                                modifier = Modifier
-                                    .offset(x = sweepStartDp)
-                                    .width(sweepWidthDp)
-                                    .fillMaxHeight()
-                                    .background(Color(0xFFE53935).copy(alpha = 0.62f))
-                            )
-                        }
                         if (isVideoReorderMode) {
                             Row(
                                 modifier = Modifier
@@ -1034,6 +960,27 @@ fun InShotCenterTimeline(
                                 }
                             }
                         }
+
+                        // InShot Record Mode: translucent coral-red sweep ON TOP of video filmstrip
+                        val activeRedSpan: Pair<Long, Long>? = when {
+                            liveRecording.isActive && liveRecording.durationMs > 0L ->
+                                liveRecording.startTimeMs to (liveRecording.startTimeMs + liveRecording.durationMs)
+                            isRecordMode && sessionRecordedRangeMs != null -> sessionRecordedRangeMs
+                            else -> null
+                        }
+                        if (activeRedSpan != null) {
+                            val spanDurMs = (activeRedSpan.second - activeRedSpan.first).coerceAtLeast(50L)
+                            val sweepStartDp = ((activeRedSpan.first / 1000f) * InShotTimelineConstants.PX_PER_SECOND_DP).dp
+                            val sweepWidthDp = ((spanDurMs / 1000f) * InShotTimelineConstants.PX_PER_SECOND_DP).coerceAtLeast(4f).dp
+                            Box(
+                                modifier = Modifier
+                                    .offset(x = sweepStartDp)
+                                    .width(sweepWidthDp)
+                                    .fillMaxHeight()
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(Color(0xFFE53935).copy(alpha = 0.58f))
+                            )
+                        }
                     }
 
                     // Precision Time Ruler using exact same PX_PER_SEC_DP
@@ -1048,11 +995,10 @@ fun InShotCenterTimeline(
 
             // FIXED 3dp WHITE VERTICAL PLAYHEAD LINE AT EXACT HORIZONTAL CENTER (NEVER MOVES!)
             val visibleAudioRows = visibleLanesToRender.size.coerceAtMost(AudioTimelineConstants.MAX_VISIBLE_TRACKS_BEFORE_SCROLL)
-            val audioExtraHeightDp = when {
-                isRecordMode -> (AudioTimelineConstants.AUDIO_TRACK_HEIGHT_DP + AudioTimelineConstants.AUDIO_TRACK_SPACING_DP).dp
-                showAudioLanes && visibleAudioRows > 0 ->
-                    (visibleAudioRows * (AudioTimelineConstants.AUDIO_TRACK_HEIGHT_DP + AudioTimelineConstants.AUDIO_TRACK_SPACING_DP)).dp
-                else -> 0.dp
+            val audioExtraHeightDp = if (showAudioLanes && !isRecordMode && visibleAudioRows > 0) {
+                (visibleAudioRows * (AudioTimelineConstants.AUDIO_TRACK_HEIGHT_DP + AudioTimelineConstants.AUDIO_TRACK_SPACING_DP)).dp
+            } else {
+                0.dp
             }
             Box(
                 modifier = Modifier
