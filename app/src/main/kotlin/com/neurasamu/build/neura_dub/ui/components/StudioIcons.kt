@@ -780,27 +780,6 @@ object StudioIcons {
         }.build()
     }
 
-    val CheckMark: ImageVector by lazy {
-        ImageVector.Builder(
-            name = "CheckMark",
-            defaultWidth = 24.dp,
-            defaultHeight = 24.dp,
-            viewportWidth = 24f,
-            viewportHeight = 24f
-        ).apply {
-            path(
-                stroke = SolidColor(Color.White),
-                strokeLineWidth = 2.4f,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round
-            ) {
-                moveTo(5f, 12.5f)
-                lineTo(10f, 17.5f)
-                lineTo(19f, 7f)
-            }
-        }.build()
-    }
-
     val CloseCross: ImageVector by lazy {
         ImageVector.Builder(
             name = "CloseCross",
