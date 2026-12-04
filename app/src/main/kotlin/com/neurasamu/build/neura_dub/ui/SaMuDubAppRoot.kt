@@ -14,6 +14,8 @@ fun SaMuDubAppRoot(
 ) {
     val drafts by viewModel.drafts.collectAsState()
     val musicLibrary by viewModel.musicLibrary.collectAsState()
+    val savedEffectsPresets by viewModel.savedEffectsPresets.collectAsState()
+    val effectsApplyState by viewModel.effectsApplyState.collectAsState()
     val activeProject by viewModel.activeProject.collectAsState()
     val dockLevel by viewModel.dockLevel.collectAsState()
     val activeVideoTool by viewModel.activeVideoTool.collectAsState()
@@ -84,6 +86,13 @@ fun SaMuDubAppRoot(
             EditorScreen(
                 project = current,
                 musicLibrary = musicLibrary,
+                savedEffectsPresets = savedEffectsPresets,
+                effectsApplyState = effectsApplyState,
+                onApplyMakeEffects = viewModel::applyMakeEffectsJson,
+                onResetMakeEffects = viewModel::resetMakeEffects,
+                onSaveEffectsPreset = viewModel::saveEffectsPreset,
+                onDeleteEffectsPreset = viewModel::deleteEffectsPreset,
+                onClearEffectsApplyState = viewModel::clearEffectsApplyState,
                 dockLevel = dockLevel,
                 activeVideoTool = activeVideoTool,
                 activeAudioTool = activeAudioTool,

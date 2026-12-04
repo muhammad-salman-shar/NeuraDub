@@ -16,6 +16,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import com.neurasamu.build.neura_dub.ui.components.WatermarkEditorPanel
 import com.neurasamu.build.neura_dub.ui.components.TextStyleEditorSheet
+import com.neurasamu.build.neura_dub.ui.components.MakeEffectsUiState
+import com.neurasamu.build.neura_dub.ui.components.MakeEffectsBottomSheetContent
+import com.neurasamu.build.neura_dub.ui.components.EffectsStageOverlay
+import com.neurasamu.build.neura_dub.model.SavedEffectsPreset
 import com.neurasamu.build.neura_dub.ui.components.TextStageOverlay
 import com.neurasamu.build.neura_dub.ui.components.TextActionToolbar
 import com.neurasamu.build.neura_dub.model.TextClipItem
@@ -147,6 +151,13 @@ import kotlin.math.sin
 fun EditorScreen(
     project: StudioProject,
     musicLibrary: List<MusicLibraryItem>,
+    savedEffectsPresets: List<SavedEffectsPreset> = emptyList(),
+    effectsApplyState: MakeEffectsUiState = MakeEffectsUiState(),
+    onApplyMakeEffects: (String) -> Unit = {},
+    onResetMakeEffects: () -> Unit = {},
+    onSaveEffectsPreset: (String, String) -> Unit = { _, _ -> },
+    onDeleteEffectsPreset: (String) -> Unit = {},
+    onClearEffectsApplyState: () -> Unit = {},
     dockLevel: DockLevel,
     activeVideoTool: VideoTool?,
     activeAudioTool: AudioTool?,
@@ -694,6 +705,38 @@ fun EditorScreen(
         }
     }
 
+    if (dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.MAKE_EFFECTS) {
+        val fxSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = onConfirmToolEditSession,
+            sheetState = fxSheetState,
+            containerColor = StudioSurfaceElevated,
+            dragHandle = {
+                Box(
+                    modifier = Modifier
+                        .padding(vertical = 8.dp)
+                        .width(40.dp)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(StudioBorder)
+                )
+            }
+        ) {
+            MakeEffectsBottomSheetContent(
+                activeEffectsName = project.editState.activeEffectsName,
+                initialJsonCode = project.editState.activeEffectsJson,
+                savedPresets = savedEffectsPresets,
+                applyState = effectsApplyState,
+                onApplyJson = onApplyMakeEffects,
+                onResetEffects = onResetMakeEffects,
+                onSavePreset = onSaveEffectsPreset,
+                onDeletePreset = onDeleteEffectsPreset,
+                onClearStatus = onClearEffectsApplyState,
+                onClose = onConfirmToolEditSession
+            )
+        }
+    }
+
     if (showAddMusicSheet) {
         AddMusicBottomSheet(
             libraryItems = musicLibrary,
@@ -970,6 +1013,7 @@ private fun StudioStagePreview(
                 isPlaying = isPlaying,
                 isProxyReady = perfTelemetry.isProxyReady,
                 bypassColorAdjust = bypassColorAdjust,
+                currentTimeMsState = currentTimeMsState,
                 playbackController = playbackController,
                 masterAudioEngine = masterAudioEngine,
                 getCurrentGlobalTimeMs = { currentTimeMsState.value },
@@ -1062,6 +1106,12 @@ private fun StudioStagePreview(
         }
 
         if (!isAudioOnly) {
+            EffectsStageOverlay(
+                effectsPlan = state.activeEffectsPlan,
+                currentTimeMsState = currentTimeMsState,
+                bypassEffects = bypassColorAdjust,
+                modifier = Modifier.fillMaxSize()
+            )
             TextStageOverlay(
                 textClips = state.textClips,
                 currentTimeMsState = currentTimeMsState,
@@ -1518,7 +1568,7 @@ private fun StudioToolsRibbon(
                     RootDockButton(
                         modifier = Modifier.weight(1f),
                         title = "Video Edit",
-                        subtitle = "Canvas, Filter, Text, PIP, Speed & Split",
+                        subtitle = "Canvas, Filter, Text, Make Effects, Speed & Split",
                         icon = StudioIcons.VideoFilm,
                         accent = StudioCyan,
                         onClick = onOpenVideoEdit
@@ -1547,6 +1597,7 @@ private fun StudioToolsRibbon(
                         val enabled = if (tool == VideoTool.DELETE) canDelete else true
                         val tint = when {
                             tool == VideoTool.DELETE -> if (canDelete) StudioRose else Color(0xFF555555)
+                            tool == VideoTool.MAKE_EFFECTS -> StudioCyan
                             tool == VideoTool.SPLIT -> StudioCyan
                             else -> Color.White
                         }
@@ -2331,6 +2382,7 @@ private fun videoToolIcon(tool: VideoTool): ImageVector = when (tool) {
     VideoTool.CANVAS -> StudioIcons.CropFrame
     VideoTool.FILTER -> StudioIcons.Sliders
     VideoTool.TEXT -> StudioIcons.TextTool
+    VideoTool.MAKE_EFFECTS -> StudioIcons.SparklesMagic
     VideoTool.PIP -> StudioIcons.LayersPip
     VideoTool.SPEED -> StudioIcons.SpeedGauge
     VideoTool.SPLIT -> StudioIcons.Scissors

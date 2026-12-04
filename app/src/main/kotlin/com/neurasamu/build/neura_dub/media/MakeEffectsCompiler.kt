@@ -1,0 +1,322 @@
+package com.neurasamu.build.neura_dub.media
+
+import com.neurasamu.build.neura_dub.model.CompiledEffectsPlan
+import com.neurasamu.build.neura_dub.model.EditSnapshot
+import com.neurasamu.build.neura_dub.model.EffectsComboAnim
+import com.neurasamu.build.neura_dub.model.EffectsTransitionItem
+import com.neurasamu.build.neura_dub.model.EffectsVisualItem
+import com.neurasamu.build.neura_dub.model.MakeEffectsSpec
+import com.neurasamu.build.neura_dub.model.TextClipItem
+import com.neurasamu.build.neura_dub.model.VideoClipItem
+import java.util.UUID
+import kotlin.math.abs
+
+data class EffectsCompileSummary(
+    val updatedSnapshot: EditSnapshot,
+    val detectedBeatCount: Int,
+    val appliedCuts: Int,
+    val addedTextCount: Int,
+    val totalFxCount: Int
+)
+
+object MakeEffectsCompiler {
+
+    fun compile(
+        current: EditSnapshot,
+        spec: MakeEffectsSpec,
+        rawJson: String,
+        detectedBeatsMs: List<Long>,
+        totalDurationMs: Long
+    ): EffectsCompileSummary {
+        val safeTotal = totalDurationMs.coerceAtLeast(1000L)
+        var next = current
+
+        // ------------------------------------------------------------------
+        // MODULE 1: Cuts / Splits & Speed Ramps
+        // ------------------------------------------------------------------
+        val cutPoints = mutableListOf<Long>()
+        spec.cuts.forEach { c ->
+            if (c.timestampMs in 350L..(safeTotal - 350L)) {
+                cutPoints += c.timestampMs
+            }
+        }
+        if (spec.beatSync.enabled && spec.beatSync.autoCut) {
+            detectedBeatsMs.forEach { b ->
+                if (b in 400L..(safeTotal - 400L)) {
+                    cutPoints += b
+                }
+            }
+        }
+        val uniqueCuts = cutPoints.sorted().fold(mutableListOf<Long>()) { acc, t ->
+            if (acc.isEmpty() || t - acc.last() >= 350L) acc += t
+            acc
+        }.take(16)
+
+        var appliedCuts = 0
+        if (uniqueCuts.isNotEmpty() && next.videoClips.isNotEmpty()) {
+            var clips = next.videoClips
+            for (cutMs in uniqueCuts) {
+                val splitAttempt = splitVideoListAtTime(clips, cutMs)
+                if (splitAttempt != null) {
+                    clips = splitAttempt
+                    appliedCuts++
+                }
+            }
+            next = next.copy(videoClips = clips)
+        }
+
+        // Apply base speed ramp speed per clip segment if speed ramps are defined
+        if (spec.speedRamps.isNotEmpty() && next.videoClips.isNotEmpty()) {
+            var cursorMs = 0L
+            val rampedClips = next.videoClips.map { clip ->
+                val visDur = clip.visibleDurationMs()
+                val midMs = cursorMs + visDur / 2L
+                cursorMs += visDur
+                val targetSpd = EffectsMotionEngine.sampleSpeedRamp(spec.speedRamps, midMs)
+                    .coerceIn(0.25f, 4.0f)
+                clip.copy(speed = targetSpd)
+            }
+            next = next.copy(videoClips = rampedClips)
+        }
+
+        // ------------------------------------------------------------------
+        // MODULE 2, 3, 4 & 6: Expand Beat-Synced Impacts + Visual FX + Transitions
+        // ------------------------------------------------------------------
+        val expandedVisuals = mutableListOf<EffectsVisualItem>()
+        for (fx in spec.visualEffects) {
+            if (fx.syncToBeats && detectedBeatsMs.isNotEmpty()) {
+                val pulseDur = fx.durationMs.coerceIn(100L, 480L)
+                for (b in detectedBeatsMs) {
+                    expandedVisuals += fx.copy(startMs = b, durationMs = pulseDur, syncToBeats = false)
+                }
+            } else {
+                expandedVisuals += fx
+            }
+        }
+
+        val expandedCombos = spec.comboAnimations.toMutableList()
+        if (spec.beatSync.enabled && detectedBeatsMs.isNotEmpty()) {
+            for (b in detectedBeatsMs) {
+                if (spec.beatSync.zoomPunch > 0.02f) {
+                    expandedCombos += EffectsComboAnim(
+                        type = "zoom_burst",
+                        phase = "combo",
+                        startMs = b,
+                        durationMs = 280L,
+                        intensity = spec.beatSync.zoomPunch.coerceIn(0.05f, 1.0f)
+                    )
+                }
+                if (spec.beatSync.shakeIntensity > 1f) {
+                    expandedVisuals += EffectsVisualItem(
+                        type = "shake",
+                        startMs = b,
+                        durationMs = 240L,
+                        intensity = spec.beatSync.shakeIntensity.coerceIn(1f, 100f),
+                        speed = 2.2f
+                    )
+                }
+                if (spec.beatSync.flashIntensity > 1f) {
+                    expandedVisuals += EffectsVisualItem(
+                        type = "flash",
+                        startMs = b,
+                        durationMs = 190L,
+                        intensity = spec.beatSync.flashIntensity.coerceIn(1f, 100f)
+                    )
+                }
+                if (spec.beatSync.rgbSplitIntensity > 1f) {
+                    expandedVisuals += EffectsVisualItem(
+                        type = "rgb_split",
+                        startMs = b,
+                        durationMs = 220L,
+                        intensity = spec.beatSync.rgbSplitIntensity.coerceIn(1f, 100f)
+                    )
+                }
+            }
+        }
+
+        val expandedTransitions = spec.transitions.toMutableList()
+        if (expandedTransitions.size == 1 && uniqueCuts.size > 1 && expandedTransitions.first().atMs == 0L) {
+            val tmpl = expandedTransitions.removeAt(0)
+            for (c in uniqueCuts) {
+                expandedTransitions += tmpl.copy(atMs = c)
+            }
+        }
+
+        // ------------------------------------------------------------------
+        // MODULE 5: Color Grade & Filter Mapping onto EditSnapshot
+        // ------------------------------------------------------------------
+        if (spec.colorGrade.enabled) {
+            val cg = spec.colorGrade
+            val matchedPreset = VideoAdjustEngine.FILTER_PRESETS.firstOrNull { it.id == cg.presetId }?.id ?: "original"
+            val combinedBright = (cg.brightness * 0.45f + cg.exposure * 0.35f).coerceIn(-0.6f, 0.6f)
+            val combinedContrast = (1.0f + cg.contrast * 0.65f + cg.clarity * 0.22f).coerceIn(0.35f, 2.2f)
+            val combinedSat = (1.0f + cg.saturation * 0.85f + cg.vibrance * 0.45f).coerceIn(0f, 2.4f)
+            val combinedSharp = (cg.sharpen + cg.clarity * 0.4f).coerceIn(0f, 1f)
+
+            val hList = if (abs(cg.hslHueShift) > 0.005f) List(8) { cg.hslHueShift } else next.hslHue
+            val sList = if (abs(cg.hslSatShift) > 0.005f) List(8) { cg.hslSatShift } else next.hslSat
+            val lList = if (abs(cg.hslLumShift) > 0.005f) List(8) { cg.hslLumShift } else next.hslLum
+
+            next = next.copy(
+                filterPresetId = matchedPreset,
+                filterStrength = cg.presetIntensity.coerceIn(0f, 1f),
+                brightness = combinedBright,
+                contrast = combinedContrast,
+                warmth = cg.temperature.coerceIn(-1f, 1f),
+                saturation = combinedSat,
+                highlight = cg.highlights.coerceIn(-1f, 1f),
+                shadow = cg.shadows.coerceIn(-1f, 1f),
+                vignette = cg.vignette.coerceIn(0f, 1f),
+                sharpness = combinedSharp,
+                clarity = cg.clarity.coerceIn(0f, 1f),
+                hslHue = hList,
+                hslSat = sList,
+                hslLum = lList
+            )
+        }
+
+        // ------------------------------------------------------------------
+        // MODULE 7A: Kinetic Texts -> Real Editable TextClipItems
+        // ------------------------------------------------------------------
+        var addedTexts = 0
+        if (spec.kineticTexts.isNotEmpty()) {
+            val mergedTexts = next.textClips.toMutableList()
+            for (kt in spec.kineticTexts) {
+                val resolvedStart = if (kt.syncToBeatIndex >= 0 && kt.syncToBeatIndex < detectedBeatsMs.size) {
+                    detectedBeatsMs[kt.syncToBeatIndex]
+                } else {
+                    kt.startMs
+                }.coerceIn(0L, (safeTotal - 300L).coerceAtLeast(0L))
+
+                val dur = kt.durationMs.coerceIn(300L, (safeTotal - resolvedStart).coerceAtLeast(300L))
+                val lane = TextTimelineEngine.findFirstFreeLane(mergedTexts, resolvedStart, dur)
+                mergedTexts += TextClipItem(
+                    id = UUID.randomUUID().toString(),
+                    text = kt.text,
+                    startMs = resolvedStart,
+                    durationMs = dur,
+                    laneIndex = lane,
+                    posX = kt.posX,
+                    posY = kt.posY,
+                    fontId = kt.fontId,
+                    fontSizeSp = kt.fontSizeSp,
+                    textColorHex = kt.textColorHex,
+                    borderColorHex = kt.borderColorHex,
+                    borderWidthDp = kt.borderWidthDp,
+                    shadowEnabled = kt.shadowEnabled,
+                    labelBgColorHex = kt.labelBgColorHex,
+                    animIn = kt.animIn,
+                    animOut = kt.animOut
+                )
+                addedTexts++
+            }
+            next = next.copy(textClips = mergedTexts)
+        }
+
+        // ------------------------------------------------------------------
+        // MODULE 7B: Audio FX (Bass Boost, Reverb, Slowed-Reverb, Fade In/Out)
+        // ------------------------------------------------------------------
+        if (spec.audioFx.enabled) {
+            val af = spec.audioFx
+            val bassDb = (af.bassBoost * 10f).coerceIn(0f, 12f)
+            val trebleDb = (af.trebleBoost * 9f).coerceIn(0f, 12f)
+            val reverbAmt = (if (af.slowedReverb) maxOf(af.reverb, 0.55f) else af.reverb).coerceIn(0f, 1f)
+            val targetSpeed = (if (af.slowedReverb && af.speed == 1.0f) 0.85f else af.speed).coerceIn(0.5f, 2.0f)
+            val targetPitch = (if (af.slowedReverb && af.pitchSemitones == 0f) -2.0f else af.pitchSemitones).coerceIn(-12f, 12f)
+            val fadeInSec = (af.fadeInMs / 1000f).coerceIn(0f, 8f)
+            val fadeOutSec = (af.fadeOutMs / 1000f).coerceIn(0f, 8f)
+
+            val updatedAudio = next.audioClips.map { ac ->
+                ac.copy(
+                    volume = (ac.volume * af.volume).coerceIn(0f, 2f),
+                    speed = targetSpeed,
+                    keepPitch = !af.slowedReverb,
+                    pitchSemitones = targetPitch,
+                    fadeInSec = if (fadeInSec > 0f) fadeInSec else ac.fadeInSec,
+                    fadeOutSec = if (fadeOutSec > 0f) fadeOutSec else ac.fadeOutSec,
+                    fx = ac.fx.copy(
+                        presetName = af.presetName.ifBlank { if (af.slowedReverb) "Slowed Reverb" else "AI FX" },
+                        bassBoostDb = maxOf(ac.fx.bassBoostDb, bassDb),
+                        trebleBoostDb = maxOf(ac.fx.trebleBoostDb, trebleDb),
+                        reverb = maxOf(ac.fx.reverb, reverbAmt)
+                    )
+                )
+            }
+            val updatedVideos = next.videoClips.map { vc ->
+                vc.copy(
+                    speed = if (spec.speedRamps.isEmpty()) targetSpeed else vc.speed,
+                    keepPitch = !af.slowedReverb,
+                    pitchSemitones = targetPitch,
+                    fadeInSec = if (fadeInSec > 0f) fadeInSec else vc.fadeInSec,
+                    fadeOutSec = if (fadeOutSec > 0f) fadeOutSec else vc.fadeOutSec,
+                    fx = vc.fx.copy(
+                        presetName = af.presetName.ifBlank { if (af.slowedReverb) "Slowed Reverb" else "AI FX" },
+                        bassBoostDb = maxOf(vc.fx.bassBoostDb, bassDb),
+                        trebleBoostDb = maxOf(vc.fx.trebleBoostDb, trebleDb),
+                        reverb = maxOf(vc.fx.reverb, reverbAmt)
+                    )
+                )
+            }
+            next = next.copy(
+                audioClips = updatedAudio,
+                videoClips = updatedVideos,
+                eqBass = (next.eqBass + bassDb * 0.4f).coerceIn(-12f, 12f),
+                pitchSemitones = targetPitch
+            )
+        }
+
+        val compiledPlan = CompiledEffectsPlan(
+            schemaVersion = spec.schemaVersion,
+            name = spec.name,
+            detectedBeatMs = detectedBeatsMs,
+            speedRamps = spec.speedRamps,
+            freezeFrames = spec.freezeFrames,
+            cameraKeyframes = spec.cameraKeyframes,
+            comboAnimations = expandedCombos,
+            visualEffects = expandedVisuals,
+            transitions = expandedTransitions,
+            colorGrade = spec.colorGrade,
+            subjectFx = spec.subjectFx
+        )
+
+        next = next.copy(
+            activeEffectsPlan = compiledPlan,
+            activeEffectsName = spec.name,
+            activeEffectsJson = rawJson
+        )
+
+        return EffectsCompileSummary(
+            updatedSnapshot = next,
+            detectedBeatCount = detectedBeatsMs.size,
+            appliedCuts = appliedCuts,
+            addedTextCount = addedTexts,
+            totalFxCount = expandedVisuals.size + expandedCombos.size + expandedTransitions.size + spec.cameraKeyframes.size
+        )
+    }
+
+    private fun splitVideoListAtTime(
+        clips: List<VideoClipItem>,
+        splitGlobalMs: Long
+    ): List<VideoClipItem>? {
+        var cursorMs = 0L
+        for (idx in clips.indices) {
+            val clip = clips[idx]
+            val visDur = clip.visibleDurationMs()
+            val endMs = cursorMs + visDur
+            if (splitGlobalMs > cursorMs + 260L && splitGlobalMs < endMs - 260L) {
+                val frac = ((splitGlobalMs - cursorMs).toFloat() / visDur.toFloat()).coerceIn(0.05f, 0.95f)
+                val splitRatio = clip.trimStartRatio + (clip.trimEndRatio - clip.trimStartRatio) * frac
+                val left = clip.copy(trimEndRatio = splitRatio, sourceMaxRatio = splitRatio)
+                val right = clip.copy(
+                    id = UUID.randomUUID().toString(),
+                    label = "${clip.label} (Cut)",
+                    trimStartRatio = splitRatio,
+                    sourceMinRatio = splitRatio
+                )
+                return clips.take(idx) + listOf(left, right) + clips.drop(idx + 1)
+            }
+            cursorMs = endMs
+        }
+        return null
+    }
+}

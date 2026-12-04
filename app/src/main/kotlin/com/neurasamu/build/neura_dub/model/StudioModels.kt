@@ -241,7 +241,10 @@ data class EditSnapshot(
     val autoDucking: Float = 0.65f,
     val vocalSuppression: Float = 0.50f,
     val micLatencyOffsetMs: Int = 0,
-    val dubTakeCount: Int = 0
+    val dubTakeCount: Int = 0,
+    val activeEffectsPlan: CompiledEffectsPlan? = null,
+    val activeEffectsName: String? = null,
+    val activeEffectsJson: String = ""
 )
 
 @Serializable
@@ -317,6 +320,7 @@ enum class VideoTool(val title: String, val subtitle: String) {
     CANVAS("Canvas", "Aspect ratio, zoom & crop framing"),
     FILTER("Filter", "Brightness, contrast & saturation"),
     TEXT("Text", "Subtitles, styling & motion"),
+    MAKE_EFFECTS("Make Effects", "AI programmable JSON effects"),
     PIP("PIP", "Overlay / watermark layer"),
     SPEED("Speed", "0.5x slow-mo to 2.0x fast"),
     SPLIT("Split", "Cut clip at playhead"),

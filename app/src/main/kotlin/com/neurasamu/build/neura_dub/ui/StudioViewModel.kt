@@ -19,6 +19,14 @@ import com.neurasamu.build.neura_dub.audio.StudioAudioRecorder
 import com.neurasamu.build.neura_dub.data.DraftRepository
 import com.neurasamu.build.neura_dub.data.MediaMetadataHelper
 import com.neurasamu.build.neura_dub.data.MusicLibraryRepository
+import com.neurasamu.build.neura_dub.ui.components.MakeEffectsUiState
+import com.neurasamu.build.neura_dub.ui.components.EffectsApplyStage
+import com.neurasamu.build.neura_dub.model.SavedEffectsPreset
+import com.neurasamu.build.neura_dub.media.SanitizeResult
+import com.neurasamu.build.neura_dub.media.MakeEffectsSanitizer
+import com.neurasamu.build.neura_dub.media.MakeEffectsCompiler
+import com.neurasamu.build.neura_dub.data.EffectsPresetRepository
+import com.neurasamu.build.neura_dub.audio.AudioBeatDetector
 import com.neurasamu.build.neura_dub.media.PreviewProxyTranscoder
 import com.neurasamu.build.neura_dub.media.StudioExportEngine
 import com.neurasamu.build.neura_dub.media.StudioNotificationHelper
@@ -59,7 +67,8 @@ import kotlin.math.abs
 class StudioViewModel @Inject constructor(
     @ApplicationContext private val appContext: Context,
     private val draftRepository: DraftRepository,
-    private val musicLibraryRepository: MusicLibraryRepository
+    private val musicLibraryRepository: MusicLibraryRepository,
+    private val effectsPresetRepository: EffectsPresetRepository
 ) : ViewModel() {
 
     companion object {
@@ -89,10 +98,22 @@ class StudioViewModel @Inject constructor(
     val drafts: StateFlow<List<StudioProject>> = draftRepository.drafts
     val musicLibrary: StateFlow<List<MusicLibraryItem>> = musicLibraryRepository.libraryItems
 
+    private val _savedEffectsPresets = MutableStateFlow<List<SavedEffectsPreset>>(emptyList())
+    val savedEffectsPresets: StateFlow<List<SavedEffectsPreset>> = _savedEffectsPresets.asStateFlow()
+
+    private val _effectsApplyState = MutableStateFlow(MakeEffectsUiState())
+    val effectsApplyState: StateFlow<MakeEffectsUiState> = _effectsApplyState.asStateFlow()
+    private var preMakeEffectsSnapshot: EditSnapshot? = null
+    private var makeEffectsJob: Job? = null
+
     private val _activeProject = MutableStateFlow<StudioProject?>(null)
     val activeProject: StateFlow<StudioProject?> = _activeProject.asStateFlow()
 
     private val _dockLevel = MutableStateFlow(DockLevel.ROOT)
+
+    init {
+        viewModelScope.launch { _savedEffectsPresets.value = effectsPresetRepository.loadPresets() }
+    }
     val dockLevel: StateFlow<DockLevel> = _dockLevel.asStateFlow()
 
     private val _activeVideoTool = MutableStateFlow<VideoTool?>(null)
@@ -2432,6 +2453,179 @@ class StudioViewModel @Inject constructor(
             if (_statusBanner.value == message) {
                 _statusBanner.value = null
             }
+        }
+    }
+
+    fun clearEffectsApplyState() {
+        _effectsApplyState.value = MakeEffectsUiState()
+    }
+
+    fun applyMakeEffectsJson(rawJson: String) {
+        val current = _activeProject.value ?: return
+        makeEffectsJob?.cancel()
+        makeEffectsJob = viewModelScope.launch {
+            _effectsApplyState.value = MakeEffectsUiState(
+                stage = EffectsApplyStage.VALIDATING,
+                progress = 0.22f,
+                statusLine = "Validating Code..."
+            )
+            delay(140L)
+
+            val sanitized = MakeEffectsSanitizer.parseAndSanitize(rawJson)
+            if (sanitized is SanitizeResult.Failure) {
+                _effectsApplyState.value = MakeEffectsUiState(
+                    stage = EffectsApplyStage.ERROR,
+                    progress = 0f,
+                    statusLine = sanitized.reason
+                )
+                return@launch
+            }
+
+            val ok = sanitized as SanitizeResult.Success
+            val spec = ok.spec
+
+            _effectsApplyState.value = MakeEffectsUiState(
+                stage = EffectsApplyStage.LOADING,
+                progress = 0.56f,
+                statusLine = if (spec.beatSync.enabled) "Loading Effects & Detecting Audio Beats..." else "Loading Effects..."
+            )
+
+            val totalDurMs = current.effectiveVideoClips().sumOf { it.visibleDurationMs() }
+                .coerceAtLeast(current.durationMs.coerceAtLeast(1000L))
+
+            val needsBeats = spec.beatSync.enabled ||
+                spec.visualEffects.any { it.syncToBeats } ||
+                spec.kineticTexts.any { it.syncToBeatIndex >= 0 }
+
+            val detectedBeats = if (needsBeats) {
+                AudioBeatDetector.detectBeatsMs(
+                    context = appContext,
+                    project = current,
+                    totalDurationMs = totalDurMs,
+                    threshold = spec.beatSync.threshold,
+                    minGapMs = spec.beatSync.minGapMs
+                )
+            } else {
+                emptyList()
+            }
+
+            _effectsApplyState.value = MakeEffectsUiState(
+                stage = EffectsApplyStage.APPLYING,
+                progress = 0.85f,
+                statusLine = "Applying to Timeline..."
+            )
+            delay(120L)
+
+            val latestProject = _activeProject.value ?: return@launch
+            if (preMakeEffectsSnapshot == null) {
+                preMakeEffectsSnapshot = latestProject.editState
+            }
+            val oldSnap = latestProject.editState
+            val summary = MakeEffectsCompiler.compile(
+                current = oldSnap,
+                spec = spec,
+                rawJson = rawJson,
+                detectedBeatsMs = detectedBeats,
+                totalDurationMs = totalDurMs
+            )
+
+            _undoStack.value = (_undoStack.value + oldSnap).takeLast(40)
+            _redoStack.value = emptyList()
+
+            val newDur = if (summary.updatedSnapshot.videoClips.isNotEmpty()) {
+                summary.updatedSnapshot.videoClips.sumOf { it.visibleDurationMs() }.coerceAtLeast(100L)
+            } else {
+                latestProject.durationMs
+            }
+
+            val updatedProject = latestProject.copy(
+                durationMs = newDur,
+                editState = summary.updatedSnapshot,
+                updatedAt = System.currentTimeMillis()
+            )
+            _activeProject.value = updatedProject
+            scheduleDebouncedDraftSave(updatedProject)
+
+            if (spec.audioFx.enabled || summary.appliedCuts > 0 || spec.speedRamps.isNotEmpty()) {
+                scheduleAudioCacheRebuild(updatedProject)
+            }
+
+            val parts = mutableListOf<String>()
+            if (summary.detectedBeatCount > 0) parts += "${summary.detectedBeatCount} beats"
+            if (summary.appliedCuts > 0) parts += "${summary.appliedCuts} cuts"
+            if (summary.totalFxCount > 0) parts += "${summary.totalFxCount} FX"
+            if (summary.addedTextCount > 0) parts += "${summary.addedTextCount} texts"
+            val detail = if (parts.isNotEmpty()) " (${parts.joinToString(", ")})" else ""
+
+            _effectsApplyState.value = MakeEffectsUiState(
+                stage = EffectsApplyStage.APPLIED,
+                progress = 1f,
+                statusLine = "Applied: ${spec.name}$detail",
+                warnings = ok.warnings,
+                appliedPresetName = spec.name
+            )
+            showBanner("Applied ${spec.name}")
+        }
+    }
+
+    fun resetMakeEffects() {
+        val current = _activeProject.value ?: return
+        val baseline = preMakeEffectsSnapshot
+        val restored = if (baseline != null) {
+            baseline
+        } else {
+            current.editState.copy(
+                activeEffectsPlan = null,
+                activeEffectsName = null,
+                activeEffectsJson = "",
+                filterPresetId = "original",
+                brightness = 0f,
+                contrast = 1f,
+                warmth = 0f,
+                saturation = 1f,
+                highlight = 0f,
+                shadow = 0f,
+                vignette = 0f,
+                sharpness = 0f,
+                clarity = 0f
+            )
+        }
+        _undoStack.value = (_undoStack.value + current.editState).takeLast(40)
+        _redoStack.value = emptyList()
+        val newDur = if (restored.videoClips.isNotEmpty()) {
+            restored.videoClips.sumOf { it.visibleDurationMs() }.coerceAtLeast(100L)
+        } else {
+            current.durationMs
+        }
+        val updated = current.copy(
+            durationMs = newDur,
+            editState = restored,
+            updatedAt = System.currentTimeMillis()
+        )
+        _activeProject.value = updated
+        preMakeEffectsSnapshot = null
+        _effectsApplyState.value = MakeEffectsUiState()
+        scheduleDebouncedDraftSave(updated)
+        scheduleAudioCacheRebuild(updated)
+        showBanner("Effects reset to original")
+    }
+
+    fun saveEffectsPreset(name: String, jsonCode: String) {
+        if (jsonCode.isBlank()) return
+        viewModelScope.launch {
+            val preset = SavedEffectsPreset(
+                id = UUID.randomUUID().toString(),
+                name = name.trim().take(32).ifBlank { "Custom Preset" },
+                jsonCode = jsonCode
+            )
+            _savedEffectsPresets.value = effectsPresetRepository.savePreset(preset)
+            showBanner("Saved preset: ${preset.name}")
+        }
+    }
+
+    fun deleteEffectsPreset(id: String) {
+        viewModelScope.launch {
+            _savedEffectsPresets.value = effectsPresetRepository.deletePreset(id)
         }
     }
 }

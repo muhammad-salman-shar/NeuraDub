@@ -40,6 +40,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.neurasamu.build.neura_dub.audio.MasterAudioMixerEngine
 import com.neurasamu.build.neura_dub.model.EditSnapshot
 import com.neurasamu.build.neura_dub.model.VideoClipItem
+import kotlinx.coroutines.flow.StateFlow
+import com.neurasamu.build.neura_dub.media.EffectsMotionEngine
+import androidx.compose.runtime.collectAsState
 import kotlinx.coroutines.isActive
 import java.io.File
 import java.io.FileInputStream
@@ -165,6 +168,7 @@ fun StudioVideoSurfacePlayer(
     isPlaying: Boolean,
     isProxyReady: Boolean,
     bypassColorAdjust: Boolean = false,
+    currentTimeMsState: StateFlow<Long>? = null,
     playbackController: VideoPlaybackController,
     masterAudioEngine: MasterAudioMixerEngine,
     getCurrentGlobalTimeMs: () -> Long,
@@ -433,10 +437,17 @@ fun StudioVideoSurfacePlayer(
         val fillScaleY = if (videoRatio < safeCanvasRatio) (safeCanvasRatio / videoRatio) else 1.0f
         val userZoom = editState.canvasZoom.coerceIn(0.1f, 4.0f)
 
-        val finalScaleX = fillScaleX * userZoom
-        val finalScaleY = fillScaleY * userZoom
-        val transX = editState.canvasPanX.coerceIn(-1.5f, 1.5f) * boxWpx
-        val transY = editState.canvasPanY.coerceIn(-1.5f, 1.5f) * boxHpx
+        val liveTimeMs = currentTimeMsState?.collectAsState()?.value ?: getCurrentGlobalTimeMs()
+        val fxEval = if (!bypassColorAdjust) {
+            EffectsMotionEngine.evaluate(editState.activeEffectsPlan, liveTimeMs)
+        } else {
+            EffectsMotionEngine.NEUTRAL
+        }
+
+        val finalScaleX = fillScaleX * userZoom * fxEval.scale
+        val finalScaleY = fillScaleY * userZoom * fxEval.scale
+        val transX = (editState.canvasPanX + fxEval.panX).coerceIn(-1.8f, 1.8f) * boxWpx
+        val transY = (editState.canvasPanY + fxEval.panY).coerceIn(-1.8f, 1.8f) * boxHpx
 
         AndroidView(
             modifier = Modifier
@@ -454,28 +465,58 @@ fun StudioVideoSurfacePlayer(
                     scaleY = finalScaleY
                     translationX = transX
                     translationY = transY
-                    rotationZ = editState.rotationDeg.toFloat()
+                    rotationZ = editState.rotationDeg.toFloat() + fxEval.rotationDeg
+                    rotationX = fxEval.tiltDeg
 
                     val adj = VideoAdjustEngine.resolve(editState)
                     val applyAdjust = !bypassColorAdjust && !adj.isNeutral()
-                    if (applyAdjust && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    val applyProFx = !bypassColorAdjust && fxEval.hasShaderFx()
+                    if ((applyAdjust || applyProFx) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                         renderEffect = try {
-                            val sh = RuntimeShader(VideoAdjustEngine.AGSL_ADJUST_SHADER).apply {
-                                setFloatUniform("uResolution", boxWpx, boxHpx)
-                                setFloatUniform("uBrightness", adj.brightness)
-                                setFloatUniform("uContrast", adj.contrast)
-                                setFloatUniform("uWarmth", adj.warmth)
-                                setFloatUniform("uSaturation", adj.saturation)
-                                setFloatUniform("uHighlight", adj.highlight)
-                                setFloatUniform("uShadow", adj.shadow)
-                                setFloatUniform("uVignette", adj.vignette)
-                                setFloatUniform("uSharpen", adj.sharpness)
-                                setFloatUniform("uHslH0", adj.hslH[0], adj.hslH[1], adj.hslH[2], adj.hslH[3])
-                                setFloatUniform("uHslH1", adj.hslH[4], adj.hslH[5], adj.hslH[6], adj.hslH[7])
-                                setFloatUniform("uHslS0", adj.hslS[0], adj.hslS[1], adj.hslS[2], adj.hslS[3])
-                                setFloatUniform("uHslS1", adj.hslS[4], adj.hslS[5], adj.hslS[6], adj.hslS[7])
-                                setFloatUniform("uHslL0", adj.hslL[0], adj.hslL[1], adj.hslL[2], adj.hslL[3])
-                                setFloatUniform("uHslL1", adj.hslL[4], adj.hslL[5], adj.hslL[6], adj.hslL[7])
+                            val sh = if (applyProFx) {
+                                RuntimeShader(EffectsMotionEngine.AGSL_PRO_EFFECTS_SHADER).apply {
+                                    setFloatUniform("uResolution", boxWpx, boxHpx)
+                                    setFloatUniform("uTime", fxEval.timeSec)
+                                    setFloatUniform("uBrightness", adj.brightness)
+                                    setFloatUniform("uContrast", adj.contrast)
+                                    setFloatUniform("uWarmth", adj.warmth)
+                                    setFloatUniform("uSaturation", adj.saturation)
+                                    setFloatUniform("uHighlight", adj.highlight)
+                                    setFloatUniform("uShadow", adj.shadow)
+                                    setFloatUniform("uVignette", adj.vignette)
+                                    setFloatUniform("uSharpen", adj.sharpness)
+                                    setFloatUniform("uRgbSplit", fxEval.rgbSplit)
+                                    setFloatUniform("uGlitch", fxEval.glitch)
+                                    setFloatUniform("uRadialBlur", maxOf(fxEval.radialBlur, fxEval.motionBlur))
+                                    setFloatUniform("uBloom", fxEval.bloom)
+                                    setFloatUniform("uRipple", fxEval.ripple)
+                                    setFloatUniform("uFade", fxEval.fade)
+                                    setFloatUniform("uGrain", fxEval.grain)
+                                    setFloatUniform("uTint", fxEval.tint)
+                                    setFloatUniform("uBgBlur", fxEval.bgBlur)
+                                    setFloatUniform("uSpotlight", fxEval.darkSpotlight)
+                                    setFloatUniform("uNeonOutline", fxEval.neonOutline)
+                                    setFloatUniform("uNeonColor", fxEval.neonR, fxEval.neonG, fxEval.neonB)
+                                    setFloatUniform("uSubjectGlow", fxEval.subjectGlow)
+                                }
+                            } else {
+                                RuntimeShader(VideoAdjustEngine.AGSL_ADJUST_SHADER).apply {
+                                    setFloatUniform("uResolution", boxWpx, boxHpx)
+                                    setFloatUniform("uBrightness", adj.brightness)
+                                    setFloatUniform("uContrast", adj.contrast)
+                                    setFloatUniform("uWarmth", adj.warmth)
+                                    setFloatUniform("uSaturation", adj.saturation)
+                                    setFloatUniform("uHighlight", adj.highlight)
+                                    setFloatUniform("uShadow", adj.shadow)
+                                    setFloatUniform("uVignette", adj.vignette)
+                                    setFloatUniform("uSharpen", adj.sharpness)
+                                    setFloatUniform("uHslH0", adj.hslH[0], adj.hslH[1], adj.hslH[2], adj.hslH[3])
+                                    setFloatUniform("uHslH1", adj.hslH[4], adj.hslH[5], adj.hslH[6], adj.hslH[7])
+                                    setFloatUniform("uHslS0", adj.hslS[0], adj.hslS[1], adj.hslS[2], adj.hslS[3])
+                                    setFloatUniform("uHslS1", adj.hslS[4], adj.hslS[5], adj.hslS[6], adj.hslS[7])
+                                    setFloatUniform("uHslL0", adj.hslL[0], adj.hslL[1], adj.hslL[2], adj.hslL[3])
+                                    setFloatUniform("uHslL1", adj.hslL[4], adj.hslL[5], adj.hslL[6], adj.hslL[7])
+                                }
                             }
                             RenderEffect
                                 .createRuntimeShaderEffect(sh, "content")

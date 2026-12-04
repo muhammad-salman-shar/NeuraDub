@@ -1563,4 +1563,192 @@ object StudioIcons {
             }
         }.build()
     }
+
+    val SparklesMagic: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "SparklesMagic",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(11f, 3f)
+                lineTo(12.8f, 8.2f)
+                lineTo(18f, 10f)
+                lineTo(12.8f, 11.8f)
+                lineTo(11f, 17f)
+                lineTo(9.2f, 11.8f)
+                lineTo(4f, 10f)
+                lineTo(9.2f, 8.2f)
+                close()
+                moveTo(18.5f, 14.5f)
+                lineTo(19.3f, 16.7f)
+                lineTo(21.5f, 17.5f)
+                lineTo(19.3f, 18.3f)
+                lineTo(18.5f, 20.5f)
+                lineTo(17.7f, 18.3f)
+                lineTo(15.5f, 17.5f)
+                lineTo(17.7f, 16.7f)
+                close()
+            }
+        }.build()
+    }
+
+    val CopyClipboard: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "CopyClipboard",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(9f, 9f)
+                horizontalLineTo(19f)
+                verticalLineTo(20f)
+                horizontalLineTo(9f)
+                close()
+                moveTo(15f, 9f)
+                verticalLineTo(5f)
+                horizontalLineTo(5f)
+                verticalLineTo(15f)
+                horizontalLineTo(9f)
+            }
+        }.build()
+    }
+
+    val PasteClipboard: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "PasteClipboard",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(9f, 4f)
+                horizontalLineTo(15f)
+                verticalLineTo(7f)
+                horizontalLineTo(9f)
+                close()
+                moveTo(15f, 5.5f)
+                horizontalLineTo(18.5f)
+                verticalLineTo(20f)
+                horizontalLineTo(5.5f)
+                verticalLineTo(5.5f)
+                horizontalLineTo(9f)
+                moveTo(9f, 12f)
+                horizontalLineTo(15f)
+                moveTo(9f, 15.5f)
+                horizontalLineTo(13.5f)
+            }
+        }.build()
+    }
+
+    val BookmarkSave: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "BookmarkSave",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(6f, 4f)
+                horizontalLineTo(18f)
+                verticalLineTo(20f)
+                lineTo(12f, 15.8f)
+                lineTo(6f, 20f)
+                close()
+            }
+        }.build()
+    }
+
+    val InfoGuide: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "InfoGuide",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(12f, 3f)
+                arcTo(9f, 9f, 0f, true, true, 11.99f, 3f)
+                close()
+                moveTo(12f, 11f)
+                verticalLineTo(16.5f)
+                moveTo(12f, 7.8f)
+                verticalLineTo(8.2f)
+            }
+        }.build()
+    }
+
+    val ChevronDown: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "ChevronDown",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2.0f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(6f, 9f)
+                lineTo(12f, 15f)
+                lineTo(18f, 9f)
+            }
+        }.build()
+    }
+
+    val ChevronUp: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "ChevronUp",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2.0f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(6f, 15f)
+                lineTo(12f, 9f)
+                lineTo(18f, 15f)
+            }
+        }.build()
+    }
 }

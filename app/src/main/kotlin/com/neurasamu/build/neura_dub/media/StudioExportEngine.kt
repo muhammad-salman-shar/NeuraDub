@@ -52,6 +52,8 @@ import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.cos
+import kotlin.math.PI
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -1442,7 +1444,8 @@ object StudioExportEngine {
         private var watermarkLogo: Bitmap? = if (state.watermarkEnabled) {
             TextClipRenderer.loadAppWatermarkBitmap(context)
         } else null
-        private val hasDynamicText: Boolean = state.textClips.isNotEmpty()
+        private val hasEffectsPlan: Boolean = state.activeEffectsPlan?.isEmpty() == false
+        private val hasDynamicOverlay: Boolean = state.textClips.isNotEmpty() || hasEffectsPlan
 
         init {
             val flipX = if (state.flipHorizontal) -1f else 1f
@@ -1492,10 +1495,19 @@ object StudioExportEngine {
                 attribute vec4 aPos;
                 attribute vec4 aTex;
                 uniform mat4 uTexMatrix;
+                uniform float uFxScale;
+                uniform vec2 uFxPan;
+                uniform float uFxRotCos;
+                uniform float uFxRotSin;
+                uniform float uAspect;
                 varying vec2 vTex;
                 varying vec2 vQuadUv;
                 void main() {
-                    gl_Position = aPos;
+                    vec2 p = aPos.xy * uFxScale;
+                    vec2 pa = vec2(p.x * uAspect, p.y);
+                    vec2 pr = vec2(pa.x * uFxRotCos - pa.y * uFxRotSin, pa.x * uFxRotSin + pa.y * uFxRotCos);
+                    vec2 pf = vec2(pr.x / max(uAspect, 0.01), pr.y) + uFxPan;
+                    gl_Position = vec4(pf, 0.0, 1.0);
                     vTex = (uTexMatrix * aTex).xy;
                     vQuadUv = aTex.xy;
                 }
@@ -1508,6 +1520,7 @@ object StudioExportEngine {
                 varying vec2 vQuadUv;
                 uniform samplerExternalOES sTex;
                 uniform vec2 uTexelSize;
+                uniform float uTime;
                 uniform float uBrightness;
                 uniform float uContrast;
                 uniform float uWarmth;
@@ -1522,6 +1535,25 @@ object StudioExportEngine {
                 uniform vec4 uHslS1;
                 uniform vec4 uHslL0;
                 uniform vec4 uHslL1;
+                uniform float uRgbSplit;
+                uniform float uGlitch;
+                uniform float uRadialBlur;
+                uniform float uBloom;
+                uniform float uRipple;
+                uniform float uFade;
+                uniform float uGrain;
+                uniform float uTint;
+                uniform float uBgBlur;
+                uniform float uSpotlight;
+                uniform float uNeonOutline;
+                uniform vec3 uNeonColor;
+                uniform float uSubjectGlow;
+
+                float hash12(vec2 p) {
+                    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+                    p3 += dot(p3, p3.yzx + 33.33);
+                    return fract((p3.x + p3.y) * p3.z);
+                }
 
                 vec3 rgbToHsv(vec3 c) {
                     vec4 K = vec4(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0);
@@ -1545,17 +1577,91 @@ object StudioExportEngine {
                 }
 
                 void main() {
-                    vec4 c = texture2D(sTex, vTex);
+                    vec2 uv = vTex;
+
+                    if (uRipple > 0.005) {
+                        vec2 d = vQuadUv - vec2(0.5, 0.5);
+                        float dist = length(d);
+                        float wave = sin(dist * 34.0 - uTime * 7.5) * uRipple * 0.015;
+                        uv += normalize(d + vec2(0.0001)) * wave;
+                    }
+
+                    if (uGlitch > 0.005) {
+                        float band = floor(vQuadUv.y * 22.0 + floor(uTime * 18.0));
+                        float rnd = hash12(vec2(band, floor(uTime * 24.0)));
+                        if (rnd > (1.0 - uGlitch * 0.55)) {
+                            uv.x += (rnd - 0.5) * 0.09 * uGlitch;
+                        }
+                    }
+
+                    uv = clamp(uv, vec2(0.001), vec2(0.999));
+                    vec4 c = texture2D(sTex, uv);
                     vec3 rgb = c.rgb;
+
+                    if (uRgbSplit > 0.005) {
+                        float off = uRgbSplit * 0.016;
+                        float rS = texture2D(sTex, clamp(uv + vec2(off, 0.0), vec2(0.0), vec2(1.0))).r;
+                        float bS = texture2D(sTex, clamp(uv - vec2(off, 0.0), vec2(0.0), vec2(1.0))).b;
+                        rgb = vec3(rS, rgb.g, bS);
+                    }
+
+                    if (uRadialBlur > 0.005) {
+                        vec2 dir = (uv - vec2(0.5, 0.5)) * (uRadialBlur * 0.045);
+                        vec3 acc = rgb;
+                        acc += texture2D(sTex, clamp(uv - dir, vec2(0.0), vec2(1.0))).rgb;
+                        acc += texture2D(sTex, clamp(uv - dir * 2.0, vec2(0.0), vec2(1.0))).rgb;
+                        acc += texture2D(sTex, clamp(uv + dir, vec2(0.0), vec2(1.0))).rgb;
+                        rgb = acc * 0.25;
+                    }
+
+                    float centerDist = distance(vQuadUv, vec2(0.5, 0.46)) * 1.4142;
+                    if (uBgBlur > 0.005) {
+                        float mask = smoothstep(0.32, 0.92, centerDist) * uBgBlur;
+                        if (mask > 0.01) {
+                            vec2 stepUv = uTexelSize * (4.0 + mask * 8.0);
+                            vec3 bCol = (
+                                texture2D(sTex, clamp(uv + vec2(stepUv.x, 0.0), vec2(0.0), vec2(1.0))).rgb +
+                                texture2D(sTex, clamp(uv - vec2(stepUv.x, 0.0), vec2(0.0), vec2(1.0))).rgb +
+                                texture2D(sTex, clamp(uv + vec2(0.0, stepUv.y), vec2(0.0), vec2(1.0))).rgb +
+                                texture2D(sTex, clamp(uv - vec2(0.0, stepUv.y), vec2(0.0), vec2(1.0))).rgb
+                            ) * 0.25;
+                            rgb = mix(rgb, bCol, clamp(mask, 0.0, 0.88));
+                        }
+                    }
 
                     if (uSharpen > 0.005) {
                         vec3 blur = (
-                            texture2D(sTex, vTex + vec2(uTexelSize.x, 0.0)).rgb +
-                            texture2D(sTex, vTex - vec2(uTexelSize.x, 0.0)).rgb +
-                            texture2D(sTex, vTex + vec2(0.0, uTexelSize.y)).rgb +
-                            texture2D(sTex, vTex - vec2(0.0, uTexelSize.y)).rgb
+                            texture2D(sTex, uv + vec2(uTexelSize.x, 0.0)).rgb +
+                            texture2D(sTex, uv - vec2(uTexelSize.x, 0.0)).rgb +
+                            texture2D(sTex, uv + vec2(0.0, uTexelSize.y)).rgb +
+                            texture2D(sTex, uv - vec2(0.0, uTexelSize.y)).rgb
                         ) * 0.25;
                         rgb = clamp(rgb + (rgb - blur) * (uSharpen * 2.5), 0.0, 1.0);
+                    }
+
+                    if (uBloom > 0.005 || uSubjectGlow > 0.005) {
+                        float gAmt = max(uBloom, uSubjectGlow * (1.0 - smoothstep(0.25, 0.85, centerDist)));
+                        vec2 gStep = uTexelSize * 4.0;
+                        vec3 gBlur = (
+                            texture2D(sTex, clamp(uv + vec2(gStep.x, 0.0), vec2(0.0), vec2(1.0))).rgb +
+                            texture2D(sTex, clamp(uv - vec2(gStep.x, 0.0), vec2(0.0), vec2(1.0))).rgb +
+                            texture2D(sTex, clamp(uv + vec2(0.0, gStep.y), vec2(0.0), vec2(1.0))).rgb +
+                            texture2D(sTex, clamp(uv - vec2(0.0, gStep.y), vec2(0.0), vec2(1.0))).rgb
+                        ) * 0.25;
+                        vec3 bright = max(gBlur - vec3(0.55), vec3(0.0));
+                        rgb = clamp(rgb + bright * (gAmt * 1.35), 0.0, 1.0);
+                    }
+
+                    if (uNeonOutline > 0.005) {
+                        vec2 eStep = uTexelSize * 2.2;
+                        vec3 cL = texture2D(sTex, clamp(uv - vec2(eStep.x, 0.0), vec2(0.0), vec2(1.0))).rgb;
+                        vec3 cR = texture2D(sTex, clamp(uv + vec2(eStep.x, 0.0), vec2(0.0), vec2(1.0))).rgb;
+                        vec3 cU = texture2D(sTex, clamp(uv - vec2(0.0, eStep.y), vec2(0.0), vec2(1.0))).rgb;
+                        vec3 cD = texture2D(sTex, clamp(uv + vec2(0.0, eStep.y), vec2(0.0), vec2(1.0))).rgb;
+                        float edge = length(cR - cL) + length(cD - cU);
+                        float subjMask = 1.0 - smoothstep(0.45, 1.05, centerDist);
+                        float neon = smoothstep(0.22, 0.72, edge) * uNeonOutline * (0.45 + 0.55 * subjMask);
+                        rgb = clamp(rgb + uNeonColor * neon * 1.15, 0.0, 1.0);
                     }
 
                     rgb = clamp((rgb - 0.5) * uContrast + 0.5 + vec3(uBrightness * 1.15), 0.0, 1.0);
@@ -1579,6 +1685,12 @@ object StudioExportEngine {
                         rgb.r += uWarmth * 0.22;
                         rgb.g += uWarmth * 0.05;
                         rgb.b -= uWarmth * 0.24;
+                        rgb = clamp(rgb, 0.0, 1.0);
+                    }
+                    if (abs(uTint) > 0.005) {
+                        rgb.g -= uTint * 0.14;
+                        rgb.r += uTint * 0.07;
+                        rgb.b += uTint * 0.07;
                         rgb = clamp(rgb, 0.0, 1.0);
                     }
 
@@ -1610,10 +1722,19 @@ object StudioExportEngine {
                         rgb = hsvToRgb(hsv);
                     }
 
-                    if (uVignette > 0.005) {
-                        float dist = distance(vQuadUv, vec2(0.5, 0.5)) * 1.4142;
-                        float vig = smoothstep(0.32, 1.12, dist);
-                        rgb *= (1.0 - vig * uVignette * 0.90);
+                    if (uFade > 0.005) {
+                        rgb = mix(rgb, vec3(0.14, 0.14, 0.16), uFade * 0.42);
+                    }
+
+                    float vigAmt = clamp(uVignette + uSpotlight * 0.85, 0.0, 1.3);
+                    if (vigAmt > 0.005) {
+                        float vig = smoothstep(0.32, 1.12, centerDist);
+                        rgb *= (1.0 - vig * vigAmt * 0.85);
+                    }
+
+                    if (uGrain > 0.005) {
+                        float n = (hash12(vQuadUv * 512.0 + vec2(uTime * 137.0, uTime * 71.0)) - 0.5) * uGrain * 0.22;
+                        rgb = clamp(rgb + vec3(n), 0.0, 1.0);
                     }
 
                     gl_FragColor = vec4(clamp(rgb, 0.0, 1.0), 1.0);
@@ -1630,6 +1751,7 @@ object StudioExportEngine {
 
             val needsOverlay = state.watermarkEnabled ||
                 state.textClips.isNotEmpty() ||
+                hasEffectsPlan ||
                 state.captionText.isNotBlank() ||
                 state.pipEnabled
             if (needsOverlay) {
@@ -1686,7 +1808,7 @@ object StudioExportEngine {
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
             GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
 
-            if (!hasDynamicText) {
+            if (!hasDynamicOverlay) {
                 bmp.recycle()
                 overlayBitmap = null
                 overlayCanvas = null
@@ -1697,6 +1819,10 @@ object StudioExportEngine {
 
         private fun renderOverlayFrame(canvas: Canvas, w: Int, h: Int, globalTimeMs: Long) {
             canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+            if (hasEffectsPlan) {
+                val fxEval = EffectsMotionEngine.evaluate(state.activeEffectsPlan, globalTimeMs)
+                EffectsMotionEngine.drawEffectsCanvasOverlay(canvas, fxEval, w.toFloat(), h.toFloat())
+            }
 
             if (state.pipEnabled) {
                 val pad = max(12f, w * 0.025f)
@@ -1807,13 +1933,35 @@ object StudioExportEngine {
             GLES20.glUniform4f(GLES20.glGetUniformLocation(programId, "uHslL0"), adj.hslL[0], adj.hslL[1], adj.hslL[2], adj.hslL[3])
             GLES20.glUniform4f(GLES20.glGetUniformLocation(programId, "uHslL1"), adj.hslL[4], adj.hslL[5], adj.hslL[6], adj.hslL[7])
 
+            val fx = EffectsMotionEngine.evaluate(state.activeEffectsPlan, globalTimeMs)
+            val fxRad = (-fx.rotationDeg * PI / 180.0)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uFxScale"), fx.scale)
+            GLES20.glUniform2f(GLES20.glGetUniformLocation(programId, "uFxPan"), fx.panX * 2f, -fx.panY * 2f)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uFxRotCos"), cos(fxRad).toFloat())
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uFxRotSin"), sin(fxRad).toFloat())
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uAspect"), (width.toFloat() / height.coerceAtLeast(1).toFloat()).coerceIn(0.2f, 4f))
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uTime"), fx.timeSec)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uRgbSplit"), fx.rgbSplit)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uGlitch"), fx.glitch)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uRadialBlur"), max(fx.radialBlur, fx.motionBlur))
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uBloom"), fx.bloom)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uRipple"), fx.ripple)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uFade"), fx.fade)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uGrain"), fx.grain)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uTint"), fx.tint)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uBgBlur"), fx.bgBlur)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uSpotlight"), fx.darkSpotlight)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uNeonOutline"), fx.neonOutline)
+            GLES20.glUniform3f(GLES20.glGetUniformLocation(programId, "uNeonColor"), fx.neonR, fx.neonG, fx.neonB)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uSubjectGlow"), fx.subjectGlow)
+
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
             GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId)
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
 
             val ovBuf = overlayVertexBuffer
             if (overlayTextureId != 0 && overlayProgramId != 0 && ovBuf != null) {
-                if (hasDynamicText) {
+                if (hasDynamicOverlay) {
                     val bmp = overlayBitmap
                     val cvs = overlayCanvas
                     if (bmp != null && cvs != null && !bmp.isRecycled) {
