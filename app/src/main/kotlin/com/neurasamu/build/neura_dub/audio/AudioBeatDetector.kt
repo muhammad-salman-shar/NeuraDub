@@ -49,16 +49,18 @@ object AudioBeatDetector {
             spanMs = primaryAudio.effectiveDurationMs().coerceAtLeast(500L)
         } else if (primaryVideo != null) {
             val src = primaryVideo.playbackSourceString()
-            val isUri = src.startsWith("content://") || src.startsWith("file://")
-            peaks = WaveformPeakCache.getOrExtractPeaks(
-                context = context,
-                sourcePathOrUri = src,
-                isUri = isUri,
-                durationMs = primaryVideo.durationMs.coerceAtLeast(1000L),
-                binCount = targetBins
-            )
-            offsetStartMs = 0L
-            spanMs = primaryVideo.visibleDurationMs().coerceAtLeast(500L)
+            if (!src.isNullOrBlank()) {
+                val isUri = src.startsWith("content://") || src.startsWith("file://")
+                peaks = WaveformPeakCache.getOrExtractPeaks(
+                    context = context,
+                    sourcePathOrUri = src,
+                    isUri = isUri,
+                    durationMs = primaryVideo.durationMs.coerceAtLeast(1000L),
+                    binCount = targetBins
+                )
+                offsetStartMs = 0L
+                spanMs = primaryVideo.visibleDurationMs().coerceAtLeast(500L)
+            }
         }
 
         val detected = if (peaks.size >= 16) {
