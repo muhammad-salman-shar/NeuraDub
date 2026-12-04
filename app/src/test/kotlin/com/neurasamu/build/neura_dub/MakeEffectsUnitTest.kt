@@ -39,7 +39,7 @@ class MakeEffectsUnitTest {
 
     @Test
     fun sanitizerReturnsCleanFailureOnBrokenJson() {
-        val res = MakeEffectsSanitizer.parseAndSanitize("{ "schema_version": 1, "name": ")
+        val res = MakeEffectsSanitizer.parseAndSanitize("""{ "schema_version": 1, "name": """)
         assertTrue(res is SanitizeResult.Failure)
     }
 
