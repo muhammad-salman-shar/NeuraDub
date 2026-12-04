@@ -38,7 +38,6 @@ object MakeEffectsSanitizer {
     private val lenientJson = Json {
         ignoreUnknownKeys = true
         isLenient = true
-        allowTrailingComma = true
     }
 
     private val VALID_VISUAL_TYPES = setOf(
@@ -396,8 +395,7 @@ object MakeEffectsSanitizer {
         var s = raw.trim()
         if (s.isEmpty()) return null
         if (s.startsWith("```")) {
-            val firstNl = s.indexOf('
-')
+            val firstNl = s.indexOf('\n')
             if (firstNl != -1) s = s.substring(firstNl + 1)
             val endFence = s.lastIndexOf("```")
             if (endFence != -1) s = s.substring(0, endFence)
@@ -406,7 +404,7 @@ object MakeEffectsSanitizer {
         val start = s.indexOf('{')
         val end = s.lastIndexOf('}')
         if (start == -1 || end <= start) return null
-        return s.substring(start, end + 1)
+        return s.substring(start, end + 1).replace(Regex(",\\s*(?=[\\x7D\\]])"), "")
     }
 
     private fun normalizeToken(raw: String): String =

@@ -39,7 +39,7 @@ data class FrameEffectEval(
     val neonB: Float = 1f,
     val subjectGlow: Float = 0f,
     val flashAlpha: Float = 0f,
-    val flashColorArgb: Int = Color.WHITE,
+    val flashColorArgb: Int = 0xFFFFFFFF.toInt(),
     val lightLeak: Float = 0f,
     val lensFlare: Float = 0f,
     val lumaFade: Float = 0f,
@@ -218,7 +218,7 @@ object EffectsMotionEngine {
         var vhs = 0f
         var ripple = 0f
         var flashAlpha = 0f
-        var flashColor = Color.WHITE
+        var flashColor = 0xFFFFFFFF.toInt()
         var lensFlare = 0f
         var embers = 0f
         var dust = 0f
@@ -331,9 +331,9 @@ object EffectsMotionEngine {
         val neonOutline = if (sf.enabled) sf.neonOutline else 0f
         val subjectGlow = if (sf.enabled) sf.subjectGlow else 0f
         val nc = sf.neonColorHex.toInt()
-        val neonR = Color.red(nc) / 255f
-        val neonG = Color.green(nc) / 255f
-        val neonB = Color.blue(nc) / 255f
+        val neonR = ((nc ushr 16) and 0xFF) / 255f
+        val neonG = ((nc ushr 8) and 0xFF) / 255f
+        val neonB = (nc and 0xFF) / 255f
 
         return FrameEffectEval(
             hasAnyEffect = true,
