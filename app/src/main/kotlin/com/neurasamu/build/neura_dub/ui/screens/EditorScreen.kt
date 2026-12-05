@@ -227,7 +227,6 @@ fun EditorScreen(
     onSetAudioClipKeepPitch: (Boolean) -> Unit,
     onSetVideoClipSpeed: (Float) -> Unit,
     onSetVideoClipKeepPitch: (Boolean) -> Unit,
-    onSetVideoClipSmoothSlowMo: (Boolean) -> Unit = {},
     onApplyAudioPreset: (VoiceFxPreset) -> Unit,
     onUpdateSelectedAudioEqBand: (Int, Float) -> Unit,
     onResetSelectedAudioEq: () -> Unit,
@@ -1850,6 +1849,7 @@ private fun VideoToolDetailPanel(
     onResetCanvasFraming: () -> Unit,
     onSetVideoClipSpeed: (Float) -> Unit,
     onSetVideoClipKeepPitch: (Boolean) -> Unit,
+    onSetVideoClipSmoothSlowMo: (Boolean) -> Unit = {},
     onCloseToolDetail: () -> Unit,
     onCancelToolDetail: () -> Unit = onCloseToolDetail,
     onUpdateEdit: ((EditSnapshot) -> EditSnapshot) -> Unit

@@ -510,7 +510,7 @@ object MakeEffectsSanitizer {
         val start = s.indexOf('{')
         val end = s.lastIndexOf('}')
         if (start == -1 || end <= start) return null
-        return s.substring(start, end + 1).replace(Regex(",\s*(?=[\x7D\]])"), "")
+        return s.substring(start, end + 1).replace(Regex(",\\s*(?=[\\x7D\\]])"), "")
     }
 
     private fun normalizeToken(raw: String): String =
