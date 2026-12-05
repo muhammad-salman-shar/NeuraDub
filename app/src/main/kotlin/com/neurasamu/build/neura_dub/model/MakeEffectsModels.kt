@@ -204,7 +204,6 @@ data class EffectsAudioFxSpec(
 )
 
 @Serializable
-@Serializable
 data class EffectsTimelineOp(
     val op: String,
     val clipIndex: Int = 0,
@@ -220,6 +219,7 @@ data class EffectsTimelineOp(
     val muted: Boolean = false
 )
 
+@Serializable
 data class MakeEffectsSpec(
     val schemaVersion: Int = 2,
     val name: String = "Custom AI Effect",
