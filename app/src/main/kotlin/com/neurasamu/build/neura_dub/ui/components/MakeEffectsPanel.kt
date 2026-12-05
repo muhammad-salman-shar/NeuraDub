@@ -85,6 +85,7 @@ fun MakeEffectsBottomSheetContent(
     videoWidth: Int = 1080,
     videoHeight: Int = 1920,
     clipCount: Int = 1,
+    clipSummary: String = "",
     initialJsonCode: String,
     savedPresets: List<SavedEffectsPreset>,
     applyState: MakeEffectsUiState,
@@ -305,7 +306,8 @@ fun MakeEffectsBottomSheetContent(
                                         videoDurationMs = videoDurationMs,
                                         videoWidth = videoWidth,
                                         videoHeight = videoHeight,
-                                        clipCount = clipCount
+                                        clipCount = clipCount,
+                                        clipSummary = clipSummary
                                     )
                                     clipboard.setText(AnnotatedString(fullPrompt))
                                     copiedPromptId = card.id

@@ -65,6 +65,7 @@ fun SaMuDubAppRoot(
                 onStartProject = { mode, uri, title, dur, rec ->
                     viewModel.startNewProject(mode, uri, title, dur, rec)
                 },
+                onStartMultiMediaProject = viewModel::startNewProjectWithMedia,
                 onOpenDraft = viewModel::openExistingDraft,
                 onDeleteDraft = viewModel::deleteDraft
             )
@@ -94,6 +95,12 @@ fun SaMuDubAppRoot(
                 onDeleteEffectsPreset = viewModel::deleteEffectsPreset,
                 onClearEffectsApplyState = viewModel::clearEffectsApplyState,
                 onSetVideoClipSmoothSlowMo = viewModel::setVideoClipSmoothSlowMo,
+                onAppendMultiMediaClips = viewModel::appendMultipleMediaClips,
+                onSetPhotoDurationMs = viewModel::setPhotoClipDuration,
+                onApplyAllPhotoDurationMs = viewModel::applyDurationToAllPhotos,
+                onSetClipTransition = viewModel::setClipTransition,
+                onApplyAllClipTransitions = viewModel::applyTransitionToAllClips,
+                onExtractAudioFromExternalVideo = viewModel::extractAudioFromExternalVideoUri,
                 dockLevel = dockLevel,
                 activeVideoTool = activeVideoTool,
                 activeAudioTool = activeAudioTool,

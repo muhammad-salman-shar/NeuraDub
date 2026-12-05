@@ -78,7 +78,8 @@ object MakeEffectsPrompts {
         videoDurationMs: Long = 15_000L,
         videoWidth: Int = 1080,
         videoHeight: Int = 1920,
-        clipCount: Int = 1
+        clipCount: Int = 1,
+        clipSummary: String = ""
     ): String {
         val safeDurMs = videoDurationMs.coerceAtLeast(1000L)
         val durLabel = formatDurationLabel(safeDurMs)
@@ -90,12 +91,18 @@ USER VIDEO CONTEXT (IMPORTANT - DESIGN TIMINGS TO FIT THIS EXACT LENGTH):
 - Total Video Length: $durLabel ($safeDurMs ms) -> Keep all timestamps between 0 and $safeDurMs ms!
 - Resolution: $orientation
 - Video Clips on Timeline: $clipCount
-
+${if (clipSummary.isNotBlank()) "- Clip Breakdown: $clipSummary
+" else ""}
 GOAL STYLE: ${card.title}
 DIRECTION: ${card.styleDirection}
 
+SMART DIRECTOR WORKFLOW (IMPORTANT):
+1. First, review the user's video/photo clip length, speed, and any reference video they share. Give a short, simple 3-4 line **Quick Prep Guide** (in simple Hindi/Urdu/English) telling the user ONLY lightweight prep steps if needed: e.g., how many photos/clips to keep, what photo duration (0.1s-120s) to set, whether default video speed should be sped up or slowed down, or where to add a music beat track.
+2. Then immediately output ONE complete, valid NeuraDub v2 JSON code block inside ```json ... ``` that handles all beat-sync cuts, transitions, smooth slow-mo, shaders, collage/cutout reveals, and motion graphics automatically!
+
 OUTPUT RULES:
-- Return ONLY one valid JSON object (no extra explanation outside JSON unless asking a quick question for Custom Reference Cloner).
+- Always include "schema_version": 2 and "name" in the JSON block.
+- Do NOT ask the user to do heavy manual editing; put all heavy FX, beat sync, speed ramps, and transitions inside the JSON.
 - Always include "schema_version": 2 and "name".
 - Pace all cuts, keyframes, collage cards, cutout reveals, and transitions cleanly across 0..$safeDurMs ms.
 - Engine auto-clamps out-of-range values safely.

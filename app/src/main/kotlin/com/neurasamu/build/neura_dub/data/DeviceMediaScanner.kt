@@ -3,6 +3,7 @@ package com.neurasamu.build.neura_dub.data
 import android.content.ContentUris
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
@@ -19,10 +20,13 @@ data class DeviceMediaItem(
     val dateAddedSec: Long,
     val isVideo: Boolean,
     val width: Int = 1920,
-    val height: Int = 1080
+    val height: Int = 1080,
+    val isPhoto: Boolean = false
 )
 
 object DeviceMediaScanner {
+
+    const val DEFAULT_PHOTO_DURATION_MS: Long = 2_000L
 
     suspend fun loadAllDeviceVideos(context: Context): List<DeviceMediaItem> = withContext(Dispatchers.IO) {
         val list = mutableListOf<DeviceMediaItem>()
@@ -64,12 +68,89 @@ object DeviceMediaScanner {
                         MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
                         id
                     )
-                    list.add(DeviceMediaItem(id, contentUri, name, dur, size, dateAdded, isVideo = true, width = w, height = h))
+                    list.add(
+                        DeviceMediaItem(
+                            id = id,
+                            uri = contentUri,
+                            title = name,
+                            durationMs = dur,
+                            sizeBytes = size,
+                            dateAddedSec = dateAdded,
+                            isVideo = true,
+                            width = w,
+                            height = h,
+                            isPhoto = false
+                        )
+                    )
                 }
             }
         } catch (_: Exception) {
         }
         list
+    }
+
+    suspend fun loadAllDevicePhotos(context: Context): List<DeviceMediaItem> = withContext(Dispatchers.IO) {
+        val list = mutableListOf<DeviceMediaItem>()
+        val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
+        } else {
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        }
+        val projection = arrayOf(
+            MediaStore.Images.Media._ID,
+            MediaStore.Images.Media.DISPLAY_NAME,
+            MediaStore.Images.Media.SIZE,
+            MediaStore.Images.Media.DATE_ADDED,
+            MediaStore.Images.Media.WIDTH,
+            MediaStore.Images.Media.HEIGHT
+        )
+        val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} DESC"
+
+        try {
+            context.contentResolver.query(collection, projection, null, null, sortOrder)?.use { cursor ->
+                val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
+                val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
+                val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.SIZE)
+                val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_ADDED)
+                val wCol = cursor.getColumnIndex(MediaStore.Images.Media.WIDTH)
+                val hCol = cursor.getColumnIndex(MediaStore.Images.Media.HEIGHT)
+
+                while (cursor.moveToNext()) {
+                    val id = cursor.getLong(idCol)
+                    val name = cursor.getString(nameCol) ?: "Photo_$id.jpg"
+                    val size = cursor.getLong(sizeCol).coerceAtLeast(0L)
+                    val dateAdded = cursor.getLong(dateCol)
+                    val w = if (wCol >= 0) cursor.getInt(wCol).takeIf { it > 0 } ?: 1080 else 1080
+                    val h = if (hCol >= 0) cursor.getInt(hCol).takeIf { it > 0 } ?: 1920 else 1920
+                    val contentUri = ContentUris.withAppendedId(
+                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                        id
+                    )
+                    list.add(
+                        DeviceMediaItem(
+                            id = -id - 100_000_000L, // distinct ID namespace from video IDs
+                            uri = contentUri,
+                            title = name,
+                            durationMs = DEFAULT_PHOTO_DURATION_MS,
+                            sizeBytes = size,
+                            dateAddedSec = dateAdded,
+                            isVideo = false,
+                            width = w,
+                            height = h,
+                            isPhoto = true
+                        )
+                    )
+                }
+            }
+        } catch (_: Exception) {
+        }
+        list
+    }
+
+    suspend fun loadAllDeviceVisualMedia(context: Context): List<DeviceMediaItem> = withContext(Dispatchers.IO) {
+        val videos = loadAllDeviceVideos(context)
+        val photos = loadAllDevicePhotos(context)
+        (videos + photos).sortedByDescending { it.dateAddedSec }
     }
 
     suspend fun loadAllDeviceAudios(context: Context): List<DeviceMediaItem> = withContext(Dispatchers.IO) {
@@ -106,7 +187,7 @@ object DeviceMediaScanner {
                         MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
                         id
                     )
-                    list.add(DeviceMediaItem(id, contentUri, name, dur, size, dateAdded, isVideo = false))
+                    list.add(DeviceMediaItem(id, contentUri, name, dur, size, dateAdded, isVideo = false, isPhoto = false))
                 }
             }
         } catch (_: Exception) {
@@ -114,22 +195,25 @@ object DeviceMediaScanner {
         list
     }
 
-    suspend fun loadVideoThumbnail(context: Context, item: DeviceMediaItem): Bitmap? = withContext(Dispatchers.IO) {
-        if (!item.isVideo) return@withContext null
+    suspend fun loadVideoThumbnail(context: Context, uri: Uri): Bitmap? = withContext(Dispatchers.IO) {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                context.contentResolver.loadThumbnail(item.uri, Size(180, 180), null)
+                context.contentResolver.loadThumbnail(uri, Size(320, 320), null)
             } else {
-                @Suppress("DEPRECATION")
-                MediaStore.Video.Thumbnails.getThumbnail(
-                    context.contentResolver,
-                    item.id,
-                    MediaStore.Video.Thumbnails.MINI_KIND,
-                    null
-                )
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+                    BitmapFactory.decodeStream(stream, null, opts)
+                }
             }
         } catch (_: Exception) {
-            null
+            try {
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+                    BitmapFactory.decodeStream(stream, null, opts)
+                }
+            } catch (_: Exception) {
+                null
+            }
         }
     }
 }

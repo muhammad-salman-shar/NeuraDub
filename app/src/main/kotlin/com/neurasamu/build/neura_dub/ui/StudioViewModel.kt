@@ -2,6 +2,11 @@ package com.neurasamu.build.neura_dub.ui
 
 import android.content.Context
 import android.net.Uri
+import com.neurasamu.build.neura_dub.data.DeviceMediaItem
+import java.nio.ByteBuffer
+import android.media.MediaMuxer
+import android.media.MediaFormat
+import android.media.MediaExtractor
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.neurasamu.build.neura_dub.audio.MasterAudioMixerEngine
@@ -2690,5 +2695,275 @@ class StudioViewModel @Inject constructor(
         _activeProject.value = updated
         scheduleDebouncedDraftSave(updated)
         showBanner(if (enabled) "Smooth Slow-Mo enabled (blended export)" else "Smooth Slow-Mo off")
+    }
+
+    fun startNewProjectWithMedia(items: List<DeviceMediaItem>) {
+        if (items.isEmpty()) return
+        val first = items.first()
+        if (items.size == 1 && !first.isPhoto && !first.isVideo) {
+            startNewProject(ProjectMode.AUDIO_ONLY, first.uri, first.title, first.durationMs, false)
+            return
+        }
+        val clips = items.mapIndexed { idx, item ->
+            MediaMetadataHelper.takePersistableReadPermission(appContext, item.uri)
+            val isPhoto = item.isPhoto
+            val durMs = if (isPhoto) 2_000L else item.durationMs.coerceAtLeast(500L)
+            VideoClipItem(
+                id = UUID.randomUUID().toString(),
+                uriString = item.uri.toString(),
+                label = item.title.ifBlank { if (isPhoto) "Photo_${idx + 1}.jpg" else "Clip_${idx + 1}.mp4" },
+                durationMs = durMs,
+                width = item.width.coerceAtLeast(1),
+                height = item.height.coerceAtLeast(1),
+                isPhoto = isPhoto
+            )
+        }
+        val totalDur = clips.sumOf { it.visibleDurationMs() }.coerceAtLeast(1_000L)
+        val projectTitle = first.title.substringBeforeLast('.').ifBlank { "NeuraDub Edit" }
+        val project = StudioProject(
+            id = UUID.randomUUID().toString(),
+            title = projectTitle,
+            mode = ProjectMode.VIDEO,
+            mediaUri = first.uri.toString(),
+            durationMs = totalDur,
+            editState = EditSnapshot(videoClips = clips)
+        )
+        _activeProject.value = project
+        _undoStack.value = emptyList()
+        _redoStack.value = emptyList()
+        _selectedVideoClipId.value = clips.firstOrNull()?.id
+        _isVideoClipSelected.value = true
+        _selectedAudioClipId.value = null
+        _currentTimeMs.value = 0L
+        _isPlaying.value = false
+        _isExportScreenOpen.value = false
+        _dockLevel.value = DockLevel.VIDEO_TOOLS
+        _activeVideoTool.value = null
+        _activeAudioTool.value = null
+        scheduleDebouncedDraftSave(project)
+
+        val videoClipsOnly = clips.filter { !it.isPhoto && !it.uriString.isNullOrBlank() }
+        if (videoClipsOnly.isEmpty()) {
+            _perfTelemetry.value = _perfTelemetry.value.copy(isProxyReady = true, proxyProgress = 1f)
+            _isPlayerReady.value = true
+        } else {
+            videoClipsOnly.forEach { vc ->
+                vc.uriString?.let { u -> prepareProxyAndAudioCacheForClip(vc.id, Uri.parse(u)) }
+            }
+        }
+        val pCount = clips.count { it.isPhoto }
+        val vCount = clips.count { !it.isPhoto }
+        showBanner("Loaded ${clips.size} clip(s): ${vCount}V / ${pCount}P")
+    }
+
+    fun appendMultipleMediaClips(items: List<DeviceMediaItem>) {
+        val current = _activeProject.value ?: return
+        if (items.isEmpty()) return
+        val newClips = items.mapIndexed { idx, item ->
+            MediaMetadataHelper.takePersistableReadPermission(appContext, item.uri)
+            val isPhoto = item.isPhoto
+            val durMs = if (isPhoto) 2_000L else item.durationMs.coerceAtLeast(500L)
+            VideoClipItem(
+                id = UUID.randomUUID().toString(),
+                uriString = item.uri.toString(),
+                label = item.title.ifBlank { if (isPhoto) "Photo_${idx + 1}.jpg" else "Joined_${idx + 1}.mp4" },
+                durationMs = durMs,
+                width = item.width.coerceAtLeast(1),
+                height = item.height.coerceAtLeast(1),
+                isPhoto = isPhoto
+            )
+        }
+        val existing = current.effectiveVideoClips()
+        val updatedList = existing + newClips
+        val newTotalDur = updatedList.sumOf { it.visibleDurationMs() }.coerceAtLeast(1_000L)
+        updateEdit { it.copy(videoClips = updatedList) }
+        _selectedVideoClipId.value = newClips.first().id
+        _isVideoClipSelected.value = true
+        _activeProject.value = _activeProject.value?.copy(
+            durationMs = newTotalDur,
+            mediaUri = current.mediaUri ?: newClips.first().uriString
+        )
+        newClips.filter { !it.isPhoto && !it.uriString.isNullOrBlank() }.forEach { vc ->
+            vc.uriString?.let { u -> prepareProxyAndAudioCacheForClip(vc.id, Uri.parse(u)) }
+        }
+        showBanner("Added ${newClips.size} clip(s) to timeline")
+    }
+
+    fun setPhotoClipDuration(durationMs: Long) {
+        val current = _activeProject.value ?: return
+        val clamped = durationMs.coerceIn(100L, 120_000L)
+        val clips = current.effectiveVideoClips()
+        val targetId = _selectedVideoClipId.value ?: clips.firstOrNull { it.isPhoto }?.id ?: return
+        var changed = false
+        val updated = clips.map { c ->
+            if (c.id == targetId && c.isPhoto) {
+                changed = true
+                c.copy(
+                    durationMs = clamped,
+                    trimStartRatio = 0f,
+                    trimEndRatio = 1f,
+                    sourceMinRatio = 0f,
+                    sourceMaxRatio = 1f
+                )
+            } else c
+        }
+        if (!changed) return
+        val newTotalDur = updated.sumOf { it.visibleDurationMs() }.coerceAtLeast(100L)
+        val oldSnap = current.editState
+        val newSnap = oldSnap.copy(videoClips = updated)
+        val updatedProj = current.copy(durationMs = newTotalDur, editState = newSnap, updatedAt = System.currentTimeMillis())
+        _activeProject.value = updatedProj
+        scheduleDebouncedDraftSave(updatedProj)
+    }
+
+    fun applyDurationToAllPhotos(durationMs: Long) {
+        val current = _activeProject.value ?: return
+        val clamped = durationMs.coerceIn(100L, 120_000L)
+        val clips = current.effectiveVideoClips()
+        var photoCount = 0
+        val updated = clips.map { c ->
+            if (c.isPhoto) {
+                photoCount++
+                c.copy(
+                    durationMs = clamped,
+                    trimStartRatio = 0f,
+                    trimEndRatio = 1f,
+                    sourceMinRatio = 0f,
+                    sourceMaxRatio = 1f
+                )
+            } else c
+        }
+        if (photoCount == 0) {
+            showBanner("No photos on timeline to update")
+            return
+        }
+        val newTotalDur = updated.sumOf { it.visibleDurationMs() }.coerceAtLeast(100L)
+        val oldSnap = current.editState
+        _undoStack.value = (_undoStack.value + oldSnap).takeLast(40)
+        _redoStack.value = emptyList()
+        val newSnap = oldSnap.copy(videoClips = updated)
+        val updatedProj = current.copy(durationMs = newTotalDur, editState = newSnap, updatedAt = System.currentTimeMillis())
+        _activeProject.value = updatedProj
+        scheduleDebouncedDraftSave(updatedProj)
+        val secStr = String.format(java.util.Locale.US, "%.1fs", clamped / 1000f)
+        showBanner("Applied $secStr to all $photoCount photo(s)")
+    }
+
+    fun setClipTransition(clipIndex: Int, type: String, durationMs: Long) {
+        val current = _activeProject.value ?: return
+        val clips = current.effectiveVideoClips()
+        if (clipIndex !in 0 until clips.lastIndex) return
+        val cleanType = type.trim().lowercase().ifBlank { "none" }
+        val safeDur = durationMs.coerceIn(150L, 1200L)
+        val updated = clips.mapIndexed { idx, c ->
+            if (idx == clipIndex) c.copy(transitionOutType = cleanType, transitionOutDurationMs = safeDur) else c
+        }
+        updateEdit { it.copy(videoClips = updated) }
+    }
+
+    fun applyTransitionToAllClips(type: String, durationMs: Long) {
+        val current = _activeProject.value ?: return
+        val clips = current.effectiveVideoClips()
+        if (clips.size < 2) return
+        val cleanType = type.trim().lowercase().ifBlank { "none" }
+        val safeDur = durationMs.coerceIn(150L, 1200L)
+        val updated = clips.mapIndexed { idx, c ->
+            if (idx < clips.lastIndex) c.copy(transitionOutType = cleanType, transitionOutDurationMs = safeDur) else c
+        }
+        updateEdit { it.copy(videoClips = updated) }
+        showBanner("Applied transition to all ${clips.lastIndex} cut(s)")
+    }
+
+    fun extractAudioFromExternalVideoUri(videoUri: Uri) {
+        val current = _activeProject.value ?: return
+        _showAddMusicSheet.value = false
+        showBanner("Extracting audio from video...")
+        viewModelScope.launch(Dispatchers.IO) {
+            val outDir = File(appContext.cacheDir, "extracted_video_audio").apply { mkdirs() }
+            val outFile = File(outDir, "ext_audio_${System.currentTimeMillis()}.m4a")
+            var extractedDurMs = 0L
+            var success = false
+            val extractor = MediaExtractor()
+            var muxer: MediaMuxer? = null
+            try {
+                extractor.setDataSource(appContext, videoUri, null)
+                var audioTrackIdx = -1
+                var audioFmt: MediaFormat? = null
+                for (i in 0 until extractor.trackCount) {
+                    val fmt = extractor.getTrackFormat(i)
+                    val mime = fmt.getString(MediaFormat.KEY_MIME) ?: ""
+                    if (mime.startsWith("audio/")) {
+                        audioTrackIdx = i
+                        audioFmt = fmt
+                        break
+                    }
+                }
+                if (audioTrackIdx >= 0 && audioFmt != null) {
+                    extractor.selectTrack(audioTrackIdx)
+                    if (audioFmt.containsKey(MediaFormat.KEY_DURATION)) {
+                        extractedDurMs = (audioFmt.getLong(MediaFormat.KEY_DURATION) / 1000L).coerceAtLeast(500L)
+                    }
+                    muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+                    val outTrack = muxer.addTrack(audioFmt)
+                    muxer.start()
+                    val buf = ByteBuffer.allocate(256 * 1024)
+                    val info = android.media.MediaCodec.BufferInfo()
+                    while (true) {
+                        val size = extractor.readSampleData(buf, 0)
+                        if (size < 0) break
+                        info.offset = 0
+                        info.size = size
+                        info.presentationTimeUs = extractor.sampleTime.coerceAtLeast(0L)
+                        info.flags = extractor.sampleFlags
+                        muxer.writeSampleData(outTrack, buf, info)
+                        if (info.presentationTimeUs / 1000L > extractedDurMs) {
+                            extractedDurMs = info.presentationTimeUs / 1000L
+                        }
+                        extractor.advance()
+                    }
+                    success = outFile.exists() && outFile.length() > 512L
+                }
+            } catch (_: Exception) {
+                success = false
+            } finally {
+                try { muxer?.stop() } catch (_: Exception) {}
+                try { muxer?.release() } catch (_: Exception) {}
+                try { extractor.release() } catch (_: Exception) {}
+            }
+
+            withContext(Dispatchers.Main) {
+                if (!success) {
+                    showBanner("No audio track found in selected video")
+                    return@withContext
+                }
+                val title = MediaMetadataHelper.extractMediaInfo(
+                    context = appContext,
+                    uri = videoUri,
+                    fallbackName = "Extracted_Audio",
+                    fallbackDurationMs = extractedDurMs.coerceAtLeast(1000L)
+                ).first.substringBeforeLast('.').ifBlank { "Extracted Audio" }
+                val durMs = extractedDurMs.coerceAtLeast(1000L)
+                val latest = _activeProject.value ?: return@withContext
+                val startAtMs = _currentTimeMs.value.coerceAtLeast(0L)
+                val newAudioClip = AudioClipItem(
+                    id = UUID.randomUUID().toString(),
+                    kind = ClipKind.MUSIC,
+                    title = "$title (Audio)",
+                    sourcePathOrUri = outFile.absolutePath,
+                    isUri = false,
+                    startMs = startAtMs,
+                    durationMs = durMs,
+                    laneIndex = 0,
+                    enhanceEngineEnabled = false,
+                    waveformPeaks = MediaMetadataHelper.generateDefaultWaveformPeaks(1)
+                )
+                updateEdit { snap ->
+                    snap.copy(audioClips = snap.audioClips + newAudioClip)
+                }
+                _selectedAudioClipId.value = newAudioClip.id
+                _dockLevel.value = DockLevel.AUDIO_TOOLS
+                showBanner("Audio extracted: ${newAudioClip.title}")
+            }
+        }
     }
 }

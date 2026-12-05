@@ -42,6 +42,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.neurasamu.build.neura_dub.data.DeviceMediaItem
 import com.neurasamu.build.neura_dub.model.ProjectMode
 import com.neurasamu.build.neura_dub.model.StudioProject
 import com.neurasamu.build.neura_dub.ui.components.InAppMediaPickerWindow
@@ -68,6 +69,7 @@ fun HomeScreen(
     drafts: List<StudioProject>,
     statusBanner: String?,
     onStartProject: (ProjectMode, Uri?, String?, Long?, Boolean) -> Unit,
+    onStartMultiMediaProject: (List<DeviceMediaItem>) -> Unit = {},
     onOpenDraft: (StudioProject) -> Unit,
     onDeleteDraft: (String) -> Unit
 ) {
@@ -78,7 +80,7 @@ fun HomeScreen(
         val isVideo = activePicker == ProjectMode.VIDEO
         InAppMediaPickerWindow(
             isVideoMode = isVideo,
-            title = if (isVideo) "All Device Videos" else "All Device Audios & Record",
+            title = if (isVideo) "All Videos & Photos" else "All Device Audios & Record",
             showRecordVoiceButton = !isVideo,
             onDismiss = { pickerMode = null },
             onMediaSelected = { item ->
@@ -91,6 +93,12 @@ fun HomeScreen(
                     false
                 )
             },
+            onMultiMediaSelected = if (isVideo) {
+                { items ->
+                    pickerMode = null
+                    onStartMultiMediaProject(items)
+                }
+            } else null,
             onRecordVoiceClick = {
                 pickerMode = null
                 onStartProject(

@@ -156,7 +156,8 @@ fun InShotCenterTimeline(
     onEditTextClip: (String) -> Unit = {},
     onLiveTrimTextClipLeft: (String, Long) -> Unit = { _, _ -> },
     onLiveTrimTextClipRight: (String, Long) -> Unit = { _, _ -> },
-    onMoveTextClip: (String, Long, Int) -> Unit = { _, _, _ -> }
+    onMoveTextClip: (String, Long, Int) -> Unit = { _, _, _ -> },
+    onTapTransitionDot: (Int) -> Unit = {}
 ) {
     val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
@@ -1005,6 +1006,11 @@ fun InShotCenterTimeline(
                                 }
                             }
                         } else {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .fillMaxHeight()
+                            ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1055,6 +1061,39 @@ fun InShotCenterTimeline(
                                         )
                                     }
                                 }
+                            }
+                            if (clips.size > 1) {
+                                var seamCursorMs = 0L
+                                for (seamIdx in 0 until clips.lastIndex) {
+                                    val cItem = clips[seamIdx]
+                                    seamCursorMs += cItem.visibleDurationMs()
+                                    val seamXPx = (seamCursorMs / 1000f) * pxPerSec
+                                    val seamXDp = with(density) { seamXPx.toDp() }
+                                    val hasTrans = cItem.transitionOutType.isNotBlank() && cItem.transitionOutType != "none"
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.CenterStart)
+                                            .offset(x = (seamXDp - 11.dp).coerceAtLeast(0.dp))
+                                            .size(22.dp)
+                                            .clip(CircleShape)
+                                            .background(if (hasTrans) StudioCyan else Color(0xEE1F2430))
+                                            .border(
+                                                width = 1.5.dp,
+                                                color = if (hasTrans) Color.White else Color(0xCCFFFFFF),
+                                                shape = CircleShape
+                                            )
+                                            .clickable { onTapTransitionDot(seamIdx) },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(if (hasTrans) 7.dp else 5.dp)
+                                                .clip(CircleShape)
+                                                .background(if (hasTrans) Color(0xFF0A0E14) else Color.White)
+                                        )
+                                    }
+                                }
+                            }
                             }
                         }
 

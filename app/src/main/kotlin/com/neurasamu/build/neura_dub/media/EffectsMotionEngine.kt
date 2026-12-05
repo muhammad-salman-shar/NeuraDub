@@ -6,6 +6,8 @@ import android.graphics.Paint
 import android.graphics.RadialGradient
 import android.graphics.Shader
 import com.neurasamu.build.neura_dub.model.CompiledEffectsPlan
+import com.neurasamu.build.neura_dub.model.EffectsTransitionItem
+import com.neurasamu.build.neura_dub.model.VideoClipItem
 import com.neurasamu.build.neura_dub.model.EffectsSpeedRampPoint
 import kotlin.math.PI
 import kotlin.math.abs
@@ -126,6 +128,41 @@ object EffectsMotionEngine {
             }
         }
         return 1.0f
+    }
+
+
+    fun mergeClipTransitions(
+        plan: CompiledEffectsPlan?,
+        clips: List<VideoClipItem>
+    ): CompiledEffectsPlan? {
+        if (clips.size < 2) return plan
+        val clipTransitions = mutableListOf<EffectsTransitionItem>()
+        var cursorMs = 0L
+        for (i in 0 until clips.size - 1) {
+            val clip = clips[i]
+            cursorMs += clip.visibleDurationMs()
+            val tType = clip.transitionOutType.trim().lowercase()
+            if (tType.isNotEmpty() && tType != "none") {
+                clipTransitions += EffectsTransitionItem(
+                    type = tType,
+                    atMs = cursorMs,
+                    durationMs = clip.transitionOutDurationMs.coerceIn(120L, 1500L),
+                    intensity = 0.88f
+                )
+            }
+        }
+        if (clipTransitions.isEmpty()) return plan
+        return (plan ?: CompiledEffectsPlan(name = "Clip Transitions")).copy(
+            transitions = (plan?.transitions.orEmpty() + clipTransitions)
+        )
+    }
+
+    fun evaluateForTimeline(
+        plan: CompiledEffectsPlan?,
+        clips: List<VideoClipItem>,
+        timeMs: Long
+    ): FrameEffectEval {
+        return evaluate(mergeClipTransitions(plan, clips), timeMs)
     }
 
     fun evaluate(plan: CompiledEffectsPlan?, timeMs: Long): FrameEffectEval {

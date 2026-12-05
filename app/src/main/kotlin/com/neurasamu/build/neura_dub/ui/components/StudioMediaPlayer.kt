@@ -29,6 +29,13 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.foundation.Image
+import android.graphics.BitmapFactory
+import android.graphics.Bitmap
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asComposeRenderEffect
@@ -201,6 +208,8 @@ fun StudioVideoSurfacePlayer(
     var surfaceReady by remember { mutableStateOf<Surface?>(null) }
     var nativeVideoWidth by remember(activeClip.id) { mutableIntStateOf(activeClip.width.coerceAtLeast(1)) }
     var nativeVideoHeight by remember(activeClip.id) { mutableIntStateOf(activeClip.height.coerceAtLeast(1)) }
+    val isPhotoClip = activeClip.isPhoto
+    var photoBitmap by remember(activeClip.id, activeClip.uriString) { mutableStateOf<Bitmap?>(null) }
 
     val latestIsPlaying by rememberUpdatedState(isPlaying)
     val latestEditState by rememberUpdatedState(editState)
@@ -219,9 +228,66 @@ fun StudioVideoSurfacePlayer(
     val latestOnMeta by rememberUpdatedState(onClipMetadataResolved)
     val latestOnTransform by rememberUpdatedState(onCanvasGestureTransform)
 
-    DisposableEffect(activeSource, surfaceReady) {
+    LaunchedEffect(activeClip.id, activeClip.uriString, isPhotoClip) {
+        if (!isPhotoClip) {
+            photoBitmap = null
+            return@LaunchedEffect
+        }
+        val uriStr = activeClip.uriString
+        val loaded = withContext(Dispatchers.IO) {
+            if (uriStr.isNullOrBlank()) null
+            else try {
+                val optsBounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                context.contentResolver.openInputStream(Uri.parse(uriStr))?.use {
+                    BitmapFactory.decodeStream(it, null, optsBounds)
+                }
+                val longest = maxOf(optsBounds.outWidth, optsBounds.outHeight).coerceAtLeast(1)
+                val sample = (longest / 1440).coerceAtLeast(1)
+                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                context.contentResolver.openInputStream(Uri.parse(uriStr))?.use {
+                    BitmapFactory.decodeStream(it, null, opts)
+                }
+            } catch (_: Exception) {
+                null
+            }
+        }
+        photoBitmap = loaded
+        if (loaded != null) {
+            nativeVideoWidth = loaded.width.coerceAtLeast(1)
+            nativeVideoHeight = loaded.height.coerceAtLeast(1)
+            latestOnMeta(activeClip.id, activeClip.durationMs.coerceAtLeast(100L), loaded.width, loaded.height)
+        }
+        isPrepared = true
+        latestOnReady(true)
+    }
+
+    LaunchedEffect(isPlaying, isPhotoClip, activeClip.id, clipStartGlobalMs, activeClip.durationMs, activeClip.trimStartRatio, activeClip.trimEndRatio, clipSpeed) {
+        if (!isPlaying || !isPhotoClip) return@LaunchedEffect
+        val clipVisDur = activeClip.visibleDurationMs().coerceAtLeast(100L)
+        val clipEndGlobal = clipStartGlobalMs + clipVisDur
+        var lastNs = System.nanoTime()
+        while (latestIsPlaying && isPhotoClip) {
+            kotlinx.coroutines.delay(16L)
+            val nowNs = System.nanoTime()
+            val dtMs = ((nowNs - lastNs) / 1_000_000L).coerceIn(1L, 80L)
+            lastNs = nowNs
+            val curGlobal = getCurrentGlobalTimeMs()
+            val nextGlobal = (curGlobal + dtMs).coerceIn(clipStartGlobalMs, clipEndGlobal)
+            latestOnFrameTime(nextGlobal)
+            if (nextGlobal >= clipEndGlobal) {
+                if (latestSafeIndex < latestClips.lastIndex) {
+                    latestOnAdvance(latestSafeIndex + 1)
+                } else {
+                    latestOnCompleted()
+                }
+                break
+            }
+        }
+    }
+
+    DisposableEffect(activeSource, surfaceReady, isPhotoClip) {
         val surface = surfaceReady
-        if (activeSource.isNullOrBlank() || surface == null || !surface.isValid) {
+        if (isPhotoClip || activeSource.isNullOrBlank() || surface == null || !surface.isValid) {
             onDispose { }
         } else {
             val loadStartMs = System.currentTimeMillis()
@@ -439,7 +505,7 @@ fun StudioVideoSurfacePlayer(
 
         val liveTimeMs = currentTimeMsState?.collectAsState()?.value ?: getCurrentGlobalTimeMs()
         val fxEval = if (!bypassColorAdjust) {
-            EffectsMotionEngine.evaluate(editState.activeEffectsPlan, liveTimeMs)
+            EffectsMotionEngine.evaluateForTimeline(editState.activeEffectsPlan, clips, liveTimeMs)
         } else {
             EffectsMotionEngine.NEUTRAL
         }
@@ -449,99 +515,114 @@ fun StudioVideoSurfacePlayer(
         val transX = (editState.canvasPanX + fxEval.panX).coerceIn(-1.8f, 1.8f) * boxWpx
         val transY = (editState.canvasPanY + fxEval.panY).coerceIn(-1.8f, 1.8f) * boxHpx
 
-        AndroidView(
-            modifier = Modifier
-                .fillMaxSize()
-                .pointerInput(boxWpx, boxHpx) {
-                    detectTransformGestures { _, pan, zoomChange, _ ->
-                        val nextZoom = (latestEditState.canvasZoom * zoomChange).coerceIn(0.1f, 4.0f)
-                        val nextPanX = (latestEditState.canvasPanX + (pan.x / boxWpx)).coerceIn(-1.2f, 1.2f)
-                        val nextPanY = (latestEditState.canvasPanY + (pan.y / boxHpx)).coerceIn(-1.2f, 1.2f)
-                        latestOnTransform(nextZoom, nextPanX, nextPanY)
-                    }
+        val stageModifier = Modifier
+            .fillMaxSize()
+            .pointerInput(boxWpx, boxHpx) {
+                detectTransformGestures { _, pan, zoomChange, _ ->
+                    val nextZoom = (latestEditState.canvasZoom * zoomChange).coerceIn(0.1f, 4.0f)
+                    val nextPanX = (latestEditState.canvasPanX + (pan.x / boxWpx)).coerceIn(-1.2f, 1.2f)
+                    val nextPanY = (latestEditState.canvasPanY + (pan.y / boxHpx)).coerceIn(-1.2f, 1.2f)
+                    latestOnTransform(nextZoom, nextPanX, nextPanY)
                 }
-                .graphicsLayer {
-                    scaleX = finalScaleX * (if (editState.flipHorizontal) -1f else 1f)
-                    scaleY = finalScaleY
-                    translationX = transX
-                    translationY = transY
-                    rotationZ = editState.rotationDeg.toFloat() + fxEval.rotationDeg
-                    rotationX = fxEval.tiltDeg
+            }
+            .graphicsLayer {
+                scaleX = finalScaleX * (if (editState.flipHorizontal) -1f else 1f)
+                scaleY = finalScaleY
+                translationX = transX
+                translationY = transY
+                rotationZ = editState.rotationDeg.toFloat() + fxEval.rotationDeg
+                rotationX = fxEval.tiltDeg
 
-                    val adj = VideoAdjustEngine.resolve(editState)
-                    val applyAdjust = !bypassColorAdjust && !adj.isNeutral()
-                    val applyProFx = !bypassColorAdjust && fxEval.hasShaderFx()
-                    if ((applyAdjust || applyProFx) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        renderEffect = try {
-                            val sh = if (applyProFx) {
-                                RuntimeShader(EffectsMotionEngine.AGSL_PRO_EFFECTS_SHADER).apply {
-                                    setFloatUniform("uResolution", boxWpx, boxHpx)
-                                    setFloatUniform("uTime", fxEval.timeSec)
-                                    setFloatUniform("uBrightness", adj.brightness)
-                                    setFloatUniform("uContrast", adj.contrast)
-                                    setFloatUniform("uWarmth", adj.warmth)
-                                    setFloatUniform("uSaturation", adj.saturation)
-                                    setFloatUniform("uHighlight", adj.highlight)
-                                    setFloatUniform("uShadow", adj.shadow)
-                                    setFloatUniform("uVignette", adj.vignette)
-                                    setFloatUniform("uSharpen", adj.sharpness)
-                                    setFloatUniform("uRgbSplit", fxEval.rgbSplit)
-                                    setFloatUniform("uGlitch", fxEval.glitch)
-                                    setFloatUniform("uRadialBlur", maxOf(fxEval.radialBlur, fxEval.motionBlur))
-                                    setFloatUniform("uDefocus", fxEval.defocus)
-                                    setFloatUniform("uInvert", fxEval.invertFlash)
-                                    setFloatUniform("uGhostEcho", fxEval.ghostEcho)
-                                    setFloatUniform("uStretch", fxEval.stretchReveal)
-                                    setFloatUniform("uCrtBars", fxEval.crtBars)
-                                    setFloatUniform("uToonShade", fxEval.toonShade)
-                                    setFloatUniform("uBloom", fxEval.bloom)
-                                    setFloatUniform("uRipple", fxEval.ripple)
-                                    setFloatUniform("uFade", fxEval.fade)
-                                    setFloatUniform("uGrain", fxEval.grain)
-                                    setFloatUniform("uTint", fxEval.tint)
-                                    setFloatUniform("uBgBlur", fxEval.bgBlur)
-                                    setFloatUniform("uSpotlight", fxEval.darkSpotlight)
-                                    setFloatUniform("uNeonOutline", fxEval.neonOutline)
-                                    setFloatUniform("uNeonColor", fxEval.neonR, fxEval.neonG, fxEval.neonB)
-                                    setFloatUniform("uSubjectGlow", fxEval.subjectGlow)
-                                }
-                            } else {
-                                RuntimeShader(VideoAdjustEngine.AGSL_ADJUST_SHADER).apply {
-                                    setFloatUniform("uResolution", boxWpx, boxHpx)
-                                    setFloatUniform("uBrightness", adj.brightness)
-                                    setFloatUniform("uContrast", adj.contrast)
-                                    setFloatUniform("uWarmth", adj.warmth)
-                                    setFloatUniform("uSaturation", adj.saturation)
-                                    setFloatUniform("uHighlight", adj.highlight)
-                                    setFloatUniform("uShadow", adj.shadow)
-                                    setFloatUniform("uVignette", adj.vignette)
-                                    setFloatUniform("uSharpen", adj.sharpness)
-                                    setFloatUniform("uHslH0", adj.hslH[0], adj.hslH[1], adj.hslH[2], adj.hslH[3])
-                                    setFloatUniform("uHslH1", adj.hslH[4], adj.hslH[5], adj.hslH[6], adj.hslH[7])
-                                    setFloatUniform("uHslS0", adj.hslS[0], adj.hslS[1], adj.hslS[2], adj.hslS[3])
-                                    setFloatUniform("uHslS1", adj.hslS[4], adj.hslS[5], adj.hslS[6], adj.hslS[7])
-                                    setFloatUniform("uHslL0", adj.hslL[0], adj.hslL[1], adj.hslL[2], adj.hslL[3])
-                                    setFloatUniform("uHslL1", adj.hslL[4], adj.hslL[5], adj.hslL[6], adj.hslL[7])
-                                }
+                val adj = VideoAdjustEngine.resolve(editState)
+                val applyAdjust = !bypassColorAdjust && !adj.isNeutral()
+                val applyProFx = !bypassColorAdjust && fxEval.hasShaderFx()
+                if ((applyAdjust || applyProFx) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    renderEffect = try {
+                        val sh = if (applyProFx) {
+                            RuntimeShader(EffectsMotionEngine.AGSL_PRO_EFFECTS_SHADER).apply {
+                                setFloatUniform("uResolution", boxWpx, boxHpx)
+                                setFloatUniform("uTime", fxEval.timeSec)
+                                setFloatUniform("uBrightness", adj.brightness)
+                                setFloatUniform("uContrast", adj.contrast)
+                                setFloatUniform("uWarmth", adj.warmth)
+                                setFloatUniform("uSaturation", adj.saturation)
+                                setFloatUniform("uHighlight", adj.highlight)
+                                setFloatUniform("uShadow", adj.shadow)
+                                setFloatUniform("uVignette", adj.vignette)
+                                setFloatUniform("uSharpen", adj.sharpness)
+                                setFloatUniform("uRgbSplit", fxEval.rgbSplit)
+                                setFloatUniform("uGlitch", fxEval.glitch)
+                                setFloatUniform("uRadialBlur", maxOf(fxEval.radialBlur, fxEval.motionBlur))
+                                setFloatUniform("uDefocus", fxEval.defocus)
+                                setFloatUniform("uInvert", fxEval.invertFlash)
+                                setFloatUniform("uGhostEcho", fxEval.ghostEcho)
+                                setFloatUniform("uStretch", fxEval.stretchReveal)
+                                setFloatUniform("uCrtBars", fxEval.crtBars)
+                                setFloatUniform("uToonShade", fxEval.toonShade)
+                                setFloatUniform("uBloom", fxEval.bloom)
+                                setFloatUniform("uRipple", fxEval.ripple)
+                                setFloatUniform("uFade", fxEval.fade)
+                                setFloatUniform("uGrain", fxEval.grain)
+                                setFloatUniform("uTint", fxEval.tint)
+                                setFloatUniform("uBgBlur", fxEval.bgBlur)
+                                setFloatUniform("uSpotlight", fxEval.darkSpotlight)
+                                setFloatUniform("uNeonOutline", fxEval.neonOutline)
+                                setFloatUniform("uNeonColor", fxEval.neonR, fxEval.neonG, fxEval.neonB)
+                                setFloatUniform("uSubjectGlow", fxEval.subjectGlow)
                             }
-                            RenderEffect
-                                .createRuntimeShaderEffect(sh, "content")
-                                .asComposeRenderEffect()
-                        } catch (_: Exception) {
-                            val cm = VideoAdjustEngine.buildFallbackColorMatrix(adj)
-                            RenderEffect
-                                .createColorFilterEffect(ColorMatrixColorFilter(cm))
-                                .asComposeRenderEffect()
+                        } else {
+                            RuntimeShader(VideoAdjustEngine.AGSL_ADJUST_SHADER).apply {
+                                setFloatUniform("uResolution", boxWpx, boxHpx)
+                                setFloatUniform("uBrightness", adj.brightness)
+                                setFloatUniform("uContrast", adj.contrast)
+                                setFloatUniform("uWarmth", adj.warmth)
+                                setFloatUniform("uSaturation", adj.saturation)
+                                setFloatUniform("uHighlight", adj.highlight)
+                                setFloatUniform("uShadow", adj.shadow)
+                                setFloatUniform("uVignette", adj.vignette)
+                                setFloatUniform("uSharpen", adj.sharpness)
+                                setFloatUniform("uHslH0", adj.hslH[0], adj.hslH[1], adj.hslH[2], adj.hslH[3])
+                                setFloatUniform("uHslH1", adj.hslH[4], adj.hslH[5], adj.hslH[6], adj.hslH[7])
+                                setFloatUniform("uHslS0", adj.hslS[0], adj.hslS[1], adj.hslS[2], adj.hslS[3])
+                                setFloatUniform("uHslS1", adj.hslS[4], adj.hslS[5], adj.hslS[6], adj.hslS[7])
+                                setFloatUniform("uHslL0", adj.hslL[0], adj.hslL[1], adj.hslL[2], adj.hslL[3])
+                                setFloatUniform("uHslL1", adj.hslL[4], adj.hslL[5], adj.hslL[6], adj.hslL[7])
+                            }
                         }
-                    } else if (applyAdjust && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        RenderEffect
+                            .createRuntimeShaderEffect(sh, "content")
+                            .asComposeRenderEffect()
+                    } catch (_: Exception) {
                         val cm = VideoAdjustEngine.buildFallbackColorMatrix(adj)
-                        renderEffect = RenderEffect
+                        RenderEffect
                             .createColorFilterEffect(ColorMatrixColorFilter(cm))
                             .asComposeRenderEffect()
-                    } else {
-                        renderEffect = null
                     }
-                },
+                } else if (applyAdjust && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    val cm = VideoAdjustEngine.buildFallbackColorMatrix(adj)
+                    renderEffect = RenderEffect
+                        .createColorFilterEffect(ColorMatrixColorFilter(cm))
+                        .asComposeRenderEffect()
+                } else {
+                    renderEffect = null
+                }
+            }
+
+        if (isPhotoClip) {
+            val bmp = photoBitmap
+            if (bmp != null) {
+                Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = activeClip.label,
+                    contentScale = ContentScale.FillBounds,
+                    modifier = stageModifier
+                )
+            } else {
+                Box(modifier = stageModifier.background(Color.Black))
+            }
+        } else {
+            AndroidView(
+                modifier = stageModifier,
             factory = { ctx ->
                 TextureView(ctx).apply {
                     isOpaque = false
@@ -574,6 +655,7 @@ fun StudioVideoSurfacePlayer(
                 }
             }
         )
+        }
         if (!bypassColorAdjust && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
             val adjVig = VideoAdjustEngine.resolve(editState).vignette
             if (adjVig > 0.01f) {

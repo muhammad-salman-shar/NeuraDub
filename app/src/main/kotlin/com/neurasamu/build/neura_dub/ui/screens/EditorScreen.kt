@@ -113,6 +113,9 @@ import com.neurasamu.build.neura_dub.model.StudioProject
 import com.neurasamu.build.neura_dub.model.VideoClipItem
 import com.neurasamu.build.neura_dub.model.VideoTool
 import com.neurasamu.build.neura_dub.ui.components.AddMusicBottomSheet
+import com.neurasamu.build.neura_dub.ui.components.PhotoDurationPanel
+import com.neurasamu.build.neura_dub.ui.components.ClipTransitionSheetContent
+import com.neurasamu.build.neura_dub.data.DeviceMediaItem
 import com.neurasamu.build.neura_dub.ui.components.AudioEditSheet
 import com.neurasamu.build.neura_dub.ui.components.ClipVolumeBottomSheet
 import com.neurasamu.build.neura_dub.ui.components.ClipSpeedBottomSheet
@@ -159,6 +162,12 @@ fun EditorScreen(
     onDeleteEffectsPreset: (String) -> Unit = {},
     onClearEffectsApplyState: () -> Unit = {},
     onSetVideoClipSmoothSlowMo: (Boolean) -> Unit = {},
+    onAppendMultiMediaClips: (List<DeviceMediaItem>) -> Unit = {},
+    onSetPhotoDurationMs: (Long) -> Unit = {},
+    onApplyAllPhotoDurationMs: (Long) -> Unit = {},
+    onSetClipTransition: (Int, String, Long) -> Unit = { _, _, _ -> },
+    onApplyAllClipTransitions: (String, Long) -> Unit = { _, _ -> },
+    onExtractAudioFromExternalVideo: (Uri) -> Unit = {},
     dockLevel: DockLevel,
     activeVideoTool: VideoTool?,
     activeAudioTool: AudioTool?,
@@ -310,12 +319,18 @@ fun EditorScreen(
     if (showJoinVideoPicker) {
         InAppMediaPickerWindow(
             isVideoMode = true,
-            title = "Join Another Video",
+            title = "Add Videos & Photos",
             showRecordVoiceButton = false,
+            allowMultiSelect = true,
+            confirmButtonLabel = "Add",
             onDismiss = { showJoinVideoPicker = false },
             onMediaSelected = { item ->
                 showJoinVideoPicker = false
-                onAppendVideoClip(item.uri, item.title, item.durationMs)
+                onAppendMultiMediaClips(listOf(item))
+            },
+            onMultiMediaSelected = { items ->
+                showJoinVideoPicker = false
+                onAppendMultiMediaClips(items)
             },
             onRecordVoiceClick = {}
         )
@@ -344,6 +359,7 @@ fun EditorScreen(
     val canPlayNow = perfTelemetry.isProxyReady && isPlayerReady && !isDspCacheRendering
     var isCompareOriginalHeld by remember { mutableStateOf(false) }
     var isWatermarkEditorOpen by remember { mutableStateOf(false) }
+    var activeTransitionDotIndex by remember { mutableStateOf<Int?>(null) }
     val isFilterAdjustMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.FILTER
     val isTextToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.TEXT
     var selectedTextClipId by remember { mutableStateOf<String?>(null) }
@@ -425,6 +441,7 @@ fun EditorScreen(
                 bypassColorAdjust = isCompareOriginalHeld,
                 isTextToolMode = isTextToolMode,
                 selectedTextClipId = selectedTextClipId,
+                onTapTransitionDot = { seamIdx -> activeTransitionDotIndex = seamIdx },
                 onSelectTextClip = { id -> selectedTextClipId = id },
                 onEditTextClip = { id ->
                     selectedTextClipId = id
@@ -633,6 +650,8 @@ fun EditorScreen(
                     onSetVideoClipSpeed = onSetVideoClipSpeed,
                     onSetVideoClipKeepPitch = onSetVideoClipKeepPitch,
             onSetVideoClipSmoothSlowMo = onSetVideoClipSmoothSlowMo,
+            onSetPhotoDurationMs = onSetPhotoDurationMs,
+            onApplyAllPhotoDurationMs = onApplyAllPhotoDurationMs,
                     onApplyAudioPreset = onApplyAudioPreset,
                     onUpdateSelectedAudioEqBand = onUpdateSelectedAudioEqBand,
                     onResetSelectedAudioEq = onResetSelectedAudioEq,
@@ -730,6 +749,12 @@ fun EditorScreen(
                 videoWidth = project.effectiveVideoClips().firstOrNull()?.width ?: 1080,
                 videoHeight = project.effectiveVideoClips().firstOrNull()?.height ?: 1920,
                 clipCount = project.effectiveVideoClips().size.coerceAtLeast(1),
+                clipSummary = project.effectiveVideoClips().mapIndexed { i, c ->
+                    val kind = if (c.isPhoto) "Photo" else "Video"
+                    val sec = String.format(java.util.Locale.US, "%.1fs", c.visibleDurationMs() / 1000f)
+                    val spd = String.format(java.util.Locale.US, "%.2fx", c.speed)
+                    "#${i + 1} $kind ($sec, $spd)"
+                }.joinToString(", "),
                 initialJsonCode = project.editState.activeEffectsJson,
                 savedPresets = savedEffectsPresets,
                 applyState = effectsApplyState,
@@ -747,9 +772,33 @@ fun EditorScreen(
         AddMusicBottomSheet(
             libraryItems = musicLibrary,
             onBrowseAudioPicked = onBrowseMusicPicked,
+            onExtractAudioFromVideo = onExtractAudioFromExternalVideo,
             onUseMusicItem = onUseMusicLibraryItem,
             onDismiss = onCloseAddMusicSheet
         )
+    }
+
+    val transitionIdx = activeTransitionDotIndex
+    if (transitionIdx != null && transitionIdx in 0 until effectiveClips.lastIndex) {
+        val seamClip = effectiveClips[transitionIdx]
+        ModalBottomSheet(
+            onDismissRequest = { activeTransitionDotIndex = null },
+            containerColor = StudioSurfaceElevated
+        ) {
+            ClipTransitionSheetContent(
+                clipIndex = transitionIdx,
+                currentType = seamClip.transitionOutType,
+                currentDurationMs = seamClip.transitionOutDurationMs,
+                onSelectTransition = { tType, tDur ->
+                    onSetClipTransition(transitionIdx, tType, tDur)
+                },
+                onApplyAllTransitions = { tType, tDur ->
+                    onApplyAllClipTransitions(tType, tDur)
+                    activeTransitionDotIndex = null
+                },
+                onClose = { activeTransitionDotIndex = null }
+            )
+        }
     }
 
     if (showExitDialog) {
@@ -1553,6 +1602,8 @@ private fun StudioToolsRibbon(
     onSetVideoClipSpeed: (Float) -> Unit,
     onSetVideoClipKeepPitch: (Boolean) -> Unit,
     onSetVideoClipSmoothSlowMo: (Boolean) -> Unit = {},
+    onSetPhotoDurationMs: (Long) -> Unit = {},
+    onApplyAllPhotoDurationMs: (Long) -> Unit = {},
     onApplyAudioPreset: (VoiceFxPreset) -> Unit,
     onUpdateSelectedAudioEqBand: (Int, Float) -> Unit,
     onResetSelectedAudioEq: () -> Unit,
@@ -1913,6 +1964,23 @@ private fun VideoToolDetailPanel(
                     onKeepPitchToggle = onSetVideoClipKeepPitch,
                     onSmoothSlowMoToggle = onSetVideoClipSmoothSlowMo,
                     onConfirm = onCloseToolDetail
+                )
+            }
+
+            VideoTool.DURATION -> {
+                val photoCount = clips.count { it.isPhoto }
+                BottomToolActionHeader(
+                    title = "Photo Duration",
+                    onCancel = onCancelToolDetail,
+                    onConfirm = onCloseToolDetail
+                )
+                PhotoDurationPanel(
+                    clipLabel = activeVideoClip?.label ?: "No Clip",
+                    isPhoto = activeVideoClip?.isPhoto == true,
+                    durationMs = activeVideoClip?.visibleDurationMs() ?: 2_000L,
+                    photoCount = photoCount,
+                    onDurationChangeMs = onSetPhotoDurationMs,
+                    onApplyAllPhotosMs = onApplyAllPhotoDurationMs
                 )
             }
 
@@ -2397,6 +2465,7 @@ private fun videoToolIcon(tool: VideoTool): ImageVector = when (tool) {
     VideoTool.MAKE_EFFECTS -> StudioIcons.SparklesMagic
     VideoTool.PIP -> StudioIcons.LayersPip
     VideoTool.SPEED -> StudioIcons.SpeedGauge
+    VideoTool.DURATION -> StudioIcons.SpeedGauge
     VideoTool.SPLIT -> StudioIcons.Scissors
     VideoTool.DELETE -> StudioIcons.Trash
 }

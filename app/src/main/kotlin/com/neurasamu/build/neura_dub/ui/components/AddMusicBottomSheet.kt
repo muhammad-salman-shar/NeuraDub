@@ -92,6 +92,7 @@ private data class UnifiedAudioRow(
 fun AddMusicBottomSheet(
     libraryItems: List<MusicLibraryItem>,
     onBrowseAudioPicked: (Uri) -> Unit,
+    onExtractAudioFromVideo: (Uri) -> Unit = {},
     onUseMusicItem: (MusicLibraryItem) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -269,6 +270,15 @@ fun AddMusicBottomSheet(
         }
     }
 
+    val videoExtractLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            stopAndReleasePreview()
+            onExtractAudioFromVideo(uri)
+        }
+    }
+
     ModalBottomSheet(
         onDismissRequest = {
             stopAndReleasePreview()
@@ -308,31 +318,49 @@ fun AddMusicBottomSheet(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Device Audio (${allRows.size}) • Tap row to preview, tap Use to add",
+                        text = "Device Audio (${allRows.size}) | Tap row to preview, tap Use to add",
                         style = MaterialTheme.typography.labelSmall,
                         color = TextSecondary
                     )
                 }
 
-                Button(
-                    onClick = { audioPickerLauncher.launch(arrayOf("audio/*")) },
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = StudioCyan),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = StudioIcons.Folder,
-                        contentDescription = "Browse Files",
-                        tint = StudioBg,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "Browse",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = StudioBg,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Button(
+                        onClick = { videoExtractLauncher.launch(arrayOf("video/*")) },
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7C3AED)),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp)
+                    ) {
+                        Text(
+                            text = "Extract",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Button(
+                        onClick = { audioPickerLauncher.launch(arrayOf("audio/*")) },
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = StudioCyan),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp)
+                    ) {
+                        Icon(
+                            imageVector = StudioIcons.Folder,
+                            contentDescription = "Browse Files",
+                            tint = StudioBg,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Browse",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = StudioBg,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
 
@@ -435,7 +463,7 @@ fun AddMusicBottomSheet(
                         val durSec = (row.durationMs / 1000L).coerceAtLeast(1L)
                         val durLabel = String.format(Locale.US, "%02d:%02d", durSec / 60L, durSec % 60L)
                         val sizeLabel = if (row.sizeBytes > 0L) {
-                            String.format(Locale.US, " • %.1f MB", row.sizeBytes / (1024f * 1024f))
+                            String.format(Locale.US, " | %.1f MB", row.sizeBytes / (1024f * 1024f))
                         } else ""
 
                         Surface(
