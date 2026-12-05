@@ -84,6 +84,7 @@ object MakeEffectsPrompts {
         val safeDurMs = videoDurationMs.coerceAtLeast(1000L)
         val durLabel = formatDurationLabel(safeDurMs)
         val orientation = if (videoHeight >= videoWidth) "Vertical ($videoWidth x $videoHeight)" else "Landscape ($videoWidth x $videoHeight)"
+        val clipBreakdownLine = if (clipSummary.isNotBlank()) "- Clip Breakdown: $clipSummary\n" else ""
 
         return """You are a pro video editor AI generating a single JSON effect preset for the NeuraDub Android Video Engine (schema_version: 2).
 
@@ -91,8 +92,7 @@ USER VIDEO CONTEXT (IMPORTANT - DESIGN TIMINGS TO FIT THIS EXACT LENGTH):
 - Total Video Length: $durLabel ($safeDurMs ms) -> Keep all timestamps between 0 and $safeDurMs ms!
 - Resolution: $orientation
 - Video Clips on Timeline: $clipCount
-${if (clipSummary.isNotBlank()) "- Clip Breakdown: $clipSummary
-" else ""}
+$clipBreakdownLine
 GOAL STYLE: ${card.title}
 DIRECTION: ${card.styleDirection}
 
