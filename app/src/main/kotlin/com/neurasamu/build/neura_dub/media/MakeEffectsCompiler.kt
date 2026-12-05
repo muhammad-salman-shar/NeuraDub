@@ -500,7 +500,7 @@ object MakeEffectsCompiler {
                 subjectFxLayers = mergeById(prevPlan.subjectFxLayers, resolvedSubjectLayers) { it.id },
                 collageLayers = mergeById(prevPlan.collageLayers, compiledCollages) { it.id },
                 cutoutReveals = mergeById(prevPlan.cutoutReveals, compiledCutouts) { it.id },
-                motionGraphics = mergeById(prevPlan.motionGraphics, expandedGraphics) { it.id }
+                motionGraphics = mergeById(prevPlan.motionGraphics, expandedGraphics) { "${it.type}_${it.startMs}" }
             )
         } else {
             CompiledEffectsPlan(
