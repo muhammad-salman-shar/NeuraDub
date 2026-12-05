@@ -4,12 +4,17 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.os.Build
+import android.widget.VideoView
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,7 +24,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -42,21 +46,25 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import com.neurasamu.build.neura_dub.data.DeviceMediaItem
 import com.neurasamu.build.neura_dub.data.DeviceMediaScanner
@@ -70,6 +78,7 @@ import com.neurasamu.build.neura_dub.ui.theme.StudioSurfaceElevated
 import com.neurasamu.build.neura_dub.ui.theme.TextMuted
 import com.neurasamu.build.neura_dub.ui.theme.TextPrimary
 import com.neurasamu.build.neura_dub.ui.theme.TextSecondary
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 
 private enum class VisualMediaFilter(val label: String) {
@@ -92,6 +101,18 @@ fun InAppMediaPickerWindow(
     onRecordVoiceClick: () -> Unit
 ) {
     val context = LocalContext.current
+    var previewItem by remember { mutableStateOf<DeviceMediaItem?>(null) }
+    var gridColumns by remember { mutableIntStateOf(3) }
+
+    // System Back button returns to main UI (or closes fullscreen preview) instead of closing app!
+    BackHandler(enabled = true) {
+        if (previewItem != null) {
+            previewItem = null
+        } else {
+            onDismiss()
+        }
+    }
+
     val requiredPermissions = remember(isVideoMode, videosOnly) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (isVideoMode) {
@@ -162,112 +183,309 @@ fun InAppMediaPickerWindow(
             .background(StudioBg),
         color = StudioBg
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
-        ) {
-            // Top Bar
-            Row(
+        Box(modifier = Modifier.fillMaxSize()) {
+            Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(StudioSurfaceElevated)
-                            .clickable(onClick = onDismiss),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = StudioIcons.BackArrow,
-                            contentDescription = "Back",
-                            tint = TextPrimary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                    Column {
-                        Text(
-                            text = title,
-                            color = TextPrimary,
-                            fontSize = 15.5.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                        Text(
-                            text = if (isVideoMode && allowMultiSelect) {
-                                "Tap multiple photos or videos to build timeline"
-                            } else {
-                                "${filteredItems.size} items available"
-                            },
-                            color = TextSecondary,
-                            fontSize = 11.sp
-                        )
-                    }
-                }
-
-                if (showRecordVoiceButton) {
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(StudioRose.copy(alpha = 0.16f))
-                            .border(1.dp, StudioRose.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
-                            .clickable(onClick = onRecordVoiceClick)
-                            .padding(horizontal = 10.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Icon(
-                            imageVector = StudioIcons.MicStudio,
-                            contentDescription = "Record Voice",
-                            tint = StudioRose,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = "Record",
-                            color = StudioRose,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-            }
-
-            // Top Filter Tabs: All | Videos | Photos (in Visual Media mode)
-            if (isVideoMode && !videosOnly) {
+                // Top Bar
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    VisualMediaFilter.entries.forEach { tab ->
-                        val isActive = activeFilter == tab
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
                         Box(
                             modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (isActive) StudioCyan else StudioSurfaceElevated)
-                                .border(
-                                    1.dp,
-                                    if (isActive) StudioCyan else StudioBorder,
-                                    RoundedCornerShape(10.dp)
-                                )
-                                .clickable { activeFilter = tab }
-                                .padding(vertical = 8.dp),
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(StudioSurfaceElevated)
+                                .clickable(onClick = onDismiss),
                             contentAlignment = Alignment.Center
                         ) {
+                            Icon(
+                                imageVector = StudioIcons.BackArrow,
+                                contentDescription = "Back",
+                                tint = TextPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Column {
                             Text(
-                                text = tab.label,
-                                color = if (isActive) StudioBg else TextPrimary,
+                                text = title,
+                                color = TextPrimary,
+                                fontSize = 15.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (isVideoMode) {
+                                    "Pinch to resize (${gridColumns}x) | Hold 1.5s to preview"
+                                } else {
+                                    "${filteredItems.size} items available"
+                                },
+                                color = TextSecondary,
+                                fontSize = 10.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    if (showRecordVoiceButton) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(StudioRose.copy(alpha = 0.16f))
+                                .border(1.dp, StudioRose.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                                .clickable(onClick = onRecordVoiceClick)
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = StudioIcons.MicStudio,
+                                contentDescription = "Record Voice",
+                                tint = StudioRose,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = "Record",
+                                color = StudioRose,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+
+                // Top Filter Tabs: All | Videos | Photos
+                if (isVideoMode && !videosOnly) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        VisualMediaFilter.entries.forEach { tab ->
+                            val isActive = activeFilter == tab
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (isActive) StudioCyan else StudioSurfaceElevated)
+                                    .border(
+                                        1.dp,
+                                        if (isActive) StudioCyan else StudioBorder,
+                                        RoundedCornerShape(10.dp)
+                                    )
+                                    .clickable { activeFilter = tab }
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = tab.label,
+                                    color = if (isActive) StudioBg else TextPrimary,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Search Bar
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    singleLine = true,
+                    placeholder = {
+                        Text(
+                            text = if (isVideoMode) "Search videos & photos..." else "Search audio files...",
+                            color = TextMuted,
+                            fontSize = 12.5.sp
+                        )
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                    shape = RoundedCornerShape(12.dp)
+                )
+
+                // Main Content with 2-finger Pinch-to-Zoom (does NOT interfere with 1-finger fast scroll)
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .pointerInput(isVideoMode) {
+                            if (!isVideoMode) return@pointerInput
+                            awaitEachGesture {
+                                awaitFirstDown(requireUnconsumed = false)
+                                var zoomAccum = 1f
+                                do {
+                                    val event = awaitPointerEvent()
+                                    if (event.changes.count { it.pressed } >= 2) {
+                                        val zoom = event.calculateZoom()
+                                        if (zoom != 1f) {
+                                            zoomAccum *= zoom
+                                            if (zoomAccum > 1.26f) {
+                                                gridColumns = (gridColumns - 1).coerceIn(2, 6)
+                                                zoomAccum = 1f
+                                            } else if (zoomAccum < 0.78f) {
+                                                gridColumns = (gridColumns + 1).coerceIn(2, 6)
+                                                zoomAccum = 1f
+                                            }
+                                            event.changes.forEach { it.consume() }
+                                        }
+                                    }
+                                } while (event.changes.any { it.pressed })
+                            }
+                        }
+                ) {
+                    when {
+                        !hasAnyPermission -> {
+                            Column(
+                                modifier = Modifier
+                                    .align(Alignment.Center)
+                                    .padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    text = "Media permission needed to browse gallery",
+                                    color = TextPrimary,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Button(
+                                    onClick = { permLauncher.launch(requiredPermissions) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = StudioCyan)
+                                ) {
+                                    Text("Grant Permission", color = StudioBg, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+
+                        isLoading -> {
+                            CircularProgressIndicator(
+                                color = StudioCyan,
+                                modifier = Modifier.align(Alignment.Center)
+                            )
+                        }
+
+                        filteredItems.isEmpty() -> {
+                            Text(
+                                text = "No matching media found on device",
+                                color = TextSecondary,
+                                fontSize = 13.sp,
+                                modifier = Modifier.align(Alignment.Center)
+                            )
+                        }
+
+                        isVideoMode -> {
+                            LazyVerticalGrid(
+                                columns = GridCells.Fixed(gridColumns),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                items(
+                                    items = filteredItems,
+                                    key = { it.id },
+                                    contentType = { if (it.isPhoto) "photo" else "video" }
+                                ) { item ->
+                                    val selIndex = selectedList.indexOfFirst { it.id == item.id }
+                                    VisualMediaGridTile(
+                                        item = item,
+                                        selectionOrder = if (selIndex >= 0) selIndex + 1 else 0,
+                                        compactMode = gridColumns >= 5,
+                                        onClick = {
+                                            if (allowMultiSelect && onMultiMediaSelected != null) {
+                                                if (selIndex >= 0) {
+                                                    selectedList.removeAt(selIndex)
+                                                } else if (selectedList.size < 30) {
+                                                    selectedList.add(item)
+                                                }
+                                            } else {
+                                                onMediaSelected(item)
+                                            }
+                                        },
+                                        onLongPressPreview = {
+                                            previewItem = item
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        else -> {
+                            LazyColumn(
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                items(filteredItems, key = { it.id }) { item ->
+                                    AudioPickerRow(item = item, onClick = { onMediaSelected(item) })
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Bottom Multi-Select Action Bar
+                if (isVideoMode && allowMultiSelect && onMultiMediaSelected != null && selectedList.isNotEmpty()) {
+                    val photoCount = selectedList.count { it.isPhoto }
+                    val videoCount = selectedList.count { it.isVideo }
+                    val summary = buildString {
+                        if (videoCount > 0) append("$videoCount video${if (videoCount > 1) "s" else ""}")
+                        if (videoCount > 0 && photoCount > 0) append(" + ")
+                        if (photoCount > 0) append("$photoCount photo${if (photoCount > 1) "s" else ""} (2s each)")
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(StudioSurfaceElevated)
+                            .border(1.dp, StudioBorder)
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${selectedList.size} selected",
+                                color = TextPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            Text(
+                                text = summary,
+                                color = TextSecondary,
+                                fontSize = 10.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Button(
+                            onClick = { onMultiMediaSelected(selectedList.toList()) },
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = StudioCyan),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 9.dp)
+                        ) {
+                            Text(
+                                text = "$confirmButtonLabel (${selectedList.size})",
+                                color = StudioBg,
                                 fontSize = 12.5.sp,
                                 fontWeight = FontWeight.ExtraBold
                             )
@@ -276,162 +494,113 @@ fun InAppMediaPickerWindow(
                 }
             }
 
-            // Search Bar
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                singleLine = true,
-                placeholder = {
-                    Text(
-                        text = if (isVideoMode) "Search videos & photos..." else "Search audio files...",
-                        color = TextMuted,
-                        fontSize = 12.5.sp
-                    )
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
-                shape = RoundedCornerShape(12.dp)
-            )
+            // Fullscreen 1.5s Long-Press Preview Overlay
+            val activePreview = previewItem
+            if (activePreview != null) {
+                FullscreenMediaPreviewOverlay(
+                    item = activePreview,
+                    onClose = { previewItem = null }
+                )
+            }
+        }
+    }
+}
 
-            // Main Content
+@Composable
+private fun FullscreenMediaPreviewOverlay(
+    item: DeviceMediaItem,
+    onClose: () -> Unit
+) {
+    val context = LocalContext.current
+    var fullBitmap by remember(item.uri) { mutableStateOf<Bitmap?>(null) }
+
+    LaunchedEffect(item.uri, item.isPhoto) {
+        if (item.isPhoto) {
+            fullBitmap = DeviceMediaScanner.loadFullPreviewBitmap(context, item.uri)
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
+        if (item.isPhoto) {
+            val bmp = fullBitmap
+            if (bmp != null) {
+                Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = item.title,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                CircularProgressIndicator(
+                    color = StudioCyan,
+                    modifier = Modifier.align(Alignment.Center)
+                )
+            }
+        } else {
+            AndroidView(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .align(Alignment.Center),
+                factory = { ctx ->
+                    VideoView(ctx).apply {
+                        setVideoURI(item.uri)
+                        setOnPreparedListener { mp ->
+                            mp.isLooping = true
+                            start()
+                        }
+                    }
+                },
+                onRelease = { vv ->
+                    try { vv.stopPlayback() } catch (_: Exception) {}
+                }
+            )
+        }
+
+        // Top Bar with Back Button
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .fillMaxWidth()
+                .background(Color(0xAA000000))
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
             Box(
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xCC222632))
+                    .clickable(onClick = onClose),
+                contentAlignment = Alignment.Center
             ) {
-                when {
-                    !hasAnyPermission -> {
-                        Column(
-                            modifier = Modifier
-                                .align(Alignment.Center)
-                                .padding(24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Text(
-                                text = "Media permission needed to browse gallery",
-                                color = TextPrimary,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Button(
-                                onClick = { permLauncher.launch(requiredPermissions) },
-                                colors = ButtonDefaults.buttonColors(containerColor = StudioCyan)
-                            ) {
-                                Text("Grant Permission", color = StudioBg, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-
-                    isLoading -> {
-                        CircularProgressIndicator(
-                            color = StudioCyan,
-                            modifier = Modifier.align(Alignment.Center)
-                        )
-                    }
-
-                    filteredItems.isEmpty() -> {
-                        Text(
-                            text = "No matching media found on device",
-                            color = TextSecondary,
-                            fontSize = 13.sp,
-                            modifier = Modifier.align(Alignment.Center)
-                        )
-                    }
-
-                    isVideoMode -> {
-                        LazyVerticalGrid(
-                            columns = GridCells.Fixed(3),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.fillMaxSize()
-                        ) {
-                            items(filteredItems, key = { it.id }) { item ->
-                                val selIndex = selectedList.indexOfFirst { it.id == item.id }
-                                VisualMediaGridTile(
-                                    item = item,
-                                    selectionOrder = if (selIndex >= 0) selIndex + 1 else 0,
-                                    onClick = {
-                                        if (allowMultiSelect && onMultiMediaSelected != null) {
-                                            if (selIndex >= 0) {
-                                                selectedList.removeAt(selIndex)
-                                            } else if (selectedList.size < 30) {
-                                                selectedList.add(item)
-                                            }
-                                        } else {
-                                            onMediaSelected(item)
-                                        }
-                                    }
-                                )
-                            }
-                        }
-                    }
-
-                    else -> {
-                        LazyColumn(
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxSize()
-                        ) {
-                            items(filteredItems, key = { it.id }) { item ->
-                                AudioPickerRow(item = item, onClick = { onMediaSelected(item) })
-                            }
-                        }
-                    }
-                }
+                Icon(
+                    imageVector = StudioIcons.BackArrow,
+                    contentDescription = "Back",
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp)
+                )
             }
-
-            // Bottom Multi-Select Action Bar
-            if (isVideoMode && allowMultiSelect && onMultiMediaSelected != null && selectedList.isNotEmpty()) {
-                val photoCount = selectedList.count { it.isPhoto }
-                val videoCount = selectedList.count { it.isVideo }
-                val summary = buildString {
-                    if (videoCount > 0) append("$videoCount video${if (videoCount > 1) "s" else ""}")
-                    if (videoCount > 0 && photoCount > 0) append(" + ")
-                    if (photoCount > 0) append("$photoCount photo${if (photoCount > 1) "s" else ""} (2s each)")
-                }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(StudioSurfaceElevated)
-                        .border(1.dp, StudioBorder)
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "${selectedList.size} selected",
-                            color = TextPrimary,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                        Text(
-                            text = summary,
-                            color = TextSecondary,
-                            fontSize = 10.5.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Button(
-                        onClick = { onMultiMediaSelected(selectedList.toList()) },
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = StudioCyan),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 9.dp)
-                    ) {
-                        Text(
-                            text = "$confirmButtonLabel (${selectedList.size})",
-                            color = StudioBg,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                    }
-                }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = item.title,
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = if (item.isPhoto) "Photo Preview" else "Video Preview (${formatPickerDur(item.durationMs)})",
+                    color = Color(0xFFB8C0D0),
+                    fontSize = 11.sp
+                )
             }
         }
     }
@@ -441,28 +610,65 @@ fun InAppMediaPickerWindow(
 private fun VisualMediaGridTile(
     item: DeviceMediaItem,
     selectionOrder: Int,
-    onClick: () -> Unit
+    compactMode: Boolean,
+    onClick: () -> Unit,
+    onLongPressPreview: () -> Unit
 ) {
     val context = LocalContext.current
-    var thumb by remember(item.uri) { mutableStateOf<Bitmap?>(null) }
+    val latestOnClick by rememberUpdatedState(onClick)
+    val latestOnLongPress by rememberUpdatedState(onLongPressPreview)
+
+    var thumb by remember(item.uri) {
+        mutableStateOf(DeviceMediaScanner.getCachedThumbnail(item.uri))
+    }
 
     LaunchedEffect(item.uri) {
-        thumb = DeviceMediaScanner.loadVideoThumbnail(context, item.uri)
+        if (thumb == null) {
+            thumb = DeviceMediaScanner.loadVideoThumbnail(context, item.uri)
+        }
     }
 
     val isSelected = selectionOrder > 0
 
     Box(
         modifier = Modifier
-            .aspectRatio(0.82f)
-            .clip(RoundedCornerShape(10.dp))
+            .aspectRatio(0.85f)
+            .clip(RoundedCornerShape(if (compactMode) 6.dp else 9.dp))
             .background(StudioSurface)
             .border(
                 width = if (isSelected) 2.dp else 1.dp,
                 color = if (isSelected) StudioCyan else StudioBorder,
-                shape = RoundedCornerShape(10.dp)
+                shape = RoundedCornerShape(if (compactMode) 6.dp else 9.dp)
             )
-            .clickable(onClick = onClick)
+            .pointerInput(item.id) {
+                val touchSlop = viewConfiguration.touchSlop
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val downPos = down.position
+                    var moved = false
+                    var released = false
+                    val startMs = System.currentTimeMillis()
+                    while (!released && !moved) {
+                        val remaining = 1500L - (System.currentTimeMillis() - startMs)
+                        if (remaining <= 0L) break
+                        val event = withTimeoutOrNull(remaining) {
+                            awaitPointerEvent()
+                        }
+                        if (event == null) break
+                        val ch = event.changes.firstOrNull { it.id == down.id }
+                        if (ch == null || !ch.pressed) {
+                            released = true
+                        } else if ((ch.position - downPos).getDistance() > touchSlop || event.changes.count { it.pressed } > 1) {
+                            moved = true
+                        }
+                    }
+                    if (!released && !moved) {
+                        latestOnLongPress()
+                    } else if (released && !moved) {
+                        latestOnClick()
+                    }
+                }
+            }
     ) {
         if (thumb != null) {
             Image(
@@ -482,7 +688,7 @@ private fun VisualMediaGridTile(
                     imageVector = if (item.isPhoto) StudioIcons.SparklesMagic else StudioIcons.Play,
                     contentDescription = item.title,
                     tint = TextMuted,
-                    modifier = Modifier.size(22.dp)
+                    modifier = Modifier.size(if (compactMode) 15.dp else 22.dp)
                 )
             }
         }
@@ -491,38 +697,39 @@ private fun VisualMediaGridTile(
         Box(
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(5.dp)
-                .size(22.dp)
+                .padding(if (compactMode) 3.dp else 5.dp)
+                .size(if (compactMode) 17.dp else 22.dp)
                 .clip(CircleShape)
                 .background(if (isSelected) StudioCyan else Color(0x88000000))
-                .border(1.5.dp, if (isSelected) Color.White else Color(0xAAFFFFFF), CircleShape),
+                .border(1.2.dp, if (isSelected) Color.White else Color(0xAAFFFFFF), CircleShape),
             contentAlignment = Alignment.Center
         ) {
             if (isSelected) {
                 Text(
                     text = "$selectionOrder",
                     color = StudioBg,
-                    fontSize = 10.5.sp,
+                    fontSize = if (compactMode) 8.5.sp else 10.5.sp,
                     fontWeight = FontWeight.ExtraBold
                 )
             }
         }
 
-        // Bottom badge: PHOTO or Video Duration
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .padding(5.dp)
-                .clip(RoundedCornerShape(5.dp))
-                .background(Color(0xB8000000))
-                .padding(horizontal = 5.dp, vertical = 2.dp)
-        ) {
-            Text(
-                text = if (item.isPhoto) "PHOTO 2s" else formatPickerDur(item.durationMs),
-                color = if (item.isPhoto) StudioAmber else Color.White,
-                fontSize = 9.5.sp,
-                fontWeight = FontWeight.Bold
-            )
+        if (!compactMode) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(5.dp)
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(Color(0xB8000000))
+                    .padding(horizontal = 5.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = if (item.isPhoto) "PHOTO 2s" else formatPickerDur(item.durationMs),
+                    color = if (item.isPhoto) StudioAmber else Color.White,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
         }
     }
 }

@@ -7,6 +7,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
+import android.util.LruCache
 import android.util.Size
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -27,6 +28,16 @@ data class DeviceMediaItem(
 object DeviceMediaScanner {
 
     const val DEFAULT_PHOTO_DURATION_MS: Long = 2_000L
+
+    // 24MB in-memory LRU thumbnail cache for zero-jank 60fps gallery scrolling
+    private val thumbCache = object : LruCache<String, Bitmap>(24 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount.coerceAtLeast(1024)
+    }
+
+    fun getCachedThumbnail(uri: Uri): Bitmap? {
+        val bmp = thumbCache.get(uri.toString())
+        return if (bmp != null && !bmp.isRecycled) bmp else null
+    }
 
     suspend fun loadAllDeviceVideos(context: Context): List<DeviceMediaItem> = withContext(Dispatchers.IO) {
         val list = mutableListOf<DeviceMediaItem>()
@@ -128,7 +139,7 @@ object DeviceMediaScanner {
                     )
                     list.add(
                         DeviceMediaItem(
-                            id = -id - 100_000_000L, // distinct ID namespace from video IDs
+                            id = -id - 100_000_000L,
                             uri = contentUri,
                             title = name,
                             durationMs = DEFAULT_PHOTO_DURATION_MS,
@@ -196,24 +207,55 @@ object DeviceMediaScanner {
     }
 
     suspend fun loadVideoThumbnail(context: Context, uri: Uri): Bitmap? = withContext(Dispatchers.IO) {
-        try {
+        val key = uri.toString()
+        thumbCache.get(key)?.let { cached ->
+            if (!cached.isRecycled) return@withContext cached
+        }
+        val decoded = try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                context.contentResolver.loadThumbnail(uri, Size(320, 320), null)
+                context.contentResolver.loadThumbnail(uri, Size(240, 240), null)
             } else {
                 context.contentResolver.openInputStream(uri)?.use { stream ->
-                    val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+                    val opts = BitmapFactory.Options().apply {
+                        inSampleSize = 4
+                        inPreferredConfig = Bitmap.Config.RGB_565
+                    }
                     BitmapFactory.decodeStream(stream, null, opts)
                 }
             }
         } catch (_: Exception) {
             try {
                 context.contentResolver.openInputStream(uri)?.use { stream ->
-                    val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+                    val opts = BitmapFactory.Options().apply {
+                        inSampleSize = 4
+                        inPreferredConfig = Bitmap.Config.RGB_565
+                    }
                     BitmapFactory.decodeStream(stream, null, opts)
                 }
             } catch (_: Exception) {
                 null
             }
+        }
+        if (decoded != null && !decoded.isRecycled) {
+            thumbCache.put(key, decoded)
+        }
+        decoded
+    }
+
+    suspend fun loadFullPreviewBitmap(context: Context, uri: Uri): Bitmap? = withContext(Dispatchers.IO) {
+        try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, bounds)
+            }
+            val longest = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
+            val sample = (longest / 1440).coerceAtLeast(1)
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            context.contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, opts)
+            }
+        } catch (_: Exception) {
+            null
         }
     }
 }

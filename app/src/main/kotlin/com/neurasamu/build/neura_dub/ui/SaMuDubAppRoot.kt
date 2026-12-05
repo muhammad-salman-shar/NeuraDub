@@ -97,6 +97,7 @@ fun SaMuDubAppRoot(
                 onSetVideoClipSmoothSlowMo = viewModel::setVideoClipSmoothSlowMo,
                 onAppendMultiMediaClips = viewModel::appendMultipleMediaClips,
                 onSetPhotoDurationMs = viewModel::setPhotoClipDuration,
+                onLiveResizePhotoClip = viewModel::liveResizePhotoClip,
                 onApplyAllPhotoDurationMs = viewModel::applyDurationToAllPhotos,
                 onSetClipTransition = viewModel::setClipTransition,
                 onApplyAllClipTransitions = viewModel::applyTransitionToAllClips,

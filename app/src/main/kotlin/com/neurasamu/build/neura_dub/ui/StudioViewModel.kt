@@ -4,6 +4,12 @@ import android.content.Context
 import android.net.Uri
 import com.neurasamu.build.neura_dub.data.DeviceMediaItem
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.io.FileOutputStream
+import java.io.ByteArrayOutputStream
+import android.os.Build
+import android.media.MediaCodec
+import android.media.AudioFormat
 import android.media.MediaMuxer
 import android.media.MediaFormat
 import android.media.MediaExtractor
@@ -2791,14 +2797,13 @@ class StudioViewModel @Inject constructor(
         showBanner("Added ${newClips.size} clip(s) to timeline")
     }
 
-    fun setPhotoClipDuration(durationMs: Long) {
+    fun liveResizePhotoClip(clipId: String, newDurationMs: Long) {
         val current = _activeProject.value ?: return
-        val clamped = durationMs.coerceIn(100L, 120_000L)
+        val clamped = newDurationMs.coerceIn(100L, 120_000L)
         val clips = current.effectiveVideoClips()
-        val targetId = _selectedVideoClipId.value ?: clips.firstOrNull { it.isPhoto }?.id ?: return
         var changed = false
         val updated = clips.map { c ->
-            if (c.id == targetId && c.isPhoto) {
+            if (c.id == clipId && c.isPhoto) {
                 changed = true
                 c.copy(
                     durationMs = clamped,
@@ -2811,11 +2816,46 @@ class StudioViewModel @Inject constructor(
         }
         if (!changed) return
         val newTotalDur = updated.sumOf { it.visibleDurationMs() }.coerceAtLeast(100L)
-        val oldSnap = current.editState
-        val newSnap = oldSnap.copy(videoClips = updated)
-        val updatedProj = current.copy(durationMs = newTotalDur, editState = newSnap, updatedAt = System.currentTimeMillis())
+        val updatedProj = current.copy(
+            durationMs = newTotalDur,
+            editState = current.editState.copy(videoClips = updated),
+            updatedAt = System.currentTimeMillis()
+        )
         _activeProject.value = updatedProj
+        if (_currentTimeMs.value > newTotalDur) {
+            _currentTimeMs.value = newTotalDur
+        }
         scheduleDebouncedDraftSave(updatedProj)
+        scheduleAudioCacheRebuild(updatedProj)
+    }
+
+    fun setPhotoClipDuration(durationMs: Long) {
+        val current = _activeProject.value ?: return
+        val clamped = durationMs.coerceIn(100L, 120_000L)
+        val clips = current.effectiveVideoClips()
+        val selected = clips.find { it.id == _selectedVideoClipId.value }
+        val targetClip = when {
+            selected?.isPhoto == true -> selected
+            else -> {
+                // Fallback to photo under current playhead, or first photo on timeline
+                val playhead = _currentTimeMs.value
+                var acc = 0L
+                var underHead: VideoClipItem? = null
+                for (c in clips) {
+                    val vis = c.visibleDurationMs()
+                    if (playhead in acc..(acc + vis) && c.isPhoto) {
+                        underHead = c
+                        break
+                    }
+                    acc += vis
+                }
+                underHead ?: clips.firstOrNull { it.isPhoto }
+            }
+        } ?: return
+
+        _selectedVideoClipId.value = targetClip.id
+        _isVideoClipSelected.value = true
+        liveResizePhotoClip(targetClip.id, clamped)
     }
 
     fun applyDurationToAllPhotos(durationMs: Long) {
@@ -2879,14 +2919,16 @@ class StudioViewModel @Inject constructor(
     fun extractAudioFromExternalVideoUri(videoUri: Uri) {
         val current = _activeProject.value ?: return
         _showAddMusicSheet.value = false
-        showBanner("Extracting audio from video...")
+        showBanner("Extracting clean audio from video...")
         viewModelScope.launch(Dispatchers.IO) {
             val outDir = File(appContext.cacheDir, "extracted_video_audio").apply { mkdirs() }
-            val outFile = File(outDir, "ext_audio_${System.currentTimeMillis()}.m4a")
+            val outWavFile = File(outDir, "ext_audio_${System.currentTimeMillis()}.wav")
             var extractedDurMs = 0L
+            var waveformPeaks: List<Float> = MediaMetadataHelper.generateDefaultWaveformPeaks(1)
             var success = false
+
             val extractor = MediaExtractor()
-            var muxer: MediaMuxer? = null
+            var decoder: MediaCodec? = null
             try {
                 extractor.setDataSource(appContext, videoUri, null)
                 var audioTrackIdx = -1
@@ -2900,42 +2942,174 @@ class StudioViewModel @Inject constructor(
                         break
                     }
                 }
+
                 if (audioTrackIdx >= 0 && audioFmt != null) {
                     extractor.selectTrack(audioTrackIdx)
-                    if (audioFmt.containsKey(MediaFormat.KEY_DURATION)) {
-                        extractedDurMs = (audioFmt.getLong(MediaFormat.KEY_DURATION) / 1000L).coerceAtLeast(500L)
-                    }
-                    muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-                    val outTrack = muxer.addTrack(audioFmt)
-                    muxer.start()
-                    val buf = ByteBuffer.allocate(256 * 1024)
-                    val info = android.media.MediaCodec.BufferInfo()
-                    while (true) {
-                        val size = extractor.readSampleData(buf, 0)
-                        if (size < 0) break
-                        info.offset = 0
-                        info.size = size
-                        info.presentationTimeUs = extractor.sampleTime.coerceAtLeast(0L)
-                        info.flags = extractor.sampleFlags
-                        muxer.writeSampleData(outTrack, buf, info)
-                        if (info.presentationTimeUs / 1000L > extractedDurMs) {
-                            extractedDurMs = info.presentationTimeUs / 1000L
+                    val mime = audioFmt.getString(MediaFormat.KEY_MIME) ?: "audio/mp4a-latm"
+                    var srcRate = if (audioFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                        audioFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8000)
+                    } else 48_000
+                    var srcCh = if (audioFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                        audioFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 2)
+                    } else 2
+                    var pcmEncoding = AudioFormat.ENCODING_PCM_16BIT
+
+                    decoder = MediaCodec.createDecoderByType(mime)
+                    decoder.configure(audioFmt, null, null, 0)
+                    decoder.start()
+
+                    val pcmOut = ByteArrayOutputStream()
+                    val bufInfo = MediaCodec.BufferInfo()
+                    var inputDone = false
+                    var outputDone = false
+                    var cycles = 0
+                    val maxDurationUs = 180_000_000L // cap at 3 minutes for fast safe memory
+
+                    while (!outputDone && cycles < 45_000) {
+                        cycles++
+                        if (!inputDone) {
+                            val inIdx = decoder.dequeueInputBuffer(10_000L)
+                            if (inIdx >= 0) {
+                                val inBuf = decoder.getInputBuffer(inIdx)
+                                if (inBuf != null) {
+                                    val sz = extractor.readSampleData(inBuf, 0)
+                                    val pts = extractor.sampleTime
+                                    if (sz < 0 || pts > maxDurationUs) {
+                                        decoder.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                        inputDone = true
+                                    } else {
+                                        decoder.queueInputBuffer(inIdx, 0, sz, pts.coerceAtLeast(0L), 0)
+                                        extractor.advance()
+                                    }
+                                }
+                            }
                         }
-                        extractor.advance()
+
+                        val outIdx = decoder.dequeueOutputBuffer(bufInfo, 10_000L)
+                        if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                            val outFmt = decoder.outputFormat
+                            if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                                srcRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8000)
+                            }
+                            if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                                srcCh = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 2)
+                            }
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && outFmt.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                                pcmEncoding = outFmt.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                            }
+                        } else if (outIdx >= 0) {
+                            val outBuf = decoder.getOutputBuffer(outIdx)
+                            if (outBuf != null && bufInfo.size > 0) {
+                                val chunk = ByteArray(bufInfo.size)
+                                outBuf.position(bufInfo.offset)
+                                outBuf.limit(bufInfo.offset + bufInfo.size)
+                                outBuf.get(chunk)
+                                pcmOut.write(chunk)
+                            }
+                            decoder.releaseOutputBuffer(outIdx, false)
+                            if ((bufInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                                outputDone = true
+                            }
+                        }
                     }
-                    success = outFile.exists() && outFile.length() > 512L
+
+                    val rawBytes = pcmOut.toByteArray()
+                    val isFloatPcm = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
+                        pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT
+                    val bytesPerSample = if (isFloatPcm) 4 else 2
+                    val totalSrcFrames = rawBytes.size / (bytesPerSample * srcCh)
+
+                    if (totalSrcFrames > 64) {
+                        val targetRate = 48_000
+                        val targetCh = 2
+                        val step = srcRate.toDouble() / targetRate.toDouble()
+                        val outFrames = (totalSrcFrames / step).toInt().coerceAtLeast(1)
+                        val outPcmBytes = ByteArray(outFrames * targetCh * 2)
+
+                        // Compute 120 clean waveform bars while resampling
+                        val peakBins = 120
+                        val peaksArr = FloatArray(peakBins)
+                        val framesPerBin = (outFrames / peakBins).coerceAtLeast(1)
+
+                        val floatBuf = if (isFloatPcm) {
+                            ByteBuffer.wrap(rawBytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
+                        } else null
+
+                        fun readSample(frameIdx: Int, ch: Int): Float {
+                            val clampedF = frameIdx.coerceIn(0, totalSrcFrames - 1)
+                            val clampedC = ch.coerceIn(0, srcCh - 1)
+                            return if (floatBuf != null) {
+                                floatBuf.get(clampedF * srcCh + clampedC).coerceIn(-1f, 1f)
+                            } else {
+                                val bytePos = (clampedF * srcCh + clampedC) * 2
+                                val lo = rawBytes[bytePos].toInt() and 0xFF
+                                val hi = rawBytes[bytePos + 1].toInt()
+                                (((hi shl 8) or lo).toShort().toFloat() / 32768f).coerceIn(-1f, 1f)
+                            }
+                        }
+
+                        var outByteIdx = 0
+                        for (i in 0 until outFrames) {
+                            val srcPos = i * step
+                            val idx0 = srcPos.toInt().coerceIn(0, totalSrcFrames - 1)
+                            val idx1 = (idx0 + 1).coerceIn(0, totalSrcFrames - 1)
+                            val frac = (srcPos - idx0).toFloat()
+
+                            val l = readSample(idx0, 0) * (1f - frac) + readSample(idx1, 0) * frac
+                            val r = if (srcCh > 1) {
+                                readSample(idx0, 1) * (1f - frac) + readSample(idx1, 1) * frac
+                            } else l
+
+                            val bin = (i / framesPerBin).coerceIn(0, peakBins - 1)
+                            val amp = kotlin.math.max(kotlin.math.abs(l), kotlin.math.abs(r))
+                            if (amp > peaksArr[bin]) peaksArr[bin] = amp
+
+                            val sL = (l * 32767f).toInt().coerceIn(-32768, 32767)
+                            val sR = (r * 32767f).toInt().coerceIn(-32768, 32767)
+                            outPcmBytes[outByteIdx++] = (sL and 0xFF).toByte()
+                            outPcmBytes[outByteIdx++] = ((sL shr 8) and 0xFF).toByte()
+                            outPcmBytes[outByteIdx++] = (sR and 0xFF).toByte()
+                            outPcmBytes[outByteIdx++] = ((sR shr 8) and 0xFF).toByte()
+                        }
+
+                        // Write standard 44-byte RIFF/WAVE header + 48kHz Stereo 16-bit PCM data
+                        val dataSize = outPcmBytes.size
+                        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
+                            put("RIFF".toByteArray(Charsets.US_ASCII))
+                            putInt(36 + dataSize)
+                            put("WAVE".toByteArray(Charsets.US_ASCII))
+                            put("fmt ".toByteArray(Charsets.US_ASCII))
+                            putInt(16)
+                            putShort(1) // PCM
+                            putShort(targetCh.toShort())
+                            putInt(targetRate)
+                            putInt(targetRate * targetCh * 2)
+                            putShort((targetCh * 2).toShort())
+                            putShort(16)
+                            put("data".toByteArray(Charsets.US_ASCII))
+                            putInt(dataSize)
+                        }.array()
+
+                        FileOutputStream(outWavFile).use { fos ->
+                            fos.write(header)
+                            fos.write(outPcmBytes)
+                        }
+                        extractedDurMs = ((outFrames.toLong() * 1000L) / targetRate).coerceAtLeast(500L)
+                        waveformPeaks = peaksArr.map { it.coerceIn(0.08f, 1.0f) }
+                        success = outWavFile.exists() && outWavFile.length() > 1024L
+                    }
                 }
             } catch (_: Exception) {
                 success = false
             } finally {
-                try { muxer?.stop() } catch (_: Exception) {}
-                try { muxer?.release() } catch (_: Exception) {}
+                try { decoder?.stop() } catch (_: Exception) {}
+                try { decoder?.release() } catch (_: Exception) {}
                 try { extractor.release() } catch (_: Exception) {}
             }
 
             withContext(Dispatchers.Main) {
                 if (!success) {
-                    showBanner("No audio track found in selected video")
+                    showBanner("No readable audio track found in selected video")
                     return@withContext
                 }
                 val title = MediaMetadataHelper.extractMediaInfo(
@@ -2947,24 +3121,26 @@ class StudioViewModel @Inject constructor(
                 val durMs = extractedDurMs.coerceAtLeast(1000L)
                 val latest = _activeProject.value ?: return@withContext
                 val startAtMs = _currentTimeMs.value.coerceAtLeast(0L)
+                val freeLane = findFirstFreeAudioLane(latest.editState.audioClips, startAtMs, durMs)
                 val newAudioClip = AudioClipItem(
                     id = UUID.randomUUID().toString(),
                     kind = ClipKind.MUSIC,
                     title = "$title (Audio)",
-                    sourcePathOrUri = outFile.absolutePath,
+                    sourcePathOrUri = outWavFile.absolutePath,
                     isUri = false,
                     startMs = startAtMs,
                     durationMs = durMs,
-                    laneIndex = 0,
+                    laneIndex = freeLane,
                     enhanceEngineEnabled = false,
-                    waveformPeaks = MediaMetadataHelper.generateDefaultWaveformPeaks(1)
+                    waveformPeaks = waveformPeaks
                 )
                 updateEdit { snap ->
                     snap.copy(audioClips = snap.audioClips + newAudioClip)
                 }
+                _activeProject.value?.let { scheduleAudioCacheRebuild(it) }
                 _selectedAudioClipId.value = newAudioClip.id
                 _dockLevel.value = DockLevel.AUDIO_TOOLS
-                showBanner("Audio extracted: ${newAudioClip.title}")
+                showBanner("Clean audio extracted: ${newAudioClip.title}")
             }
         }
     }

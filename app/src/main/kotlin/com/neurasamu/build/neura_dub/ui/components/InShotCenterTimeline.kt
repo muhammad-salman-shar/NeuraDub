@@ -158,7 +158,8 @@ fun InShotCenterTimeline(
     onLiveTrimTextClipLeft: (String, Long) -> Unit = { _, _ -> },
     onLiveTrimTextClipRight: (String, Long) -> Unit = { _, _ -> },
     onMoveTextClip: (String, Long, Int) -> Unit = { _, _, _ -> },
-    onTapTransitionDot: (Int) -> Unit = {}
+    onTapTransitionDot: (Int) -> Unit = {},
+    onLiveResizePhotoClip: (String, Long) -> Unit = { _, _ -> }
 ) {
     val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
@@ -1038,6 +1039,9 @@ fun InShotCenterTimeline(
                                             onLiveTrim = { newStartRatio, newEndRatio, edgeLocalMs ->
                                                 onLiveTrimVideoClip(clip.id, newStartRatio, newEndRatio, edgeLocalMs)
                                             },
+                                            onLiveResizePhoto = { newDurMs ->
+                                                onLiveResizePhotoClip(clip.id, newDurMs)
+                                            },
                                             onHandleReleased = {
                                                 isDraggingTrimHandle = false
                                                 if (InShotTimelineConstants.REANCHOR_ON_RELEASE) {
@@ -1209,40 +1213,40 @@ private fun CurtainTrimFilmstripClipBox(
     pxPerSec: Float,
     onHandleGrabbed: () -> Unit,
     onLiveTrim: (Float, Float, Long) -> Unit,
+    onLiveResizePhoto: (Long) -> Unit = {},
     onHandleReleased: () -> Unit
 ) {
     val latestClip by rememberUpdatedState(clip)
     val latestOnLiveTrim by rememberUpdatedState(onLiveTrim)
+    val latestOnResizePhoto by rememberUpdatedState(onLiveResizePhoto)
     val latestOnGrab by rememberUpdatedState(onHandleGrabbed)
     val latestOnRelease by rememberUpdatedState(onHandleReleased)
 
-    val spd = clip.speed.coerceIn(0.1f, 4.0f).toDouble()
-    val segSourceSpan = (clip.sourceMaxRatio - clip.sourceMinRatio).coerceIn(0.0005f, 1f).toDouble()
-    val segSourceSec = (((clip.durationMs.toDouble() * segSourceSpan) / spd) / 1000.0)
-        .toFloat()
+    // True InShot Magnetic Ripple width: ALWAYS equals visibleDurationMs() -> ZERO gap between clips!
+    val visibleSec = (clip.visibleDurationMs() / 1000f)
         .coerceAtLeast(InShotTimelineConstants.MIN_CLIP_DURATION_SEC)
-    val fullSegWidthDp = (segSourceSec * InShotTimelineConstants.PX_PER_SECOND_DP).dp
-
-    val leftCurtainSec = ((((clip.trimStartRatio - clip.sourceMinRatio).coerceAtLeast(0f).toDouble() * clip.durationMs.toDouble()) / spd) / 1000.0).toFloat()
-    val rightCurtainSec = ((((clip.sourceMaxRatio - clip.trimEndRatio).coerceAtLeast(0f).toDouble() * clip.durationMs.toDouble()) / spd) / 1000.0).toFloat()
-    val visibleSec = (clip.visibleDurationMs() / 1000f).coerceAtLeast(InShotTimelineConstants.MIN_CLIP_DURATION_SEC)
-
-    val leftCurtainWidthDp = (leftCurtainSec * InShotTimelineConstants.PX_PER_SECOND_DP).dp
-    val rightCurtainWidthDp = (rightCurtainSec * InShotTimelineConstants.PX_PER_SECOND_DP).dp
     val visibleWindowWidthDp = (visibleSec * InShotTimelineConstants.PX_PER_SECOND_DP).dp
 
     Box(
         modifier = Modifier
-            .width(fullSegWidthDp)
+            .width(visibleWindowWidthDp)
             .fillMaxHeight()
+            .clip(RoundedCornerShape(8.dp))
             .background(Color.Black)
+            .border(
+                width = if (isSelected) 3.5.dp else 1.dp,
+                color = if (isSelected) Color.White else Color(0xFF3A3A3A),
+                shape = RoundedCornerShape(8.dp)
+            )
     ) {
-        // 1. SOURCE-TIME KEYED FIXED FILMSTRIP THUMBNAILS (zero stretch, keyed by source timestamp)
+        // 1. Source-time keyed filmstrip thumbnails filling the exact visible clip width
         Row(modifier = Modifier.fillMaxSize()) {
-            val tileCount = ceil((segSourceSec / 2f).toDouble()).toInt().coerceAtLeast(1)
-            val segStartSourceMs = (clip.sourceMinRatio * clip.durationMs).toLong()
+            val tileCount = ceil((visibleSec / 1.8f).toDouble()).toInt().coerceIn(1, 24)
+            val visStartSourceMs = (clip.trimStartRatio * clip.durationMs).toLong()
+            val visSourceSpanMs = ((clip.trimEndRatio - clip.trimStartRatio).coerceAtLeast(0.01f) * clip.durationMs).toLong()
             for (t in 0 until tileCount) {
-                val slotSourceMs = segStartSourceMs + (t * 2000L)
+                val frac = if (tileCount <= 1) 0f else t.toFloat() / tileCount.toFloat()
+                val slotSourceMs = if (clip.isPhoto) 0L else visStartSourceMs + (visSourceSpanMs * frac).toLong()
                 val bmp = TimelineCoordinateEngine.resolveThumbnailForSourceTime(
                     sourceKey = clip.uriString ?: clip.id,
                     sourceTimeMs = slotSourceMs,
@@ -1263,7 +1267,7 @@ private fun CurtainTrimFilmstripClipBox(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
-                            .background(if (t % 2 == 0) Color(0xFF1E1E1E) else Color(0xFF161616))
+                            .background(if (t % 2 == 0) Color(0xFF1E222B) else Color(0xFF151820))
                     )
                 }
             }
@@ -1288,182 +1292,158 @@ private fun CurtainTrimFilmstripClipBox(
             )
         }
 
-        if (leftCurtainWidthDp > 0.dp) {
+        if (showAudioModeLabels) {
+            val isVolMuted = clip.isAudioExtracted || clip.isMuted || clip.volume <= 0.005f
+            val volLabel = if (isVolMuted) "0%" else "${(clip.volume * 100f).roundToInt()}%"
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(top = 3.dp, start = if (isSelected) (InShotTimelineConstants.HANDLE_WIDTH_DP + 4).dp else 5.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(Color.Black.copy(alpha = 0.65f))
+                    .padding(horizontal = 4.dp, vertical = 1.dp)
+            ) {
+                Text(
+                    text = formatInShotTimecode(visibleSec),
+                    color = Color.White,
+                    fontSize = 8.5.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(bottom = 3.dp, start = if (isSelected) (InShotTimelineConstants.HANDLE_WIDTH_DP + 4).dp else 5.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(Color.Black.copy(alpha = 0.65f))
+                    .padding(horizontal = 4.dp, vertical = 1.dp)
+            ) {
+                val badgeTint = if (clip.isAudioExtracted || clip.isMuted) Color(0xFFFFB4B4) else Color.White
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isVolMuted) StudioIcons.SpeakerMute else StudioIcons.SpeakerOn,
+                        contentDescription = "Volume",
+                        tint = badgeTint,
+                        modifier = Modifier.size(9.dp)
+                    )
+                    Text(
+                        text = volLabel,
+                        color = badgeTint,
+                        fontSize = 8.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+
+        if (isSelected) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 4.dp, end = (InShotTimelineConstants.HANDLE_WIDTH_DP + 4).dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(Color.Black.copy(alpha = 0.72f))
+                    .padding(horizontal = 5.dp, vertical = 1.dp)
+            ) {
+                Text(
+                    text = formatInShotTimecode(visibleSec),
+                    color = Color.White,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            // LEFT WHITE HANDLE: Shrink/Restore Video OR Shrink/Extend Photo
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
-                    .width(leftCurtainWidthDp)
+                    .width(InShotTimelineConstants.HANDLE_WIDTH_DP.dp)
                     .fillMaxHeight()
-                    .background(InShotTimelineConstants.CURTAIN_COLOR)
-            )
-        }
-
-        if (rightCurtainWidthDp > 0.dp) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .width(rightCurtainWidthDp)
-                    .fillMaxHeight()
-                    .background(InShotTimelineConstants.CURTAIN_COLOR)
-            )
-        }
-
-        Box(
-            modifier = Modifier
-                .offset(x = leftCurtainWidthDp)
-                .width(visibleWindowWidthDp)
-                .fillMaxHeight()
-                .clip(RoundedCornerShape(8.dp))
-                .border(
-                    width = if (isSelected) 3.5.dp else 1.dp,
-                    color = if (isSelected) Color.White else Color(0xFF3A3A3A),
-                    shape = RoundedCornerShape(8.dp)
-                )
-        ) {
-            if (showAudioModeLabels) {
-                val isVolMuted = clip.isAudioExtracted || clip.isMuted || clip.volume <= 0.005f
-                val volLabel = if (isVolMuted) "0%" else "${(clip.volume * 100f).roundToInt()}%"
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(top = 3.dp, start = if (isSelected) (InShotTimelineConstants.HANDLE_WIDTH_DP + 4).dp else 5.dp)
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(Color.Black.copy(alpha = 0.65f))
-                        .padding(horizontal = 4.dp, vertical = 1.dp)
-                ) {
-                    Text(
-                        text = formatInShotTimecode(visibleSec),
-                        color = Color.White,
-                        fontSize = 8.5.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(bottom = 3.dp, start = if (isSelected) (InShotTimelineConstants.HANDLE_WIDTH_DP + 4).dp else 5.dp)
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(Color.Black.copy(alpha = 0.65f))
-                        .padding(horizontal = 4.dp, vertical = 1.dp)
-                ) {
-                    val badgeTint = if (clip.isAudioExtracted || clip.isMuted) Color(0xFFFFB4B4) else Color.White
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (isVolMuted) StudioIcons.SpeakerMute else StudioIcons.SpeakerOn,
-                            contentDescription = "Volume",
-                            tint = badgeTint,
-                            modifier = Modifier.size(9.dp)
-                        )
-                        Text(
-                            text = volLabel,
-                            color = badgeTint,
-                            fontSize = 8.5.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-            }
-
-            if (isSelected) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(top = 4.dp, end = (InShotTimelineConstants.HANDLE_WIDTH_DP + 4).dp)
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(Color.Black.copy(alpha = 0.72f))
-                        .padding(horizontal = 5.dp, vertical = 1.dp)
-                ) {
-                    Text(
-                        text = formatInShotTimecode(visibleSec),
-                        color = Color.White,
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.CenterStart)
-                        .width(InShotTimelineConstants.HANDLE_WIDTH_DP.dp)
-                        .fillMaxHeight()
-                        .clip(RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp))
-                        .background(Color.White)
-                        .pointerInput(clip.id, pxPerSec) {
-                            detectDragGestures(
-                                onDragStart = { latestOnGrab() },
-                                onDragEnd = { latestOnRelease() },
-                                onDragCancel = { latestOnRelease() },
-                                onDrag = { change, dragAmount ->
-                                    change.consume()
-                                    val c = latestClip
-                                    val durSec = (c.durationMs / 1000f).coerceAtLeast(0.2f)
-                                    val deltaRatio = dragAmount.x / (durSec * pxPerSec)
+                    .clip(RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp))
+                    .background(Color.White)
+                    .pointerInput(clip.id, pxPerSec) {
+                        detectDragGestures(
+                            onDragStart = { latestOnGrab() },
+                            onDragEnd = { latestOnRelease() },
+                            onDragCancel = { latestOnRelease() },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                val c = latestClip
+                                if (c.isPhoto) {
+                                    // Drag left handle right -> shorter; drag left -> longer (up to 120s)
+                                    val deltaMs = ((-dragAmount.x / pxPerSec.coerceAtLeast(1f)) * 1000f).toLong()
+                                    val newDur = (c.visibleDurationMs() + deltaMs).coerceIn(100L, 120_000L)
+                                    latestOnResizePhoto(newDur)
+                                } else {
+                                    val spd = c.speed.coerceIn(0.1f, 4.0f)
+                                    val durSec = ((c.durationMs / 1000f) / spd).coerceAtLeast(0.2f)
+                                    val deltaRatio = dragAmount.x / (durSec * pxPerSec.coerceAtLeast(1f))
                                     val minSpanRatio = (InShotTimelineConstants.MIN_CLIP_DURATION_SEC / durSec).coerceIn(0.005f, 0.9f)
                                     val newStart = (c.trimStartRatio + deltaRatio)
                                         .coerceIn(c.sourceMinRatio, (c.trimEndRatio - minSpanRatio).coerceAtLeast(c.sourceMinRatio))
                                     val edgeMs = (newStart * c.durationMs).toLong()
                                     latestOnLiveTrim(newStart, c.trimEndRatio, edgeMs)
                                 }
-                            )
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .width(2.5.dp)
-                            .height(18.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(Color(0xFF1E1E1E))
-                    )
-                }
-
+                            }
+                        )
+                    },
+                contentAlignment = Alignment.Center
+            ) {
                 Box(
                     modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .width(InShotTimelineConstants.HANDLE_WIDTH_DP.dp)
-                        .fillMaxHeight()
-                        .clip(RoundedCornerShape(topEnd = 8.dp, bottomEnd = 8.dp))
-                        .background(Color.White)
-                        .pointerInput(clip.id, pxPerSec) {
-                            detectDragGestures(
-                                onDragStart = { latestOnGrab() },
-                                onDragEnd = { latestOnRelease() },
-                                onDragCancel = { latestOnRelease() },
-                                onDrag = { change, dragAmount ->
-                                    change.consume()
-                                    val c = latestClip
-                                    val durSec = (c.durationMs / 1000f).coerceAtLeast(0.2f)
-                                    val deltaRatio = dragAmount.x / (durSec * pxPerSec)
+                        .width(2.5.dp)
+                        .height(18.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(Color(0xFF181818))
+                )
+            }
+
+            // RIGHT WHITE HANDLE: Trim/Restore Video (capped at real duration) OR Extend/Shrink Photo (0.1s..120s)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .width(InShotTimelineConstants.HANDLE_WIDTH_DP.dp)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(topEnd = 8.dp, bottomEnd = 8.dp))
+                    .background(Color.White)
+                    .pointerInput(clip.id, pxPerSec) {
+                        detectDragGestures(
+                            onDragStart = { latestOnGrab() },
+                            onDragEnd = { latestOnRelease() },
+                            onDragCancel = { latestOnRelease() },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                val c = latestClip
+                                if (c.isPhoto) {
+                                    // Drag right handle right -> extend up to 120s; drag left -> shrink down to 0.1s
+                                    val deltaMs = ((dragAmount.x / pxPerSec.coerceAtLeast(1f)) * 1000f).toLong()
+                                    val newDur = (c.visibleDurationMs() + deltaMs).coerceIn(100L, 120_000L)
+                                    latestOnResizePhoto(newDur)
+                                } else {
+                                    val spd = c.speed.coerceIn(0.1f, 4.0f)
+                                    val durSec = ((c.durationMs / 1000f) / spd).coerceAtLeast(0.2f)
+                                    val deltaRatio = dragAmount.x / (durSec * pxPerSec.coerceAtLeast(1f))
                                     val minSpanRatio = (InShotTimelineConstants.MIN_CLIP_DURATION_SEC / durSec).coerceIn(0.005f, 0.9f)
                                     val newEnd = (c.trimEndRatio + deltaRatio)
                                         .coerceIn((c.trimStartRatio + minSpanRatio).coerceAtMost(c.sourceMaxRatio), c.sourceMaxRatio)
                                     val edgeMs = (newEnd * c.durationMs).toLong()
                                     latestOnLiveTrim(c.trimStartRatio, newEnd, edgeMs)
                                 }
-                            )
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Canvas(modifier = Modifier.size(8.dp, 14.dp)) {
-                        val path = Path().apply {
-                            moveTo(size.width * 0.25f, size.height * 0.15f)
-                            lineTo(size.width * 0.80f, size.height * 0.50f)
-                            lineTo(size.width * 0.25f, size.height * 0.85f)
-                        }
-                        drawPath(
-                            path = path,
-                            color = Color(0xFF1E1E1E),
-                            style = Stroke(
-                                width = 2.2.dp.toPx(),
-                                cap = StrokeCap.Round,
-                                join = StrokeJoin.Round
-                            )
+                            }
                         )
-                    }
-                }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(2.5.dp)
+                        .height(18.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(Color(0xFF181818))
+                )
             }
         }
     }
