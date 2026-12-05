@@ -560,7 +560,7 @@ object MakeEffectsSanitizer {
                 bgBlur = (o.floatAny("bg_blur", "bgBlur") ?: 0f).coerceIn(0f, 1f),
                 darkSpotlight = (o.floatAny("dark_spotlight", "darkSpotlight", "spotlight") ?: 0f).coerceIn(0f, 1f),
                 neonOutline = (o.floatAny("neon_outline", "neonOutline") ?: 0f).coerceIn(0f, 1f),
-                neonColorHex = parseHexColor(o.strAny("neon_color", "neonColor", "color"), 0xFF00E5FF),
+                neonColorHex = parseColorHex(o.strAny("neon_color", "neonColor", "color")) ?: 0xFF00E5FF,
                 subjectGlow = (o.floatAny("subject_glow", "subjectGlow", "glow") ?: 0f).coerceIn(0f, 1f)
             )
         }
