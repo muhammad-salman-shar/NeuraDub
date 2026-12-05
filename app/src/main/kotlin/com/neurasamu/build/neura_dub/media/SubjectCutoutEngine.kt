@@ -88,6 +88,28 @@ object SubjectCutoutEngine {
         maxDim: Int
     ): Bitmap? {
         val src = clip.playbackSourceString() ?: return null
+        if (clip.isPhoto) {
+            return try {
+                val bmp = if (src.startsWith("content://") || src.startsWith("file://")) {
+                    val uri = Uri.parse(src)
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    context.contentResolver.openInputStream(uri)?.use {
+                        BitmapFactory.decodeStream(it, null, bounds)
+                    }
+                    val longest = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
+                    val sample = (longest / maxDim.coerceAtLeast(360)).coerceAtLeast(1)
+                    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                    context.contentResolver.openInputStream(uri)?.use {
+                        BitmapFactory.decodeStream(it, null, opts)
+                    }
+                } else {
+                    BitmapFactory.decodeFile(src)
+                } ?: return null
+                scaleDownIfNeeded(bmp, maxDim)
+            } catch (_: Exception) {
+                null
+            }
+        }
         val retriever = MediaMetadataRetriever()
         return try {
             if (src.startsWith("content://") || src.startsWith("file://")) {

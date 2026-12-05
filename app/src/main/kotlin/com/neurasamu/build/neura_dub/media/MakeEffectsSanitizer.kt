@@ -13,6 +13,7 @@ import com.neurasamu.build.neura_dub.model.EffectsKineticTextSpec
 import com.neurasamu.build.neura_dub.model.EffectsMotionGraphicItem
 import com.neurasamu.build.neura_dub.model.EffectsSpeedRampPoint
 import com.neurasamu.build.neura_dub.model.EffectsSubjectFxSpec
+import com.neurasamu.build.neura_dub.model.EffectsTimelineOp
 import com.neurasamu.build.neura_dub.model.EffectsTransitionItem
 import com.neurasamu.build.neura_dub.model.EffectsVisualItem
 import com.neurasamu.build.neura_dub.model.MakeEffectsSpec
@@ -49,13 +50,20 @@ object MakeEffectsSanitizer {
         "bloom", "glow", "lens_flare", "vhs", "scanlines", "ripple",
         "embers", "dust", "rain", "snow", "particles",
         "defocus", "blur_in", "blur_out", "invert_flash", "solarize",
-        "ghost_echo", "stretch_reveal", "crt_bars", "toon_shade", "cartoon"
+        "ghost_echo", "stretch_reveal", "crt_bars", "toon_shade", "cartoon",
+        "halftone", "dot_grid", "starfield", "speed_lines", "red_light_leak"
+    )
+
+    private val VALID_TIMELINE_OPS = setOf(
+        "set_photo_duration", "apply_all_photo_duration", "trim_clip", "split_at_ms",
+        "delete_clip_index", "duplicate_clip_index", "reorder_clips", "set_clip_speed",
+        "set_clip_transition", "apply_all_transitions", "set_clip_volume"
     )
 
     private val VALID_TRANSITIONS = setOf(
         "whip_pan", "zoom_through", "glitch_cut", "light_leak",
         "light_leak_flash", "cross_dissolve", "slide", "luma_fade",
-        "blur_transition", "invert_cut"
+        "blur_transition", "invert_cut", "filmstrip_roll", "red_light_leak"
     )
 
     private val VALID_COMBO_ANIMS = setOf(
@@ -96,6 +104,30 @@ object MakeEffectsSanitizer {
         val name = root.strAny("name", "title", "preset_name")?.take(48)?.ifBlank { "Custom AI Effect" }
             ?: "Custom AI Effect"
         val smoothSlowMo = root.boolAny("smooth_slow_mo", "smoothSlowMo", "optical_flow", "smooth_slowmo") ?: false
+
+        // 0. Full-Control Timeline Operations (Zero-Touch Commander)
+        val timelineOps = mutableListOf<EffectsTimelineOp>()
+        root.arrAny("timeline_ops", "timelineOps", "clip_ops", "clipOps")?.forEach { el ->
+            val o = el as? JsonObject ?: return@forEach
+            val rawOp = normalizeToken(o.strAny("op", "action", "type") ?: "")
+            if (rawOp !in VALID_TIMELINE_OPS) return@forEach
+            val rawTrans = normalizeToken(o.strAny("transition_type", "transitionType", "transition") ?: "none")
+            val safeTrans = if (rawTrans == "none" || rawTrans in VALID_TRANSITIONS) rawTrans else "cross_dissolve"
+            timelineOps += EffectsTimelineOp(
+                op = rawOp,
+                clipIndex = (o.intAny("clip_index", "clipIndex", "index", "from_index") ?: 0).coerceIn(0, 64),
+                toIndex = (o.intAny("to_index", "toIndex", "target_index") ?: 0).coerceIn(0, 64),
+                durationMs = (o.longAny("duration_ms", "durationMs") ?: 2_000L).coerceIn(100L, 120_000L),
+                startRatio = (o.floatAny("start_ratio", "startRatio", "trim_start") ?: 0f).coerceIn(0f, 0.98f),
+                endRatio = (o.floatAny("end_ratio", "endRatio", "trim_end") ?: 1f).coerceIn(0.02f, 1f),
+                atMs = (o.longAny("at_ms", "atMs", "timestamp_ms", "time_ms") ?: 0L).coerceIn(100L, 3_600_000L),
+                speed = (o.floatAny("speed", "rate") ?: 1.0f).coerceIn(0.1f, 4.0f),
+                transitionType = safeTrans,
+                transitionMs = (o.longAny("transition_ms", "transitionMs", "duration_ms") ?: 350L).coerceIn(150L, 1200L),
+                volume = (o.floatAny("volume", "gain") ?: 1.0f).coerceIn(0f, 2.0f),
+                muted = o.boolAny("muted", "is_muted", "mute") ?: false
+            )
+        }
 
         // 1. Cuts / Split / Speed Ramps / Freeze
         val cuts = mutableListOf<EffectsCutAction>()
@@ -463,6 +495,7 @@ object MakeEffectsSanitizer {
             schemaVersion = schemaVer,
             name = name,
             smoothSlowMo = autoSmoothSlowMo,
+            timelineOps = timelineOps.take(48),
             cuts = cuts.take(32),
             speedRamps = speedRamps.sortedBy { it.timeMs }.take(24),
             freezeFrames = freezeFrames.sortedBy { it.timestampMs }.take(12),
@@ -482,7 +515,7 @@ object MakeEffectsSanitizer {
         )
 
         var activeModules = 0
-        if (cuts.isNotEmpty() || speedRamps.isNotEmpty() || freezeFrames.isNotEmpty() || smoothSlowMo) activeModules++
+        if (timelineOps.isNotEmpty() || cuts.isNotEmpty() || speedRamps.isNotEmpty() || freezeFrames.isNotEmpty() || smoothSlowMo) activeModules++
         if (keyframes.isNotEmpty() || comboAnims.isNotEmpty()) activeModules++
         if (visualFx.isNotEmpty()) activeModules++
         if (transitions.isNotEmpty()) activeModules++

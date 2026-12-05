@@ -1973,15 +1973,17 @@ private fun VideoToolDetailPanel(
 
             VideoTool.DURATION -> {
                 val photoCount = state.videoClips.count { it.isPhoto }
+                val targetPhoto = activeVideoClip?.takeIf { it.isPhoto }
+                    ?: state.videoClips.firstOrNull { it.isPhoto }
                 BottomToolActionHeader(
                     title = "Photo Duration",
                     onCancel = onCancelToolDetail,
                     onConfirm = onCloseToolDetail
                 )
                 PhotoDurationPanel(
-                    clipLabel = activeVideoClip?.label ?: "No Clip",
-                    isPhoto = activeVideoClip?.isPhoto == true,
-                    durationMs = activeVideoClip?.visibleDurationMs() ?: 2_000L,
+                    clipLabel = targetPhoto?.label ?: (activeVideoClip?.label ?: "No Photo Clip"),
+                    isPhoto = targetPhoto != null,
+                    durationMs = targetPhoto?.visibleDurationMs() ?: 2_000L,
                     photoCount = photoCount,
                     onDurationChangeMs = onSetPhotoDurationMs,
                     onApplyAllPhotosMs = onApplyAllPhotoDurationMs

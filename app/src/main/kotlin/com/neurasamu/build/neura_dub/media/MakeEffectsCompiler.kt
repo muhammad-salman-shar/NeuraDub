@@ -18,7 +18,8 @@ data class EffectsCompileSummary(
     val detectedBeatCount: Int,
     val appliedCuts: Int,
     val addedTextCount: Int,
-    val totalFxCount: Int
+    val totalFxCount: Int,
+    val appliedTimelineOps: Int = 0
 )
 
 object MakeEffectsCompiler {
@@ -34,6 +35,125 @@ object MakeEffectsCompiler {
     ): EffectsCompileSummary {
         val safeTotal = totalDurationMs.coerceAtLeast(1000L)
         var next = current
+
+        // ------------------------------------------------------------------
+        // MODULE 0: Full-Control Timeline Commander (Zero-Touch AI Ops)
+        // ------------------------------------------------------------------
+        var appliedTimelineOps = 0
+        if (spec.timelineOps.isNotEmpty() && next.videoClips.isNotEmpty()) {
+            var clips = next.videoClips.toMutableList()
+            for (op in spec.timelineOps) {
+                when (op.op) {
+                    "set_photo_duration" -> {
+                        if (op.clipIndex in clips.indices && clips[op.clipIndex].isPhoto) {
+                            val dur = op.durationMs.coerceIn(100L, 120_000L)
+                            clips[op.clipIndex] = clips[op.clipIndex].copy(
+                                durationMs = dur,
+                                trimStartRatio = 0f,
+                                trimEndRatio = 1f,
+                                sourceMinRatio = 0f,
+                                sourceMaxRatio = 1f
+                            )
+                            appliedTimelineOps++
+                        }
+                    }
+                    "apply_all_photo_duration" -> {
+                        val dur = op.durationMs.coerceIn(100L, 120_000L)
+                        var touched = false
+                        for (i in clips.indices) {
+                            if (clips[i].isPhoto) {
+                                clips[i] = clips[i].copy(
+                                    durationMs = dur,
+                                    trimStartRatio = 0f,
+                                    trimEndRatio = 1f,
+                                    sourceMinRatio = 0f,
+                                    sourceMaxRatio = 1f
+                                )
+                                touched = true
+                            }
+                        }
+                        if (touched) appliedTimelineOps++
+                    }
+                    "trim_clip" -> {
+                        if (op.clipIndex in clips.indices) {
+                            val c = clips[op.clipIndex]
+                            val sR = op.startRatio.coerceIn(c.sourceMinRatio, c.sourceMaxRatio)
+                            val eR = op.endRatio.coerceIn((sR + 0.02f).coerceAtMost(c.sourceMaxRatio), c.sourceMaxRatio)
+                            clips[op.clipIndex] = c.copy(trimStartRatio = sR, trimEndRatio = eR)
+                            appliedTimelineOps++
+                        }
+                    }
+                    "split_at_ms" -> {
+                        val splitRes = splitVideoListAtTime(clips, op.atMs)
+                        if (splitRes != null) {
+                            clips = splitRes.toMutableList()
+                            appliedTimelineOps++
+                        }
+                    }
+                    "delete_clip_index" -> {
+                        if (clips.size > 1 && op.clipIndex in clips.indices) {
+                            clips.removeAt(op.clipIndex)
+                            appliedTimelineOps++
+                        }
+                    }
+                    "duplicate_clip_index" -> {
+                        if (op.clipIndex in clips.indices && clips.size < 40) {
+                            val copyClip = clips[op.clipIndex].copy(id = UUID.randomUUID().toString())
+                            clips.add(op.clipIndex + 1, copyClip)
+                            appliedTimelineOps++
+                        }
+                    }
+                    "reorder_clips" -> {
+                        if (op.clipIndex in clips.indices && op.toIndex in clips.indices && op.clipIndex != op.toIndex) {
+                            val moved = clips.removeAt(op.clipIndex)
+                            clips.add(op.toIndex, moved)
+                            appliedTimelineOps++
+                        }
+                    }
+                    "set_clip_speed" -> {
+                        if (op.clipIndex in clips.indices) {
+                            val spd = op.speed.coerceIn(0.1f, 4.0f)
+                            clips[op.clipIndex] = clips[op.clipIndex].copy(
+                                speed = spd,
+                                smoothSlowMo = spec.smoothSlowMo || spd < 0.92f
+                            )
+                            appliedTimelineOps++
+                        }
+                    }
+                    "set_clip_transition" -> {
+                        if (op.clipIndex in 0 until clips.lastIndex) {
+                            clips[op.clipIndex] = clips[op.clipIndex].copy(
+                                transitionOutType = op.transitionType,
+                                transitionOutDurationMs = op.transitionMs.coerceIn(150L, 1200L)
+                            )
+                            appliedTimelineOps++
+                        }
+                    }
+                    "apply_all_transitions" -> {
+                        if (clips.size > 1) {
+                            val dur = op.transitionMs.coerceIn(150L, 1200L)
+                            for (i in 0 until clips.lastIndex) {
+                                clips[i] = clips[i].copy(
+                                    transitionOutType = op.transitionType,
+                                    transitionOutDurationMs = dur
+                                )
+                            }
+                            appliedTimelineOps++
+                        }
+                    }
+                    "set_clip_volume" -> {
+                        if (op.clipIndex in clips.indices) {
+                            clips[op.clipIndex] = clips[op.clipIndex].copy(
+                                volume = if (op.muted) 0f else op.volume.coerceIn(0f, 2f),
+                                isMuted = op.muted
+                            )
+                            appliedTimelineOps++
+                        }
+                    }
+                }
+            }
+            next = next.copy(videoClips = clips)
+        }
 
         // ------------------------------------------------------------------
         // MODULE 1: Cuts / Splits & Speed Ramps + Smooth Slow-Mo

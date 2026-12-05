@@ -204,10 +204,27 @@ data class EffectsAudioFxSpec(
 )
 
 @Serializable
+@Serializable
+data class EffectsTimelineOp(
+    val op: String,
+    val clipIndex: Int = 0,
+    val toIndex: Int = 0,
+    val durationMs: Long = 2_000L,
+    val startRatio: Float = 0f,
+    val endRatio: Float = 1f,
+    val atMs: Long = 0L,
+    val speed: Float = 1.0f,
+    val transitionType: String = "none",
+    val transitionMs: Long = 350L,
+    val volume: Float = 1.0f,
+    val muted: Boolean = false
+)
+
 data class MakeEffectsSpec(
     val schemaVersion: Int = 2,
     val name: String = "Custom AI Effect",
     val smoothSlowMo: Boolean = false,
+    val timelineOps: List<EffectsTimelineOp> = emptyList(),
     val cuts: List<EffectsCutAction> = emptyList(),
     val speedRamps: List<EffectsSpeedRampPoint> = emptyList(),
     val freezeFrames: List<EffectsFreezeFrame> = emptyList(),

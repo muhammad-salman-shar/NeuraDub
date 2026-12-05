@@ -172,4 +172,59 @@ SUPPORTED TOKENS:
 - kinetic_texts.anim_in/out: none, fade, pop, slide_left, slide_right, slide_up, slide_down, typewriter
 - ranges: intensity 0..100, color sliders -100..100, speed 0.20..4.0, scale 0.5..2.5"""
     }
+
+    fun buildStage1AnalyzePrompt(
+        videoDurationMs: Long = 15_000L,
+        videoWidth: Int = 1080,
+        videoHeight: Int = 1920,
+        clipCount: Int = 1,
+        clipSummary: String = ""
+    ): String {
+        val safeDurMs = videoDurationMs.coerceAtLeast(1000L)
+        val durLabel = formatDurationLabel(safeDurMs)
+        val orientation = if (videoHeight >= videoWidth) "Vertical ($videoWidth x $videoHeight)" else "Landscape ($videoWidth x $videoHeight)"
+        val clipLine = if (clipSummary.isNotBlank()) "- User Clips Now: $clipSummary
+" else ""
+
+        return """You are a Senior Video Edit Analyst (Stage 1 of 2).
+Watch the reference video carefully and inspect the user's current timeline info below.
+Do NOT output JSON yet. Output a crisp, structured **EDIT BLUEPRINT** covering:
+1. **Beat & Rhythm Map**: Key beat/drop timestamps (in ms), tempo feel, and where cuts/impacts hit.
+2. **Clip & Photo Timing Plan**: How many photos/clips are used, exact duration per photo/clip (0.1s-120s), clip order, and any speed/slow-mo/freeze adjustments.
+3. **Cutout & Layer Stack**: Which moments use subject cutouts, multi-layer overlays/cards, or background vs foreground depth.
+4. **Motion, Keyframes & Shaders**: Exact zoom/pan/tilt keyframes, blur/shake/flash/glitch/light-leak effects, transitions, and text/captions.
+
+USER PROJECT CONTEXT:
+- Target Length: $durLabel ($safeDurMs ms)
+- Canvas: $orientation
+- Clip Count: $clipCount
+${clipLine}
+After giving this Blueprint, tell the user: "Ready for Stage 2 — copy Prompt 2 to generate the complete NeuraDub JSON edit."""".trimIndent()
+    }
+
+    fun buildStage2JsonPrompt(
+        card: EffectPromptCard,
+        videoDurationMs: Long = 15_000L,
+        videoWidth: Int = 1080,
+        videoHeight: Int = 1920,
+        clipCount: Int = 1,
+        clipSummary: String = ""
+    ): String {
+        val basePrompt = buildMasterPrompt(
+            card = card,
+            videoDurationMs = videoDurationMs,
+            videoWidth = videoWidth,
+            videoHeight = videoHeight,
+            clipCount = clipCount,
+            clipSummary = clipSummary
+        )
+        val registryBlock = CapabilityRegistry.buildRegistryPromptBlock()
+        return """$basePrompt
+
+$registryBlock
+
+ZERO-TOUCH FULL CONTROL REQUIREMENT:
+- Include "timeline_ops" in JSON whenever clips need photo duration set (0.1s-120s), clip trimming, splitting, deleting, duplicating, reordering, speed changes, or transitions so the user does NOT have to manually adjust the timeline.
+- Return ONE complete valid JSON object inside ```json ... ```.""".trimIndent()
+    }
 }

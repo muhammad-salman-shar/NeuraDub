@@ -55,6 +55,11 @@ data class FrameEffectEval(
     val dust: Float = 0f,
     val rain: Float = 0f,
     val snow: Float = 0f,
+    val halftone: Float = 0f,
+    val starfield: Float = 0f,
+    val redLightLeak: Float = 0f,
+    val filmstripRoll: Float = 0f,
+    val filmstripProgress: Float = 0f,
     val timeSec: Float = 0f
 ) {
     fun hasShaderFx(): Boolean =
@@ -69,7 +74,8 @@ data class FrameEffectEval(
     fun hasOverlayFx(): Boolean =
         flashAlpha > 0.004f || lightLeak > 0.004f || lensFlare > 0.004f ||
             lumaFade > 0.004f || embers > 0.004f || dust > 0.004f ||
-            rain > 0.004f || snow > 0.004f || vhs > 0.02f
+            rain > 0.004f || snow > 0.004f || vhs > 0.02f ||
+            halftone > 0.004f || starfield > 0.004f || redLightLeak > 0.004f || filmstripRoll > 0.004f
 }
 
 object EffectsMotionEngine {
@@ -274,6 +280,11 @@ object EffectsMotionEngine {
         var dust = 0f
         var rain = 0f
         var snow = 0f
+        var halftone = 0f
+        var starfield = 0f
+        var redLightLeak = 0f
+        var filmstripRoll = 0f
+        var filmstripProgress = 0f
 
         for (fx in plan.visualEffects) {
             val end = fx.startMs + fx.durationMs
@@ -334,6 +345,9 @@ object EffectsMotionEngine {
                     "dust" -> dust = maxOf(dust, amp)
                     "rain" -> rain = maxOf(rain, amp)
                     "snow" -> snow = maxOf(snow, amp)
+                    "halftone", "dot_grid" -> halftone = maxOf(halftone, amp)
+                    "starfield", "speed_lines" -> starfield = maxOf(starfield, amp)
+                    "red_light_leak" -> redLightLeak = maxOf(redLightLeak, amp * env)
                 }
             }
         }
@@ -378,6 +392,17 @@ object EffectsMotionEngine {
                     "slide" -> {
                         val dir = if (u < 0.5f) -u * 2f else (1f - u) * 2f
                         panX += dir * 0.5f * tr.intensity
+                    }
+                    "filmstrip_roll" -> {
+                        val dir = if (u < 0.5f) -u * 2f else (1f - u) * 2f
+                        panY += dir * 0.65f * tr.intensity
+                        motionBlur = maxOf(motionBlur, peak * 0.55f)
+                        filmstripRoll = maxOf(filmstripRoll, peak)
+                        filmstripProgress = u
+                    }
+                    "red_light_leak" -> {
+                        redLightLeak = maxOf(redLightLeak, peak)
+                        flashAlpha = maxOf(flashAlpha, peak * 0.35f)
                     }
                 }
             }
@@ -445,6 +470,11 @@ object EffectsMotionEngine {
             dust = dust.coerceIn(0f, 1f),
             rain = rain.coerceIn(0f, 1f),
             snow = snow.coerceIn(0f, 1f),
+            halftone = halftone.coerceIn(0f, 1f),
+            starfield = starfield.coerceIn(0f, 1f),
+            redLightLeak = redLightLeak.coerceIn(0f, 1f),
+            filmstripRoll = filmstripRoll.coerceIn(0f, 1f),
+            filmstripProgress = filmstripProgress.coerceIn(0f, 1f),
             timeSec = tSec
         )
     }
@@ -461,7 +491,60 @@ object EffectsMotionEngine {
         plan: CompiledEffectsPlan? = null,
         globalTimeMs: Long = (eval.timeSec * 1000f).toLong()
     ) {
-        // 0. Multi-Photo Collage PIP Cards & AI Subject Cutout Reveals
+        val prePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val tPre = eval.timeSec
+
+        // 0A. Starfield / Speed-Lines Backdrop (renders under cutouts for viral intro look)
+        if (eval.starfield > 0.01f) {
+            val bgAlpha = (235 * eval.starfield).roundToInt().coerceIn(20, 245)
+            prePaint.style = Paint.Style.FILL
+            prePaint.color = Color.argb(bgAlpha, 4, 5, 10)
+            canvas.drawRect(0f, 0f, w, h, prePaint)
+
+            val cx = w * 0.5f
+            val cy = h * 0.5f
+            val maxR = maxOf(w, h) * 0.78f
+            val starCount = (45 + (eval.starfield * 65f).roundToInt()).coerceAtMost(110)
+            prePaint.style = Paint.Style.STROKE
+            prePaint.strokeCap = Paint.Cap.ROUND
+            for (i in 0 until starCount) {
+                val angle = ((i * 2.39996f) % (2f * PI.toFloat()))
+                val speed = 0.45f + (i % 7) * 0.14f
+                val prog = ((i * 0.173f + tPre * speed) % 1f)
+                val r0 = maxR * (prog * prog) * 0.85f
+                val r1 = maxR * ((prog + 0.08f).coerceAtMost(1f).let { it * it })
+                val x0 = cx + cos(angle) * r0
+                val y0 = cy + sin(angle) * r0
+                val x1 = cx + cos(angle) * r1
+                val y1 = cy + sin(angle) * r1
+                val sAlpha = ((140 + (prog * 115f)) * eval.starfield).roundToInt().coerceIn(30, 255)
+                prePaint.strokeWidth = (1.2f + prog * 2.6f) * (w / 720f).coerceAtLeast(0.7f)
+                prePaint.color = Color.argb(sAlpha, 235, 242, 255)
+                canvas.drawLine(x0, y0, x1, y1, prePaint)
+            }
+        }
+
+        // 0B. Halftone Dot-Matrix Grid (renders between background & foreground cutouts)
+        if (eval.halftone > 0.01f) {
+            val step = (w / 26f).coerceIn(14f, 44f)
+            val dotR = (step * 0.24f * (0.65f + 0.35f * eval.halftone)).coerceAtLeast(2.2f)
+            val dAlpha = (155 * eval.halftone).roundToInt().coerceIn(20, 190)
+            prePaint.style = Paint.Style.FILL
+            prePaint.color = Color.argb(dAlpha, 12, 12, 16)
+            var y = step * 0.5f
+            var rowIdx = 0
+            while (y < h) {
+                var x = if (rowIdx % 2 == 0) step * 0.5f else step
+                while (x < w) {
+                    canvas.drawCircle(x, y, dotR, prePaint)
+                    x += step
+                }
+                y += step * 0.88f
+                rowIdx++
+            }
+        }
+
+        // 0C. Multi-Photo Collage PIP Cards & AI Subject Cutout Reveals
         if (plan != null) {
             CapCutLayerRenderer.drawCollageAndCutouts(canvas, plan, globalTimeMs, w, h)
         }
@@ -571,6 +654,46 @@ object EffectsMotionEngine {
             paint.shader = grad
             canvas.drawRect(0f, 0f, w, h, paint)
             paint.shader = null
+        }
+
+        // 7B. Viral Crimson Red Light Leak Flash
+        if (eval.redLightLeak > 0.01f) {
+            val gradRed = RadialGradient(
+                w * 0.18f,
+                h * 0.28f,
+                maxOf(w, h) * 0.95f,
+                intArrayOf(
+                    Color.argb((220 * eval.redLightLeak).roundToInt().coerceIn(0, 235), 255, 36, 48),
+                    Color.argb((140 * eval.redLightLeak).roundToInt().coerceIn(0, 175), 185, 12, 24),
+                    Color.TRANSPARENT
+                ),
+                floatArrayOf(0f, 0.48f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            paint.style = Paint.Style.FILL
+            paint.shader = gradRed
+            canvas.drawRect(0f, 0f, w, h, paint)
+            paint.shader = null
+        }
+
+        // 7C. Vertical Filmstrip Roll Cinematic Bar
+        if (eval.filmstripRoll > 0.01f) {
+            val barH = h * 0.11f
+            val barY = ((1f - eval.filmstripProgress) * (h + barH)) - barH
+            paint.style = Paint.Style.FILL
+            paint.color = Color.argb((245 * eval.filmstripRoll).roundToInt().coerceIn(40, 255), 8, 8, 10)
+            canvas.drawRect(0f, barY, w, barY + barH, paint)
+            // Subtle sprocket perforations along top/bottom of filmstrip bar
+            paint.color = Color.argb((130 * eval.filmstripRoll).roundToInt().coerceIn(20, 160), 230, 230, 235)
+            val notchW = w * 0.045f
+            val notchH = barH * 0.18f
+            val gap = w * 0.09f
+            var nx = gap * 0.4f
+            while (nx < w - notchW) {
+                canvas.drawRect(nx, barY + barH * 0.14f, nx + notchW, barY + barH * 0.14f + notchH, paint)
+                canvas.drawRect(nx, barY + barH * 0.68f, nx + notchW, barY + barH * 0.68f + notchH, paint)
+                nx += gap
+            }
         }
 
         // 8. Optical Lens Flare Streak

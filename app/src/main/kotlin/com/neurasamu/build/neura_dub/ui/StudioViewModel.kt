@@ -2602,12 +2602,13 @@ class StudioViewModel @Inject constructor(
             _activeProject.value = updatedProject
             scheduleDebouncedDraftSave(updatedProject)
 
-            if (spec.audioFx.enabled || summary.appliedCuts > 0 || spec.speedRamps.isNotEmpty()) {
+            if (spec.audioFx.enabled || summary.appliedCuts > 0 || summary.appliedTimelineOps > 0 || spec.speedRamps.isNotEmpty()) {
                 scheduleAudioCacheRebuild(updatedProject)
             }
 
             val parts = mutableListOf<String>()
             if (summary.detectedBeatCount > 0) parts += "${summary.detectedBeatCount} beats"
+            if (summary.appliedTimelineOps > 0) parts += "${summary.appliedTimelineOps} ops"
             if (summary.appliedCuts > 0) parts += "${summary.appliedCuts} cuts"
             if (summary.totalFxCount > 0) parts += "${summary.totalFxCount} FX"
             if (summary.addedTextCount > 0) parts += "${summary.addedTextCount} texts"
