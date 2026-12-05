@@ -2513,6 +2513,8 @@ class StudioViewModel @Inject constructor(
 
             val needsBeats = spec.beatSync.enabled ||
                 spec.visualEffects.any { it.syncToBeats } ||
+                spec.overlayLayers.any { it.syncToBeats } ||
+                spec.sfxLayers.any { it.syncToBeatIndex >= 0 } ||
                 spec.kineticTexts.any { it.syncToBeatIndex >= 0 }
 
             val detectedBeats = if (needsBeats) {
@@ -2567,6 +2569,28 @@ class StudioViewModel @Inject constructor(
                 }
             }
 
+            val sfxWavPaths = mutableMapOf<String, String>()
+            if (spec.sfxLayers.isNotEmpty()) {
+                _effectsApplyState.value = MakeEffectsUiState(
+                    stage = EffectsApplyStage.LOADING,
+                    progress = 0.83f,
+                    statusLine = "Synthesizing Sound Effects..."
+                )
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    for (sfx in spec.sfxLayers) {
+                        val f = com.neurasamu.build.neura_dub.audio.ProceduralSfxSynthesizer.getOrSynthesizeWav(
+                            context = appContext,
+                            asset = sfx.asset,
+                            durationMs = sfx.durationMs,
+                            pitchSemitones = sfx.pitchSemitones
+                        )
+                        if (f != null && f.exists()) {
+                            sfxWavPaths[sfx.id] = f.absolutePath
+                        }
+                    }
+                }
+            }
+
             _effectsApplyState.value = MakeEffectsUiState(
                 stage = EffectsApplyStage.APPLYING,
                 progress = 0.88f,
@@ -2586,7 +2610,8 @@ class StudioViewModel @Inject constructor(
                 detectedBeatsMs = detectedBeats,
                 totalDurationMs = totalDurMs,
                 collageImagePaths = collagePaths,
-                cutoutImagePaths = cutoutPaths
+                cutoutImagePaths = cutoutPaths,
+                sfxWavPaths = sfxWavPaths
             )
 
             _undoStack.value = (_undoStack.value + oldSnap).takeLast(40)
@@ -2606,7 +2631,7 @@ class StudioViewModel @Inject constructor(
             _activeProject.value = updatedProject
             scheduleDebouncedDraftSave(updatedProject)
 
-            if (spec.audioFx.enabled || summary.appliedCuts > 0 || summary.appliedTimelineOps > 0 || spec.speedRamps.isNotEmpty()) {
+            if (spec.audioFx.enabled || summary.appliedCuts > 0 || summary.appliedTimelineOps > 0 || spec.speedRamps.isNotEmpty() || summary.addedSfxCount > 0 || spec.sfxLayers.isNotEmpty()) {
                 scheduleAudioCacheRebuild(updatedProject)
             }
 
@@ -2615,6 +2640,7 @@ class StudioViewModel @Inject constructor(
             if (summary.appliedTimelineOps > 0) parts += "${summary.appliedTimelineOps} ops"
             if (summary.appliedCuts > 0) parts += "${summary.appliedCuts} cuts"
             if (summary.totalFxCount > 0) parts += "${summary.totalFxCount} FX"
+            if (summary.addedSfxCount > 0) parts += "${summary.addedSfxCount} SFX"
             if (summary.addedTextCount > 0) parts += "${summary.addedTextCount} texts"
             val detail = if (parts.isNotEmpty()) " (${parts.joinToString(", ")})" else ""
 

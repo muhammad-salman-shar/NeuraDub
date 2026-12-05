@@ -91,12 +91,66 @@ object EffectsMotionEngine {
 
     val NEUTRAL = FrameEffectEval()
 
+    fun evaluateCubicBezier(tRaw: Float, x1Raw: Float, y1: Float, x2Raw: Float, y2: Float): Float {
+        val x = tRaw.coerceIn(0f, 1f).toDouble()
+        if (x <= 0.0) return 0f
+        if (x >= 1.0) return 1f
+        val x1 = x1Raw.coerceIn(0f, 1f).toDouble()
+        val x2 = x2Raw.coerceIn(0f, 1f).toDouble()
+        val ax = 3.0 * x1 - 3.0 * x2 + 1.0
+        val bx = 3.0 * x2 - 6.0 * x1
+        val cx = 3.0 * x1
+
+        fun sampleX(u: Double): Double = ((ax * u + bx) * u + cx) * u
+        fun sampleDx(u: Double): Double = (3.0 * ax * u + 2.0 * bx) * u + cx
+
+        // Newton-Raphson solver with bisection fallback (guaranteed monotonic convergence)
+        var u = x
+        var converged = false
+        for (i in 0 until 8) {
+            val err = sampleX(u) - x
+            if (kotlin.math.abs(err) < 1e-5) {
+                converged = true
+                break
+            }
+            val dx = sampleDx(u)
+            if (kotlin.math.abs(dx) < 1e-6) break
+            u = (u - err / dx).coerceIn(0.0, 1.0)
+        }
+        if (!converged) {
+            var lo = 0.0
+            var hi = 1.0
+            u = x
+            for (i in 0 until 16) {
+                val mid = 0.5 * (lo + hi)
+                if (sampleX(mid) < x) lo = mid else hi = mid
+                u = mid
+            }
+        }
+        val ay = 3.0 * y1 - 3.0 * y2 + 1.0
+        val by = 3.0 * y2 - 6.0 * y1
+        val cy = 3.0 * y1
+        return (((ay * u + by) * u + cy) * u).toFloat().coerceIn(-0.45f, 1.45f)
+    }
+
+    fun ease(tRaw: Float, curve: String, cubicBezier: List<Float>): Float {
+        if (cubicBezier.size == 4) {
+            return evaluateCubicBezier(tRaw, cubicBezier[0], cubicBezier[1], cubicBezier[2], cubicBezier[3])
+        }
+        return ease(tRaw, curve)
+    }
+
     fun ease(tRaw: Float, curve: String): Float {
         val t = tRaw.coerceIn(0f, 1f)
         return when (curve) {
             "linear" -> t
             "ease_in" -> t * t * t
             "ease_out" -> 1f - (1f - t).pow(3)
+            "expo_out" -> evaluateCubicBezier(t, 0.16f, 1.0f, 0.30f, 1.0f)
+            "expo_in" -> evaluateCubicBezier(t, 0.70f, 0.0f, 0.84f, 0.0f)
+            "snappy" -> evaluateCubicBezier(t, 0.22f, 1.0f, 0.36f, 1.0f)
+            "whip" -> evaluateCubicBezier(t, 0.85f, 0.0f, 0.15f, 1.0f)
+            "overshoot" -> evaluateCubicBezier(t, 0.34f, 1.40f, 0.64f, 1.0f)
             "bounce" -> {
                 val n1 = 7.5625f
                 val d1 = 2.75f
@@ -138,7 +192,7 @@ object EffectsMotionEngine {
             val b = ramps[i + 1]
             if (timeMs in a.timeMs..b.timeMs) {
                 val span = (b.timeMs - a.timeMs).coerceAtLeast(1L).toFloat()
-                val k = ease((timeMs - a.timeMs) / span, b.easing)
+                val k = ease((timeMs - a.timeMs) / span, b.easing, b.cubicBezier)
                 return (a.speed + (b.speed - a.speed) * k).coerceIn(0.20f, 4.0f)
             }
         }
@@ -217,7 +271,7 @@ object EffectsMotionEngine {
                         val b = kfs[i + 1]
                         if (timeMs in a.timeMs..b.timeMs) {
                             val span = (b.timeMs - a.timeMs).coerceAtLeast(1L).toFloat()
-                            val p = ease((timeMs - a.timeMs) / span, b.easing)
+                            val p = ease((timeMs - a.timeMs) / span, b.easing, b.cubicBezier)
                             scale *= (a.scale + (b.scale - a.scale) * p)
                             panX += (a.panX + (b.panX - a.panX) * p)
                             panY += (a.panY + (b.panY - a.panY) * p)
@@ -687,6 +741,7 @@ object EffectsMotionEngine {
         // 5. Procedural Motion Graphics (Dashed Ring, Light Ribbon, Shockwave, Viewfinder, Glow Rays)
         if (plan != null) {
             CapCutLayerRenderer.drawMotionGraphics(canvas, plan, globalTimeMs, w, h)
+            ProceduralOverlayRenderer.drawOverlayLayers(canvas, plan, globalTimeMs, w, h)
         }
 
         // 6. Subtle VHS Horizontal Scanlines

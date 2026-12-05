@@ -53,17 +53,31 @@ object CapabilityRegistry {
         ),
         CapabilitySpec(
             id = "speed_and_velocity",
-            family = "Speed & Velocity Curves",
+            family = "Speed & Velocity Curves (Cubic Bezier Graph)",
             jsonKey = "speed_ramps, smooth_slow_mo",
-            summary = "Keyframed speed ramps (0.20x-4.0x) with easing and optical smooth slow-mo toggle",
-            parameters = "time_ms, speed (0.2-4.0), easing, smooth_slow_mo (bool)"
+            summary = "Keyframed speed ramps (0.20x-4.0x) with true cubic_bezier: [x1,y1,x2,y2] graph physics & named curves (expo_out, expo_in, snappy, whip, overshoot)",
+            parameters = "time_ms, speed (0.2-4.0), easing, cubic_bezier ([x1,y1,x2,y2]), smooth_slow_mo (bool)"
         ),
         CapabilitySpec(
             id = "camera_keyframes",
-            family = "Transform & Keyframes",
+            family = "Transform & Keyframes (Cubic Bezier Graph)",
             jsonKey = "camera_keyframes",
-            summary = "Animated zoom (scale), pan X/Y, tilt, and roll with easing curves",
-            parameters = "id, time_ms, scale (0.45-2.8), pan_x (-0.8..0.8), pan_y (-0.8..0.8), tilt_deg, roll_deg, easing"
+            summary = "Animated zoom (scale), pan X/Y, tilt, and roll with true cubic_bezier: [x1,y1,x2,y2] whip/snap curves",
+            parameters = "id, time_ms, scale (0.5-2.6), pan_x (-0.6..0.6), pan_y (-0.6..0.6), rotation, tilt, easing, cubic_bezier ([x1,y1,x2,y2])"
+        ),
+        CapabilitySpec(
+            id = "overlay_layers_blend",
+            family = "Multi-Track Procedural Overlays & Blend Modes",
+            jsonKey = "overlay_layers",
+            summary = "Stackable procedural overlays (smoke, film_burn, anime_speedlines, paper_tear, flash_flare, red_eye_flare, light_leak_gold, light_leak_crimson, bokeh_orbs, vignette_pulse, solid_color, gradient_wash) with true blend modes (normal, screen, add, overlay, multiply, difference)",
+            parameters = "id, type, blend_mode, clip_index (-1 for time range), start_ms, duration_ms, opacity (0..1), fade_in_ms, fade_out_ms, x, y, scale, rotation, speed, color (#RRGGBB), sync_to_beats"
+        ),
+        CapabilitySpec(
+            id = "procedural_sfx_layers",
+            family = "Built-in Offline WAV SFX Synthesizer",
+            jsonKey = "sfx_layers",
+            summary = "Auto-synthesizes and places real 48kHz stereo WAV sound effects onto the audio timeline: whoosh, whoosh_heavy, whoosh_fast, riser, cinematic_riser, bass_drop, sub_boom, impact_hit, punch_hit, glitch_zap, camera_shutter, tape_stop, heartbeat",
+            parameters = "id, asset, start_ms, duration_ms, volume (0.05..2.0), pitch (-12..12), beat_index (-1 or beat #)"
         ),
         CapabilitySpec(
             id = "subject_cutout",

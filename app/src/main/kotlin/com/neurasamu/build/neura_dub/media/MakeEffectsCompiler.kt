@@ -1,6 +1,10 @@
 package com.neurasamu.build.neura_dub.media
 
+import com.neurasamu.build.neura_dub.model.AudioClipItem
+import com.neurasamu.build.neura_dub.model.ClipKind
 import com.neurasamu.build.neura_dub.model.CompiledEffectsPlan
+import com.neurasamu.build.neura_dub.model.EffectsOverlayLayer
+import com.neurasamu.build.neura_dub.model.EffectsSfxItem
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.encodeToString
 import com.neurasamu.build.neura_dub.model.EffectsSubjectFxLayer
@@ -23,7 +27,8 @@ data class EffectsCompileSummary(
     val appliedCuts: Int,
     val addedTextCount: Int,
     val totalFxCount: Int,
-    val appliedTimelineOps: Int = 0
+    val appliedTimelineOps: Int = 0,
+    val addedSfxCount: Int = 0
 )
 
 object MakeEffectsCompiler {
@@ -35,7 +40,8 @@ object MakeEffectsCompiler {
         detectedBeatsMs: List<Long>,
         totalDurationMs: Long,
         collageImagePaths: Map<String, String> = emptyMap(),
-        cutoutImagePaths: Map<String, String> = emptyMap()
+        cutoutImagePaths: Map<String, String> = emptyMap(),
+        sfxWavPaths: Map<String, String> = emptyMap()
     ): EffectsCompileSummary {
         val safeTotal = totalDurationMs.coerceAtLeast(1000L)
         var next = current
@@ -467,6 +473,20 @@ object MakeEffectsCompiler {
                 layer.copy(startMs = cStart, durationMs = cDur)
             } else layer
         }
+        val resolvedOverlayLayers = spec.overlayLayers.map { layer ->
+            if (layer.clipIndex in clipRanges.indices) {
+                val (cStart, cDur) = clipRanges[layer.clipIndex]
+                layer.copy(startMs = cStart, durationMs = cDur)
+            } else layer
+        }
+        val resolvedSfxLayers = spec.sfxLayers.map { sfx ->
+            val targetStart = if (sfx.syncToBeatIndex >= 0 && sfx.syncToBeatIndex in detectedBeatsMs.indices) {
+                detectedBeatsMs[sfx.syncToBeatIndex]
+            } else {
+                sfx.startMs
+            }
+            sfx.copy(startMs = targetStart.coerceIn(0L, safeTotal))
+        }
 
         val prevPlan = current.activeEffectsPlan
         val isMultiPass = (spec.mode == "merge" || spec.mode == "patch") && prevPlan != null
@@ -500,7 +520,9 @@ object MakeEffectsCompiler {
                 subjectFxLayers = mergeById(prevPlan.subjectFxLayers, resolvedSubjectLayers) { it.id },
                 collageLayers = mergeById(prevPlan.collageLayers, compiledCollages) { it.id },
                 cutoutReveals = mergeById(prevPlan.cutoutReveals, compiledCutouts) { it.id },
-                motionGraphics = mergeById(prevPlan.motionGraphics, expandedGraphics) { "${it.type}_${it.startMs}" }
+                motionGraphics = mergeById(prevPlan.motionGraphics, expandedGraphics) { "${it.type}_${it.startMs}" },
+                overlayLayers = mergeById(prevPlan.overlayLayers, resolvedOverlayLayers) { it.id },
+                sfxLayers = mergeById(prevPlan.sfxLayers, resolvedSfxLayers) { it.id }
             )
         } else {
             CompiledEffectsPlan(
@@ -520,8 +542,54 @@ object MakeEffectsCompiler {
                 subjectFxLayers = resolvedSubjectLayers,
                 collageLayers = compiledCollages,
                 cutoutReveals = compiledCutouts,
-                motionGraphics = expandedGraphics
+                motionGraphics = expandedGraphics,
+                overlayLayers = resolvedOverlayLayers,
+                sfxLayers = resolvedSfxLayers
             )
+        }
+
+        // Inject synthesized WAV SFX clips onto a dedicated non-destructive audio lane
+        var addedSfxCount = 0
+        val shouldTouchAudioSfx = resolvedSfxLayers.isNotEmpty() ||
+            (!isMultiPass && next.audioClips.any { it.id.startsWith("ai_sfx_") }) ||
+            delSet.any { d -> next.audioClips.any { it.id == d || it.id == "ai_sfx_$d" } }
+        if (shouldTouchAudioSfx) {
+            val baseAudio = if (isMultiPass) {
+                next.audioClips.filterNot { c ->
+                    c.id in delSet || c.id.removePrefix("ai_sfx_") in delSet
+                }.toMutableList()
+            } else {
+                next.audioClips.filterNot { it.id.startsWith("ai_sfx_") }.toMutableList()
+            }
+            val sfxLane = (baseAudio.filterNot { it.id.startsWith("ai_sfx_") }
+                .maxOfOrNull { it.laneIndex } ?: -1) + 1
+            for (sfx in resolvedSfxLayers) {
+                val wavPath = sfxWavPaths[sfx.id] ?: continue
+                val clipId = "ai_sfx_${sfx.id}"
+                val newClip = AudioClipItem(
+                    id = clipId,
+                    kind = ClipKind.MUSIC,
+                    title = "SFX: ${sfx.asset.replace('_', ' ')}",
+                    sourcePathOrUri = wavPath,
+                    isUri = false,
+                    startMs = sfx.startMs,
+                    durationMs = sfx.durationMs,
+                    laneIndex = sfxLane,
+                    volume = sfx.volume.coerceIn(0.05f, 2.0f),
+                    enhanceEngineEnabled = false,
+                    voicePreset = "Raw",
+                    noiseGate = 0f,
+                    deReverb = 0f,
+                    eqBass = 0f,
+                    eqPresence = 0f,
+                    compressorDrive = 0f,
+                    pitchSemitones = 0f
+                )
+                val existingIdx = baseAudio.indexOfFirst { it.id == clipId }
+                if (existingIdx >= 0) baseAudio[existingIdx] = newClip else baseAudio += newClip
+                addedSfxCount++
+            }
+            next = next.copy(audioClips = baseAudio)
         }
 
         next = next.copy(
@@ -536,7 +604,10 @@ object MakeEffectsCompiler {
             appliedCuts = appliedCuts,
             addedTextCount = addedTexts,
             totalFxCount = expandedVisuals.size + expandedCombos.size + expandedTransitions.size +
-                spec.cameraKeyframes.size + compiledCollages.size + compiledCutouts.size + expandedGraphics.size
+                spec.cameraKeyframes.size + compiledCollages.size + compiledCutouts.size +
+                expandedGraphics.size + resolvedOverlayLayers.size,
+            appliedTimelineOps = appliedTimelineOps,
+            addedSfxCount = addedSfxCount
         )
     }
 

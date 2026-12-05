@@ -161,7 +161,9 @@ NEURADUB ENGINE JSON SCHEMA (v2):
 }
 
 SUPPORTED TOKENS:
-- easing: linear, ease_in, ease_out, ease_in_out, bounce, elastic
+- easing: linear, ease_in, ease_out, ease_in_out, bounce, elastic, expo_out, expo_in, snappy, whip, overshoot (OR custom "cubic_bezier": [x1, y1, x2, y2] e.g. [0.16, 1.0, 0.3, 1.0])
+- overlay_layers.type: smoke, film_burn, anime_speedlines, paper_tear, flash_flare, red_eye_flare, light_leak_gold, light_leak_crimson, bokeh_orbs, vignette_pulse, solid_color, gradient_wash | blend_mode: normal, screen, add, overlay, multiply, difference
+- sfx_layers.asset: whoosh, whoosh_heavy, whoosh_fast, riser, cinematic_riser, bass_drop, sub_boom, impact_hit, punch_hit, glitch_zap, camera_shutter, tape_stop, heartbeat
 - combo_animations.type: slide, slide_left, slide_right, swing, zoom_burst, shake_in, spin, pop
 - visual_effects.type: shake, rotational_shake, flash, strobe, defocus, blur_in, blur_out, invert_flash, ghost_echo, stretch_reveal, crt_bars, toon_shade, motion_blur, radial_blur, rgb_split, glitch, bloom, lens_flare, vhs, ripple, embers, dust, rain, snow
 - transitions.type: whip_pan, zoom_through, glitch_cut, blur_transition, invert_cut, light_leak, cross_dissolve, slide, luma_fade
@@ -239,6 +241,8 @@ ZERO-TOUCH FULL CONTROL & MULTI-PASS REQUIREMENT:
 - Set "schema_version": 3 and "mode": "replace" (or "merge" / "patch" if building on an existing pass).
 - Use "timeline_ops" to set exact photo durations (0.1s-120s), trims, splits, speed, order, and transitions so the user does NOT have to touch the timeline.
 - Use "adjustment_layers" and "subject_fx_layers" (with "clip_index" or "start_ms"/"duration_ms") for per-clip color & subject FX.
+- Use "cubic_bezier": [x1, y1, x2, y2] on speed_ramps/camera_keyframes for authentic CapCut graph velocity/whip-zoom physics.
+- Use "overlay_layers" (with blend_mode: screen/add/overlay/multiply/difference) and "sfx_layers" (whoosh, riser, bass_drop, impact_hit, glitch_zap) wherever they genuinely match the reference.
 - Leave unused arrays empty []. Return ONE valid JSON object inside ```json ... ```.""".trimIndent()
     }
 }

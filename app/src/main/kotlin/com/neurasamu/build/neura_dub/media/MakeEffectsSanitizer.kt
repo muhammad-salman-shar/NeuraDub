@@ -12,7 +12,10 @@ import com.neurasamu.build.neura_dub.model.EffectsCutAction
 import com.neurasamu.build.neura_dub.model.EffectsCutoutRevealItem
 import com.neurasamu.build.neura_dub.model.EffectsFreezeFrame
 import com.neurasamu.build.neura_dub.model.EffectsKineticTextSpec
+import com.neurasamu.build.neura_dub.audio.ProceduralSfxSynthesizer
 import com.neurasamu.build.neura_dub.model.EffectsMotionGraphicItem
+import com.neurasamu.build.neura_dub.model.EffectsOverlayLayer
+import com.neurasamu.build.neura_dub.model.EffectsSfxItem
 import com.neurasamu.build.neura_dub.model.EffectsSpeedRampPoint
 import com.neurasamu.build.neura_dub.model.EffectsSubjectFxSpec
 import com.neurasamu.build.neura_dub.model.EffectsTimelineOp
@@ -81,7 +84,8 @@ object MakeEffectsSanitizer {
     )
 
     private val VALID_EASINGS = setOf(
-        "linear", "ease_in", "ease_out", "ease_in_out", "bounce", "elastic"
+        "linear", "ease_in", "ease_out", "ease_in_out", "bounce", "elastic",
+        "expo_out", "expo_in", "snappy", "whip", "overshoot"
     )
 
     private val VALID_FONTS = setOf("bold", "sans", "serif", "condensed", "mono", "display")
@@ -171,7 +175,8 @@ object MakeEffectsSanitizer {
             speedRamps += EffectsSpeedRampPoint(
                 timeMs = tMs.coerceIn(0L, 3_600_000L),
                 speed = clampedSpd,
-                easing = ease
+                easing = ease,
+                cubicBezier = parseCubicBezier(o)
             )
         }
 
@@ -206,7 +211,8 @@ object MakeEffectsSanitizer {
                 panY = panY,
                 rotationDeg = rot,
                 tiltDeg = tilt,
-                easing = ease
+                easing = ease,
+                cubicBezier = parseCubicBezier(o)
             )
         }
 
@@ -565,6 +571,83 @@ object MakeEffectsSanitizer {
             )
         }
 
+        val overlayLayers = mutableListOf<EffectsOverlayLayer>()
+        root.arrAny("overlay_layers", "overlayLayers", "overlays")?.forEach { el ->
+            val o = el as? JsonObject ?: return@forEach
+            val rawType = normalizeToken(o.strAny("type", "overlay", "asset", "name") ?: return@forEach)
+            val mappedType = when (rawType) {
+                "speedlines", "speed_lines_overlay", "manga_speedlines" -> "anime_speedlines"
+                "eye_glow", "eye_flare", "red_eyes", "red_eye_glow" -> "red_eye_flare"
+                "burn", "film_overlay", "fire_burn" -> "film_burn"
+                "light_leak", "gold_leak" -> "light_leak_gold"
+                "red_leak", "crimson_leak" -> "light_leak_crimson"
+                "bokeh", "orbs" -> "bokeh_orbs"
+                "tear", "ripped_paper" -> "paper_tear"
+                "flare", "lens_flash" -> "flash_flare"
+                "solid", "color_fill" -> "solid_color"
+                "gradient", "color_wash" -> "gradient_wash"
+                else -> rawType
+            }
+            if (mappedType !in ProceduralOverlayRenderer.SUPPORTED_OVERLAY_TYPES) {
+                warnings += "Skipped unsupported overlay_layer type: $rawType"
+                return@forEach
+            }
+            val rawBlend = normalizeToken(o.strAny("blend_mode", "blendMode", "blend") ?: "screen")
+            val blend = if (rawBlend in ProceduralOverlayRenderer.SUPPORTED_BLEND_MODES) rawBlend else "screen"
+            val st = (o.longAny("start_ms", "startMs", "at_ms") ?: 0L).coerceIn(0L, 3_600_000L)
+            val endOpt = o.longAny("end_ms", "endMs")
+            val dur = (o.longAny("duration_ms", "durationMs") ?: if (endOpt != null) (endOpt - st) else 2_000L)
+                .coerceIn(100L, 600_000L)
+            val rawOp = o.floatAny("opacity", "alpha", "intensity") ?: 0.75f
+            val op = if (rawOp > 1.5f) (rawOp / 100f).coerceIn(0.05f, 1f) else rawOp.coerceIn(0.05f, 1f)
+            val syncTok = normalizeToken(o.strAny("sync_to", "syncTo") ?: "")
+            val syncBeats = (o.boolAny("sync_to_beats", "syncToBeats") ?: false) ||
+                syncTok == "audio_beats" || syncTok == "beats"
+            val ovId = o.strAny("id")?.take(48)?.ifBlank { null } ?: "ov_${overlayLayers.size}"
+            overlayLayers += EffectsOverlayLayer(
+                id = ovId,
+                type = mappedType,
+                blendMode = blend,
+                startMs = st,
+                durationMs = dur,
+                clipIndex = (o.intAny("clip_index", "clipIndex") ?: -1).coerceIn(-1, 64),
+                opacity = op,
+                fadeInMs = (o.longAny("fade_in_ms", "fadeInMs") ?: 160L).coerceIn(0L, 3_000L),
+                fadeOutMs = (o.longAny("fade_out_ms", "fadeOutMs") ?: 200L).coerceIn(0L, 3_000L),
+                x = (o.floatAny("x", "pos_x") ?: 0.5f).coerceIn(-0.5f, 1.5f),
+                y = (o.floatAny("y", "pos_y") ?: 0.5f).coerceIn(-0.5f, 1.5f),
+                scale = (o.floatAny("scale", "size") ?: 1.0f).coerceIn(0.2f, 4.0f),
+                rotationDeg = (o.floatAny("rotation", "rotation_deg", "rotationDeg") ?: 0f).coerceIn(-180f, 180f),
+                speed = (o.floatAny("speed") ?: 1.0f).coerceIn(0.1f, 4.0f),
+                colorHex = parseColorHex(o.strAny("color", "color_hex", "colorHex")) ?: 0xFFFFFFFF,
+                syncToBeats = syncBeats
+            )
+        }
+
+        val sfxLayers = mutableListOf<EffectsSfxItem>()
+        root.arrAny("sfx_layers", "sfx", "sfx_tracks", "sound_effects", "sfxLayers")?.forEach { el ->
+            val o = el as? JsonObject ?: return@forEach
+            val rawAsset = o.strAny("asset", "type", "name", "sound") ?: return@forEach
+            val normAsset = ProceduralSfxSynthesizer.normalizeAsset(rawAsset)
+            val st = (o.longAny("start_ms", "at_ms", "time_ms", "startMs") ?: 0L).coerceIn(0L, 3_600_000L)
+            val dur = (o.longAny("duration_ms", "durationMs") ?: ProceduralSfxSynthesizer.defaultDurationMs(normAsset))
+                .coerceIn(140L, 5_000L)
+            val rawVol = o.floatAny("volume", "gain") ?: 0.85f
+            val vol = if (rawVol > 2.5f) (rawVol / 100f).coerceIn(0.05f, 2.0f) else rawVol.coerceIn(0.05f, 2.0f)
+            val pitch = (o.floatAny("pitch", "pitch_semitones", "pitchSemitones") ?: 0f).coerceIn(-12f, 12f)
+            val beatIdx = (o.intAny("beat_index", "sync_to_beat_index", "beatIndex") ?: -1).coerceIn(-1, 128)
+            val sfxId = o.strAny("id")?.take(48)?.ifBlank { null } ?: "sfx_${sfxLayers.size}"
+            sfxLayers += EffectsSfxItem(
+                id = sfxId,
+                asset = normAsset,
+                startMs = st,
+                durationMs = dur,
+                volume = vol,
+                pitchSemitones = pitch,
+                syncToBeatIndex = beatIdx
+            )
+        }
+
         val autoSmoothSlowMo = smoothSlowMo ||
             speedRamps.any { it.speed < 0.92f } ||
             audioFx.slowedReverb
@@ -592,6 +675,8 @@ object MakeEffectsSanitizer {
             collageLayers = collageLayers.take(12),
             cutoutReveals = cutoutReveals.take(6),
             motionGraphics = motionGraphics.take(24),
+            overlayLayers = overlayLayers.take(24),
+            sfxLayers = sfxLayers.take(24),
             kineticTexts = kineticTexts.take(24),
             audioFx = audioFx
         )
@@ -603,7 +688,7 @@ object MakeEffectsSanitizer {
         if (transitions.isNotEmpty()) activeModules++
         if (colorGrade.enabled || adjustmentLayers.isNotEmpty() || subjectFxLayers.isNotEmpty() || deleteIds.isNotEmpty()) activeModules++
         if (beatSync.enabled || subjectFx.enabled || collageLayers.isNotEmpty() || cutoutReveals.isNotEmpty() || motionGraphics.isNotEmpty()) activeModules++
-        if (kineticTexts.isNotEmpty() || audioFx.enabled) activeModules++
+        if (kineticTexts.isNotEmpty() || audioFx.enabled || overlayLayers.isNotEmpty() || sfxLayers.isNotEmpty()) activeModules++
 
         if (activeModules == 0) {
             return SanitizeResult.Failure("No valid effects found in JSON. Copy a prompt card and ask AI for a NeuraDub JSON effect.")
@@ -639,6 +724,19 @@ object MakeEffectsSanitizer {
     private fun normUnsigned(raw: Float?): Float {
         if (raw == null) return 0f
         return if (raw > 1.5f) (raw / 100f).coerceIn(0f, 1f) else raw.coerceIn(0f, 1f)
+    }
+
+    private fun parseCubicBezier(o: JsonObject): List<Float> {
+        val arr = o.arrAny("cubic_bezier", "cubicBezier", "bezier", "graph") ?: return emptyList()
+        if (arr.size != 4) return emptyList()
+        val nums = arr.mapNotNull { (it as? JsonPrimitive)?.doubleOrNull?.toFloat() }
+        if (nums.size != 4) return emptyList()
+        return listOf(
+            nums[0].coerceIn(0f, 1f),
+            nums[1].coerceIn(-1.5f, 2.5f),
+            nums[2].coerceIn(0f, 1f),
+            nums[3].coerceIn(-1.5f, 2.5f)
+        )
     }
 
     private fun parseColorHex(raw: String?): Long? {

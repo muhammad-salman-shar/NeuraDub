@@ -24,7 +24,8 @@ fun EffectsStageOverlay(
     val eval = EffectsMotionEngine.evaluate(effectsPlan, currentTimeMs)
     val hasLayers = effectsPlan.collageLayers.isNotEmpty() ||
         effectsPlan.cutoutReveals.isNotEmpty() ||
-        effectsPlan.motionGraphics.isNotEmpty()
+        effectsPlan.motionGraphics.isNotEmpty() ||
+        effectsPlan.overlayLayers.isNotEmpty()
     if (!eval.hasOverlayFx() && !hasLayers) return
 
     Canvas(modifier = modifier.fillMaxSize()) {

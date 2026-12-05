@@ -1,6 +1,7 @@
 package com.neurasamu.build.neura_dub
 
 import com.neurasamu.build.neura_dub.audio.AudioBeatDetector
+import com.neurasamu.build.neura_dub.audio.ProceduralSfxSynthesizer
 import com.neurasamu.build.neura_dub.media.EffectsMotionEngine
 import com.neurasamu.build.neura_dub.media.MakeEffectsPrompts
 import com.neurasamu.build.neura_dub.media.MakeEffectsSanitizer
@@ -122,5 +123,78 @@ class MakeEffectsUnitTest {
         val mid = EffectsMotionEngine.evaluate(plan, 500L)
         assertEquals(1.25f, mid.scale, 0.01f)
         assertEquals(10f, mid.rotationDeg, 0.1f)
+    }
+
+    @Test
+    fun cubicBezierEvaluatesSmoothCapCutGraphPhysics() {
+        assertEquals(0f, EffectsMotionEngine.evaluateCubicBezier(0f, 0.16f, 1f, 0.3f, 1f), 0.001f)
+        assertEquals(1f, EffectsMotionEngine.evaluateCubicBezier(1f, 0.16f, 1f, 0.3f, 1f), 0.001f)
+        val fastMid = EffectsMotionEngine.evaluateCubicBezier(0.5f, 0.16f, 1.0f, 0.30f, 1.0f)
+        assertTrue("Expo-out midpoint should be snappy (> 0.80), got $fastMid", fastMid > 0.80f)
+        val overshoot = EffectsMotionEngine.evaluateCubicBezier(0.65f, 0.34f, 1.45f, 0.64f, 1.0f)
+        assertTrue("Overshoot curve should exceed 1.0, got $overshoot", overshoot > 1.0f)
+
+        val plan = CompiledEffectsPlan(
+            cameraKeyframes = listOf(
+                EffectsCameraKeyframe(id = "k0", timeMs = 0L, scale = 1.0f),
+                EffectsCameraKeyframe(id = "k1", timeMs = 1000L, scale = 2.0f, cubicBezier = listOf(0.16f, 1.0f, 0.30f, 1.0f))
+            )
+        )
+        val evalMid = EffectsMotionEngine.evaluate(plan, 500L)
+        assertTrue("Camera bezier scale at midpoint should exceed 1.80, got ${evalMid.scale}", evalMid.scale > 1.80f)
+    }
+
+    @Test
+    fun sanitizerParsesMilestone2BezierOverlaysAndSfx() {
+        val raw = """
+            {
+              "schema_version": 3,
+              "mode": "merge",
+              "name": "Milestone 2 Pro Edit",
+              "speed_ramps": [
+                { "time_ms": 0, "speed": 2.2, "easing": "whip", "cubic_bezier": [0.85, 0.0, 0.15, 1.0] },
+                { "time_ms": 1200, "speed": 0.4, "cubic_bezier": [0.16, 1.0, 0.30, 1.0] }
+              ],
+              "overlay_layers": [
+                { "id": "ov_eye", "type": "red_eye_flare", "blend_mode": "add", "start_ms": 400, "duration_ms": 1500, "opacity": 90, "x": 0.48, "y": 0.35, "sync_to": "audio_beats" },
+                { "id": "ov_burn", "type": "film_burn", "blend_mode": "screen", "clip_index": 0, "opacity": 0.8 }
+              ],
+              "sfx_layers": [
+                { "id": "sfx_w1", "asset": "sfx_whoosh_heavy", "start_ms": 350, "volume": 95 },
+                { "id": "sfx_d1", "asset": "bass_drop", "beat_index": 1, "pitch": -2.0 }
+              ]
+            }
+        """.trimIndent()
+
+        val result = MakeEffectsSanitizer.parseAndSanitize(raw)
+        assertTrue(result is SanitizeResult.Success)
+        val ok = result as SanitizeResult.Success
+        assertEquals(4, ok.spec.speedRamps[0].cubicBezier.size)
+        assertEquals(2, ok.spec.overlayLayers.size)
+        assertEquals("red_eye_flare", ok.spec.overlayLayers[0].type)
+        assertEquals("add", ok.spec.overlayLayers[0].blendMode)
+        assertTrue(ok.spec.overlayLayers[0].syncToBeats)
+        assertEquals(0.90f, ok.spec.overlayLayers[0].opacity, 0.01f)
+        assertEquals(2, ok.spec.sfxLayers.size)
+        assertEquals("whoosh_heavy", ok.spec.sfxLayers[0].asset)
+        assertEquals("bass_drop", ok.spec.sfxLayers[1].asset)
+        assertEquals(1, ok.spec.sfxLayers[1].syncToBeatIndex)
+    }
+
+    @Test
+    fun proceduralSfxSynthesizerGeneratesValidStereoPcm() {
+        val assets = listOf("whoosh", "riser", "bass_drop", "impact_hit", "glitch_zap", "camera_shutter", "tape_stop", "heartbeat")
+        for (a in assets) {
+            val pcm = ProceduralSfxSynthesizer.renderStereoPcm(a, 400L, pitchSemitones = 0f)
+            assertTrue("PCM for $a should not be empty", pcm.size > 10_000)
+            var peak = 0f
+            for (s in pcm) {
+                assertTrue("Sample must be finite for $a", s.isFinite())
+                assertTrue("Sample must stay in [-1, 1] for $a", s in -1f..1f)
+                val av = kotlin.math.abs(s)
+                if (av > peak) peak = av
+            }
+            assertTrue("Synthesized SFX $a should have audible peak (> 0.15), got $peak", peak > 0.15f)
+        }
     }
 }

@@ -20,7 +20,8 @@ data class EffectsCutAction(
 data class EffectsSpeedRampPoint(
     val timeMs: Long = 0L,
     val speed: Float = 1.0f,
-    val easing: String = "ease_in_out"
+    val easing: String = "ease_in_out",
+    val cubicBezier: List<Float> = emptyList()
 )
 
 @Serializable
@@ -38,7 +39,8 @@ data class EffectsCameraKeyframe(
     val panY: Float = 0f,
     val rotationDeg: Float = 0f,
     val tiltDeg: Float = 0f,
-    val easing: String = "ease_in_out"
+    val easing: String = "ease_in_out",
+    val cubicBezier: List<Float> = emptyList()
 )
 
 @Serializable
@@ -246,6 +248,37 @@ data class EffectsSubjectFxLayer(
 )
 
 @Serializable
+data class EffectsOverlayLayer(
+    val id: String = "ov_0",
+    val type: String = "smoke",
+    val blendMode: String = "screen",
+    val startMs: Long = 0L,
+    val durationMs: Long = 2_000L,
+    val clipIndex: Int = -1,
+    val opacity: Float = 0.75f,
+    val fadeInMs: Long = 180L,
+    val fadeOutMs: Long = 220L,
+    val x: Float = 0.5f,
+    val y: Float = 0.5f,
+    val scale: Float = 1.0f,
+    val rotationDeg: Float = 0f,
+    val speed: Float = 1.0f,
+    val colorHex: Long = 0xFFFFFFFF,
+    val syncToBeats: Boolean = false
+)
+
+@Serializable
+data class EffectsSfxItem(
+    val id: String = "sfx_0",
+    val asset: String = "whoosh",
+    val startMs: Long = 0L,
+    val durationMs: Long = 650L,
+    val volume: Float = 0.85f,
+    val pitchSemitones: Float = 0f,
+    val syncToBeatIndex: Int = -1
+)
+
+@Serializable
 data class EffectsTimelineOp(
     val op: String,
     val clipIndex: Int = 0,
@@ -285,6 +318,8 @@ data class MakeEffectsSpec(
     val collageLayers: List<EffectsCollageCardItem> = emptyList(),
     val cutoutReveals: List<EffectsCutoutRevealItem> = emptyList(),
     val motionGraphics: List<EffectsMotionGraphicItem> = emptyList(),
+    val overlayLayers: List<EffectsOverlayLayer> = emptyList(),
+    val sfxLayers: List<EffectsSfxItem> = emptyList(),
     val kineticTexts: List<EffectsKineticTextSpec> = emptyList(),
     val audioFx: EffectsAudioFxSpec = EffectsAudioFxSpec()
 )
@@ -311,7 +346,9 @@ data class CompiledEffectsPlan(
     val subjectFxLayers: List<EffectsSubjectFxLayer> = emptyList(),
     val collageLayers: List<EffectsCollageCardItem> = emptyList(),
     val cutoutReveals: List<EffectsCutoutRevealItem> = emptyList(),
-    val motionGraphics: List<EffectsMotionGraphicItem> = emptyList()
+    val motionGraphics: List<EffectsMotionGraphicItem> = emptyList(),
+    val overlayLayers: List<EffectsOverlayLayer> = emptyList(),
+    val sfxLayers: List<EffectsSfxItem> = emptyList()
 ) {
     fun isEmpty(): Boolean =
         !smoothSlowMo &&
@@ -327,5 +364,7 @@ data class CompiledEffectsPlan(
             subjectFxLayers.isEmpty() &&
             collageLayers.isEmpty() &&
             cutoutReveals.isEmpty() &&
-            motionGraphics.isEmpty()
+            motionGraphics.isEmpty() &&
+            overlayLayers.isEmpty() &&
+            sfxLayers.isEmpty()
 }
