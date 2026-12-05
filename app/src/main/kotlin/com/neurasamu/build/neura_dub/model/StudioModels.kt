@@ -64,6 +64,7 @@ data class VideoClipItem(
     val sourceMinRatio: Float = 0f,
     val sourceMaxRatio: Float = 1f,
     val speed: Float = 1.0f,
+    val smoothSlowMo: Boolean = false,
     val keepPitch: Boolean = true,
     val pitchSemitones: Float = 0f,
     val volume: Float = 1.0f,
@@ -192,6 +193,7 @@ data class EditSnapshot(
     val trimStartRatio: Float = 0f,
     val trimEndRatio: Float = 1f,
     val playbackSpeed: Float = 1.0f,
+    val smoothSlowMoEnabled: Boolean = false,
 
     // Canvas Aspect Ratio, Zoom & Touch-Pan Framing
     val aspectRatio: String = "Fit",

@@ -1,5 +1,7 @@
 package com.neurasamu.build.neura_dub.media
 
+import java.util.Locale
+
 data class EffectPromptCard(
     val id: String,
     val title: String,
@@ -10,72 +12,99 @@ object MakeEffectsPrompts {
 
     val PROMPT_CARDS: List<EffectPromptCard> = listOf(
         EffectPromptCard(
+            id = "capcut_collage_cutout",
+            title = "CapCut Collage & Cutout",
+            styleDirection = "Create a viral CapCut template edit with focus-pull blur_in intro, beat-synced stacked collage_layers PIP cards, an AI subject cutout_reveals black silhouette -> stretch_blur zoom reveal, invert_flash & ghost_echo beat drops, dashed_ring & light_ribbon motion graphics, and warm dark cinematic color grade."
+        ),
+        EffectPromptCard(
             id = "anime_velocity",
             title = "Anime Velocity Edit",
-            styleDirection = "Create a high-energy Anime Velocity edit with beat-synced speed ramps (slow 0.45x into punchy 1.8x bursts), zoom_burst combo impacts, crisp anime color pop, radial_blur hits, and subtle white beat flashes."
+            styleDirection = "Create a high-energy Anime Velocity edit with smooth_slow_mo speed ramps (0.40x into punchy 1.8x bursts), zoom_burst combo impacts, crisp anime color pop, radial_blur hits, and subtle white beat flashes."
         ),
         EffectPromptCard(
             id = "phonk_beat_shake",
             title = "Phonk Beat-Sync Shake",
-            styleDirection = "Create an aggressive Phonk edit locked to audio_beats with strong directional/rotational camera shake, rgb_split aberration spikes, high contrast dark vignette, heavy bass_boost audio FX, and punchy zoom hits."
+            styleDirection = "Create an aggressive Phonk edit locked to audio_beats with strong directional/rotational camera shake, rgb_split & invert_flash spikes, crt_bars glitch hits, high contrast dark vignette, heavy bass_boost audio FX, and punchy zoom hits."
         ),
         EffectPromptCard(
             id = "dark_cinematic",
             title = "Dark Cinematic Grade",
-            styleDirection = "Create a moody Dark Cinematic look with deep shadows, cool teal temperature, subtle film grain, dark spotlight subject focus, slow smooth zoom-in camera keyframes, cross_dissolve transitions, and atmospheric bloom."
+            styleDirection = "Create a moody Dark Cinematic look with deep shadows, cool teal temperature, subtle film grain, dark spotlight subject focus, focus-pull blur_in/blur_out, slow smooth zoom-in camera keyframes, and atmospheric bloom."
         ),
         EffectPromptCard(
             id = "viral_fast_cut",
             title = "Viral Fast-Cut Reel",
-            styleDirection = "Create a fast-paced viral reel with beat-synced auto cuts, snappy whip_pan and zoom_through transitions, vivid clarity/sharpen boost, and punchy pop-in kinetic hook text at the top and bottom."
+            styleDirection = "Create a fast-paced viral reel with beat-synced auto cuts, snappy whip_pan and zoom_through transitions, shockwave_ring motion graphics, vivid clarity boost, and punchy pop-in kinetic hook text."
         ),
         EffectPromptCard(
             id = "sad_slowmo",
             title = "Sad Slow-Mo Aesthetic",
-            styleDirection = "Create an emotional slowed-reverb aesthetic with smooth slow-motion speed ramp (0.75x), faded desaturated film tone, soft rain or dust particles, gentle zoom drift, and slowed_reverb audio FX with smooth fade-in/out."
+            styleDirection = "Create an emotional slowed-reverb aesthetic with smooth_slow_mo enabled (0.72x speed ramp), faded desaturated film tone, soft rain or dust particles, gentle zoom drift, and slowed_reverb audio FX with smooth fade-in/out."
         ),
         EffectPromptCard(
             id = "glitch_rgb",
             title = "Glitch & RGB Split",
-            styleDirection = "Create a cyber Glitch edit combining glitch distortion bursts, chromatic rgb_split pulses, VHS scanlines, glitch_cut transitions, neon subject outline glow, and bold monospace kinetic text."
+            styleDirection = "Create a cyber Glitch edit combining glitch distortion bursts, vertical crt_bars, chromatic rgb_split pulses, VHS scanlines, glitch_cut transitions, neon subject outline glow, and bold monospace kinetic text."
         ),
         EffectPromptCard(
             id = "3d_zoom_flash",
             title = "3D Zoom Flash",
-            styleDirection = "Create a 3D Zoom Flash edit using elastic/bounce scale+rotation camera keyframes, light_leak transitions, radial_blur motion hits, lens_flare accents, and beat-locked white flash pulses."
+            styleDirection = "Create a 3D Zoom Flash edit using elastic/bounce scale+rotation camera keyframes, ghost_echo trails, light_leak transitions, radial_blur motion hits, lens_flare accents, and beat-locked flash pulses."
         ),
         EffectPromptCard(
-            id = "clean_doc",
-            title = "Clean Documentary Polish",
-            styleDirection = "Create a broadcast-ready documentary look with balanced exposure, natural warmth, gentle clarity and sharpen, subtle vignette, smooth slow Ken Burns camera zoom keyframes, and clean lower-third title text."
+            id = "ai_cartoon_glow",
+            title = "AI Cartoon & Glow-Up",
+            styleDirection = "Create a stylized AI Cartoon / Glow-Up edit using toon_shade cel-shading, smooth_slow_mo glow-up drop, glow_rays motion graphics, cutout_reveals highlight, and vibrant anime color grading."
         ),
         EffectPromptCard(
             id = "lyrics_kinetic",
             title = "Lyrics Kinetic Text",
-            styleDirection = "Create a beat-synced kinetic lyrics layout with 5 rhythmic bold captions using pop, slide_up, and typewriter animations, dark spotlight background blur so text pops cleanly, and subtle embers particles."
+            styleDirection = "Create a beat-synced kinetic lyrics layout with rhythmic bold captions using pop, slide_up, and typewriter animations, dark spotlight background blur so text pops cleanly, and subtle embers particles."
         ),
         EffectPromptCard(
             id = "custom_cloner",
             title = "Custom Reference Cloner",
-            styleDirection = "Ask me what reference edit, viral reel, or anime/dubbing style I want to clone (or read my description below), then translate every cut, zoom, shake, color grade, transition, beat sync, and text animation into valid NeuraDub JSON."
+            styleDirection = "Ask me what reference edit, CapCut template, or anime/dubbing style I want to clone (or read my description below), then translate every cut, smooth slow-mo ramp, collage card, cutout silhouette reveal, shader, motion graphic, and text animation into valid NeuraDub v2 JSON."
         )
     )
 
-    fun buildMasterPrompt(card: EffectPromptCard): String {
-        return """You are a pro video editor AI generating a single JSON effect preset for the NeuraDub Android Video Engine (schema_version: 1).
+    fun formatDurationLabel(durationMs: Long): String {
+        val sec = (durationMs.coerceAtLeast(1000L) / 1000.0)
+        return String.format(Locale.US, "%.1fs", sec)
+    }
+
+    fun buildMasterPrompt(
+        card: EffectPromptCard,
+        videoDurationMs: Long = 15_000L,
+        videoWidth: Int = 1080,
+        videoHeight: Int = 1920,
+        clipCount: Int = 1
+    ): String {
+        val safeDurMs = videoDurationMs.coerceAtLeast(1000L)
+        val durLabel = formatDurationLabel(safeDurMs)
+        val orientation = if (videoHeight >= videoWidth) "Vertical ($videoWidth x $videoHeight)" else "Landscape ($videoWidth x $videoHeight)"
+
+        return """You are a pro video editor AI generating a single JSON effect preset for the NeuraDub Android Video Engine (schema_version: 2).
+
+USER VIDEO CONTEXT (IMPORTANT - DESIGN TIMINGS TO FIT THIS EXACT LENGTH):
+- Total Video Length: $durLabel ($safeDurMs ms) -> Keep all timestamps between 0 and $safeDurMs ms!
+- Resolution: $orientation
+- Video Clips on Timeline: $clipCount
 
 GOAL STYLE: ${card.title}
 DIRECTION: ${card.styleDirection}
 
 OUTPUT RULES:
 - Return ONLY one valid JSON object (no extra explanation outside JSON unless asking a quick question for Custom Reference Cloner).
-- Always include "schema_version": 1 and "name".
-- You have creative freedom to combine any modules below and fine-tune timings/values to match the user's request. Keep values within safe ranges (engine auto-clamps out-of-range values).
+- Always include "schema_version": 2 and "name".
+- Pace all cuts, keyframes, collage cards, cutout reveals, and transitions cleanly across 0..$safeDurMs ms.
+- Engine auto-clamps out-of-range values safely.
 
-NEURADUB ENGINE JSON SCHEMA (v1):
+NEURADUB ENGINE JSON SCHEMA (v2):
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "name": "Preset Name",
+  "smooth_slow_mo": true,
   "cuts": [{ "timestamp_ms": 1500 }],
   "speed_ramps": [{ "time_ms": 0, "speed": 1.0, "easing": "ease_in_out" }],
   "freeze_frames": [{ "timestamp_ms": 2000, "hold_ms": 500 }],
@@ -86,21 +115,32 @@ NEURADUB ENGINE JSON SCHEMA (v1):
     { "type": "zoom_burst", "phase": "combo", "start_ms": 0, "duration_ms": 450, "intensity": 70 }
   ],
   "visual_effects": [
+    { "type": "blur_in", "start_ms": 0, "duration_ms": 700, "intensity": 80 },
     { "type": "shake", "start_ms": 0, "duration_ms": 400, "intensity": 60, "speed": 1.5, "sync_to": "audio_beats" }
   ],
   "transitions": [
     { "type": "whip_pan", "at_ms": 1500, "duration_ms": 320, "intensity": 80 }
   ],
+  "collage_layers": [
+    { "start_ms": 600, "duration_ms": 3200, "frame_ms": 1200, "clip_index": 0, "x": 0.34, "y": 0.38, "width": 0.48, "height": 0.32, "rotation": -4, "anim_in": "blur_in", "anim_out": "fade" }
+  ],
+  "cutout_reveals": [
+    { "start_ms": 4200, "duration_ms": 2200, "frame_ms": 4200, "clip_index": 0, "silhouette_ms": 800, "silhouette_color": "#08080A", "reveal_style": "stretch_blur", "start_scale": 0.92, "end_scale": 1.28, "bg_blur": 55 }
+  ],
+  "motion_graphics": [
+    { "type": "dashed_ring", "start_ms": 5000, "duration_ms": 750, "x": 0.5, "y": 0.5, "size": 0.45, "color": "#FFFFFF", "intensity": 90 },
+    { "type": "light_ribbon", "start_ms": 6000, "duration_ms": 650, "color": "#FFFFFF", "intensity": 85 }
+  ],
   "color_grade": {
-    "preset": "cinematic",
-    "preset_intensity": 75,
+    "preset": "cinematic", "preset_intensity": 75,
     "exposure": 0, "brightness": 0, "contrast": 20, "highlights": 10, "shadows": -15,
     "saturation": 15, "vibrance": 10, "temperature": -10, "tint": 0,
     "sharpen": 25, "clarity": 20, "vignette": 30, "fade": 5, "grain": 12
   },
   "beat_sync": {
     "enabled": true, "threshold": 0.62, "min_gap_ms": 320,
-    "auto_cut": false, "zoom_punch": 35, "shake_intensity": 45, "flash_intensity": 30, "rgb_split": 25
+    "auto_cut": false, "zoom_punch": 35, "shake_intensity": 45, "flash_intensity": 30,
+    "rgb_split": 25, "invert_flash": 0, "ghost_echo": 30
   },
   "subject_fx": {
     "enabled": false, "bg_blur": 0, "dark_spotlight": 25, "neon_outline": 0, "neon_color": "#00E5FF", "subject_glow": 0
@@ -116,11 +156,13 @@ NEURADUB ENGINE JSON SCHEMA (v1):
 SUPPORTED TOKENS:
 - easing: linear, ease_in, ease_out, ease_in_out, bounce, elastic
 - combo_animations.type: slide, slide_left, slide_right, swing, zoom_burst, shake_in, spin, pop
-- visual_effects.type: shake, rotational_shake, flash, strobe, motion_blur, radial_blur, rgb_split, glitch, bloom, lens_flare, vhs, ripple, embers, dust, rain, snow
-- transitions.type: whip_pan, zoom_through, glitch_cut, light_leak, cross_dissolve, slide, luma_fade
+- visual_effects.type: shake, rotational_shake, flash, strobe, defocus, blur_in, blur_out, invert_flash, ghost_echo, stretch_reveal, crt_bars, toon_shade, motion_blur, radial_blur, rgb_split, glitch, bloom, lens_flare, vhs, ripple, embers, dust, rain, snow
+- transitions.type: whip_pan, zoom_through, glitch_cut, blur_transition, invert_cut, light_leak, cross_dissolve, slide, luma_fade
+- motion_graphics.type: dashed_ring, light_ribbon, shockwave_ring, viewfinder_frame, glow_rays
+- collage_layers.anim_in: blur_in, pop, slide_left, slide_right, slide_up
 - color_grade.preset: original, vivid, anime, cinematic, warm, cool, moody, golden, noir
 - kinetic_texts.font: bold, sans, serif, condensed, mono, display
 - kinetic_texts.anim_in/out: none, fade, pop, slide_left, slide_right, slide_up, slide_down, typewriter
-- ranges: intensity 0..100, color sliders -100..100, speed 0.25..4.0, scale 0.5..2.5"""
+- ranges: intensity 0..100, color sliders -100..100, speed 0.20..4.0, scale 0.5..2.5"""
     }
 }

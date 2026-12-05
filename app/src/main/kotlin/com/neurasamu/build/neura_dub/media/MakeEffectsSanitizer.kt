@@ -3,11 +3,14 @@ package com.neurasamu.build.neura_dub.media
 import com.neurasamu.build.neura_dub.model.EffectsAudioFxSpec
 import com.neurasamu.build.neura_dub.model.EffectsBeatSyncSpec
 import com.neurasamu.build.neura_dub.model.EffectsCameraKeyframe
+import com.neurasamu.build.neura_dub.model.EffectsCollageCardItem
 import com.neurasamu.build.neura_dub.model.EffectsColorGradeSpec
 import com.neurasamu.build.neura_dub.model.EffectsComboAnim
 import com.neurasamu.build.neura_dub.model.EffectsCutAction
+import com.neurasamu.build.neura_dub.model.EffectsCutoutRevealItem
 import com.neurasamu.build.neura_dub.model.EffectsFreezeFrame
 import com.neurasamu.build.neura_dub.model.EffectsKineticTextSpec
+import com.neurasamu.build.neura_dub.model.EffectsMotionGraphicItem
 import com.neurasamu.build.neura_dub.model.EffectsSpeedRampPoint
 import com.neurasamu.build.neura_dub.model.EffectsSubjectFxSpec
 import com.neurasamu.build.neura_dub.model.EffectsTransitionItem
@@ -44,17 +47,24 @@ object MakeEffectsSanitizer {
         "shake", "rotational_shake", "flash", "strobe", "motion_blur",
         "radial_blur", "rgb_split", "chromatic_aberration", "glitch",
         "bloom", "glow", "lens_flare", "vhs", "scanlines", "ripple",
-        "embers", "dust", "rain", "snow", "particles"
+        "embers", "dust", "rain", "snow", "particles",
+        "defocus", "blur_in", "blur_out", "invert_flash", "solarize",
+        "ghost_echo", "stretch_reveal", "crt_bars", "toon_shade", "cartoon"
     )
 
     private val VALID_TRANSITIONS = setOf(
         "whip_pan", "zoom_through", "glitch_cut", "light_leak",
-        "light_leak_flash", "cross_dissolve", "slide", "luma_fade"
+        "light_leak_flash", "cross_dissolve", "slide", "luma_fade",
+        "blur_transition", "invert_cut"
     )
 
     private val VALID_COMBO_ANIMS = setOf(
         "slide", "slide_left", "slide_right", "swing",
         "zoom_burst", "shake_in", "spin", "pop"
+    )
+
+    private val VALID_MOTION_GRAPHICS = setOf(
+        "dashed_ring", "light_ribbon", "shockwave_ring", "viewfinder_frame", "glow_rays"
     )
 
     private val VALID_EASINGS = setOf(
@@ -79,12 +89,13 @@ object MakeEffectsSanitizer {
         }
 
         val warnings = mutableListOf<String>()
-        val schemaVer = root.intAny("schema_version", "schemaVersion") ?: 1
-        if (schemaVer > 1) {
-            warnings += "Newer schema v$schemaVer adapted to v1 engine."
+        val schemaVer = root.intAny("schema_version", "schemaVersion") ?: 2
+        if (schemaVer > 2) {
+            warnings += "Newer schema v$schemaVer adapted to v2 engine."
         }
         val name = root.strAny("name", "title", "preset_name")?.take(48)?.ifBlank { "Custom AI Effect" }
             ?: "Custom AI Effect"
+        val smoothSlowMo = root.boolAny("smooth_slow_mo", "smoothSlowMo", "optical_flow", "smooth_slowmo") ?: false
 
         // 1. Cuts / Split / Speed Ramps / Freeze
         val cuts = mutableListOf<EffectsCutAction>()
@@ -109,8 +120,8 @@ object MakeEffectsSanitizer {
             val o = el as? JsonObject ?: return@forEach
             val tMs = o.longAny("time_ms", "timestamp_ms", "at_ms", "timeMs") ?: return@forEach
             val rawSpd = o.floatAny("speed", "rate") ?: 1.0f
-            val clampedSpd = rawSpd.coerceIn(0.25f, 4.0f)
-            if (rawSpd != clampedSpd) warnings += "Clamped speed to safe range (0.25x-4.0x)."
+            val clampedSpd = rawSpd.coerceIn(0.20f, 4.0f)
+            if (rawSpd != clampedSpd) warnings += "Clamped speed to safe range (0.20x-4.0x)."
             val ease = normalizeToken(o.strAny("easing", "curve") ?: "ease_in_out")
                 .let { if (it in VALID_EASINGS) it else "ease_in_out" }
             speedRamps += EffectsSpeedRampPoint(
@@ -175,7 +186,7 @@ object MakeEffectsSanitizer {
             )
         }
 
-        // 3. Visual Effects & GPU Shaders
+        // 3. Visual Effects & GPU Shaders (v1 + v2 CapCut Shaders)
         val visualFx = mutableListOf<EffectsVisualItem>()
         root.arrAny("visual_effects", "effects", "shaders", "visualEffects")?.forEach { el ->
             val o = el as? JsonObject ?: return@forEach
@@ -187,6 +198,8 @@ object MakeEffectsSanitizer {
             if (rawType == "chromatic_aberration") rawType = "rgb_split"
             if (rawType == "scanlines") rawType = "vhs"
             if (rawType == "glow") rawType = "bloom"
+            if (rawType == "cartoon") rawType = "toon_shade"
+            if (rawType == "solarize") rawType = "invert_flash"
             if (rawType !in VALID_VISUAL_TYPES) {
                 warnings += "Skipped unknown effect: $rawType"
                 return@forEach
@@ -281,7 +294,9 @@ object MakeEffectsSanitizer {
                 zoomPunch = normUnsigned(bo.floatAny("zoom_punch", "zoomPunch", "zoom")),
                 shakeIntensity = (bo.floatAny("shake", "shake_intensity", "shakeIntensity") ?: 0f).coerceIn(0f, 100f),
                 flashIntensity = (bo.floatAny("flash", "flash_intensity", "flashIntensity") ?: 0f).coerceIn(0f, 100f),
-                rgbSplitIntensity = (bo.floatAny("rgb_split", "rgbSplit", "chromatic") ?: 0f).coerceIn(0f, 100f)
+                rgbSplitIntensity = (bo.floatAny("rgb_split", "rgbSplit", "chromatic") ?: 0f).coerceIn(0f, 100f),
+                invertFlashIntensity = (bo.floatAny("invert_flash", "invertFlash") ?: 0f).coerceIn(0f, 100f),
+                ghostEchoIntensity = (bo.floatAny("ghost_echo", "ghostEcho") ?: 0f).coerceIn(0f, 100f)
             )
         } else {
             EffectsBeatSyncSpec(enabled = false)
@@ -300,6 +315,89 @@ object MakeEffectsSanitizer {
             )
         } else {
             EffectsSubjectFxSpec(enabled = false)
+        }
+
+        // 6C. Multi-Photo / Frame Collage PIP Cards
+        val collageLayers = mutableListOf<EffectsCollageCardItem>()
+        root.arrAny("collage_layers", "collage", "pip_cards", "collageLayers")?.forEachIndexed { idx, el ->
+            val o = el as? JsonObject ?: return@forEachIndexed
+            val startMs = (o.longAny("start_ms", "time_ms", "startMs") ?: 0L).coerceIn(0L, 3_600_000L)
+            val durMs = (o.longAny("duration_ms", "durationMs") ?: 2400L).coerceIn(250L, 60_000L)
+            val frameMs = (o.longAny("frame_ms", "source_ms", "frameMs") ?: startMs).coerceIn(0L, 3_600_000L)
+            val animIn = normalizeToken(o.strAny("anim_in", "animIn") ?: "blur_in")
+            val animOut = normalizeToken(o.strAny("anim_out", "animOut") ?: "fade")
+            collageLayers += EffectsCollageCardItem(
+                id = "card_$idx",
+                startMs = startMs,
+                durationMs = durMs,
+                frameMs = frameMs,
+                clipIndex = (o.intAny("clip_index", "clipIndex") ?: 0).coerceIn(0, 16),
+                syncToBeatIndex = (o.intAny("beat_index", "sync_to_beat", "syncToBeatIndex") ?: -1).coerceIn(-1, 64),
+                x = (o.floatAny("x", "pos_x") ?: 0.5f).coerceIn(0.12f, 0.88f),
+                y = (o.floatAny("y", "pos_y") ?: 0.5f).coerceIn(0.12f, 0.88f),
+                widthFrac = (o.floatAny("width", "width_frac", "w") ?: 0.52f).coerceIn(0.18f, 0.92f),
+                heightFrac = (o.floatAny("height", "height_frac", "h") ?: 0.34f).coerceIn(0.14f, 0.85f),
+                rotationDeg = (o.floatAny("rotation", "rotation_deg") ?: 0f).coerceIn(-35f, 35f),
+                cornerRadiusDp = (o.floatAny("corner_radius", "radius") ?: 10f).coerceIn(0f, 32f),
+                animIn = animIn,
+                animOut = animOut,
+                borderColorHex = parseColorHex(o.strAny("border_color")) ?: 0x44FFFFFF,
+                shadowEnabled = o.boolAny("shadow") ?: true
+            )
+        }
+
+        // 6D. AI Subject Cutout + Silhouette -> Reveal Layers
+        val cutoutReveals = mutableListOf<EffectsCutoutRevealItem>()
+        root.arrAny("cutout_reveals", "cutouts", "subject_cutouts", "cutoutReveals")?.forEachIndexed { idx, el ->
+            val o = el as? JsonObject ?: return@forEachIndexed
+            val startMs = (o.longAny("start_ms", "time_ms", "startMs") ?: 0L).coerceIn(0L, 3_600_000L)
+            val durMs = (o.longAny("duration_ms", "durationMs") ?: 2200L).coerceIn(400L, 30_000L)
+            val frameMs = (o.longAny("frame_ms", "source_ms", "frameMs") ?: startMs).coerceIn(0L, 3_600_000L)
+            val silMs = (o.longAny("silhouette_ms", "silhouette_duration_ms", "silhouetteDurationMs") ?: 800L)
+                .coerceIn(0L, durMs)
+            cutoutReveals += EffectsCutoutRevealItem(
+                id = "cutout_$idx",
+                startMs = startMs,
+                durationMs = durMs,
+                frameMs = frameMs,
+                clipIndex = (o.intAny("clip_index", "clipIndex") ?: 0).coerceIn(0, 16),
+                silhouetteDurationMs = silMs,
+                silhouetteColorHex = parseColorHex(o.strAny("silhouette_color")) ?: 0xFF08080A,
+                revealStyle = normalizeToken(o.strAny("reveal_style", "reveal") ?: "stretch_blur"),
+                startScale = (o.floatAny("start_scale", "scale_from") ?: 0.92f).coerceIn(0.5f, 2.2f),
+                endScale = (o.floatAny("end_scale", "scale_to") ?: 1.28f).coerceIn(0.6f, 2.6f),
+                offsetX = (o.floatAny("offset_x", "x") ?: 0f).coerceIn(-0.45f, 0.45f),
+                offsetY = (o.floatAny("offset_y", "y") ?: 0.04f).coerceIn(-0.45f, 0.45f),
+                bgBlur = normUnsigned(o.floatAny("bg_blur", "background_blur")),
+                glowColorHex = parseColorHex(o.strAny("glow_color")) ?: 0x00FFFFFF
+            )
+        }
+
+        // 6E. Procedural Motion Graphics (Dashed Ring, Light Ribbon, Shockwave, Viewfinder, Glow Rays)
+        val motionGraphics = mutableListOf<EffectsMotionGraphicItem>()
+        root.arrAny("motion_graphics", "graphics", "overlays", "motionGraphics")?.forEach { el ->
+            val o = el as? JsonObject ?: return@forEach
+            val rawType = normalizeToken(o.strAny("type", "name") ?: return@forEach)
+            if (rawType !in VALID_MOTION_GRAPHICS) {
+                warnings += "Skipped unknown motion graphic: $rawType"
+                return@forEach
+            }
+            val startMs = (o.longAny("start_ms", "time_ms", "startMs") ?: 0L).coerceIn(0L, 3_600_000L)
+            val durMs = (o.longAny("duration_ms", "durationMs") ?: 700L).coerceIn(150L, 20_000L)
+            val rawInt = o.floatAny("intensity", "opacity") ?: 85f
+            val normInt = if (rawInt > 1.5f) (rawInt / 100f).coerceIn(0.1f, 1f) else rawInt.coerceIn(0.1f, 1f)
+            val syncBeats = (o.strAny("sync_to", "syncTo") == "audio_beats") || (o.boolAny("sync_to_beats") == true)
+            motionGraphics += EffectsMotionGraphicItem(
+                type = rawType,
+                startMs = startMs,
+                durationMs = durMs,
+                syncToBeats = syncBeats,
+                x = (o.floatAny("x") ?: 0.5f).coerceIn(0.05f, 0.95f),
+                y = (o.floatAny("y") ?: 0.5f).coerceIn(0.05f, 0.95f),
+                sizeFrac = (o.floatAny("size", "size_frac") ?: 0.42f).coerceIn(0.12f, 1.2f),
+                intensity = normInt,
+                colorHex = parseColorHex(o.strAny("color", "color_hex")) ?: 0xFFFFFFFF
+            )
         }
 
         // 7A. Kinetic Texts
@@ -357,31 +455,39 @@ object MakeEffectsSanitizer {
             EffectsAudioFxSpec(enabled = false)
         }
 
+        val autoSmoothSlowMo = smoothSlowMo ||
+            speedRamps.any { it.speed < 0.92f } ||
+            audioFx.slowedReverb
+
         val spec = MakeEffectsSpec(
             schemaVersion = schemaVer,
             name = name,
+            smoothSlowMo = autoSmoothSlowMo,
             cuts = cuts.take(32),
             speedRamps = speedRamps.sortedBy { it.timeMs }.take(24),
             freezeFrames = freezeFrames.sortedBy { it.timestampMs }.take(12),
             reverse = reverseFlag,
             cameraKeyframes = keyframes.sortedBy { it.timeMs }.take(48),
             comboAnimations = comboAnims.take(24),
-            visualEffects = visualFx.take(40),
+            visualEffects = visualFx.take(48),
             transitions = transitions.sortedBy { it.atMs }.take(24),
             colorGrade = colorGrade,
             beatSync = beatSync,
             subjectFx = subjectFx,
+            collageLayers = collageLayers.take(12),
+            cutoutReveals = cutoutReveals.take(6),
+            motionGraphics = motionGraphics.take(24),
             kineticTexts = kineticTexts.take(24),
             audioFx = audioFx
         )
 
         var activeModules = 0
-        if (cuts.isNotEmpty() || speedRamps.isNotEmpty() || freezeFrames.isNotEmpty()) activeModules++
+        if (cuts.isNotEmpty() || speedRamps.isNotEmpty() || freezeFrames.isNotEmpty() || smoothSlowMo) activeModules++
         if (keyframes.isNotEmpty() || comboAnims.isNotEmpty()) activeModules++
         if (visualFx.isNotEmpty()) activeModules++
         if (transitions.isNotEmpty()) activeModules++
         if (colorGrade.enabled) activeModules++
-        if (beatSync.enabled || subjectFx.enabled) activeModules++
+        if (beatSync.enabled || subjectFx.enabled || collageLayers.isNotEmpty() || cutoutReveals.isNotEmpty() || motionGraphics.isNotEmpty()) activeModules++
         if (kineticTexts.isNotEmpty() || audioFx.enabled) activeModules++
 
         if (activeModules == 0) {
@@ -404,19 +510,17 @@ object MakeEffectsSanitizer {
         val start = s.indexOf('{')
         val end = s.lastIndexOf('}')
         if (start == -1 || end <= start) return null
-        return s.substring(start, end + 1).replace(Regex(",\\s*(?=[\\x7D\\]])"), "")
+        return s.substring(start, end + 1).replace(Regex(",\s*(?=[\x7D\]])"), "")
     }
 
     private fun normalizeToken(raw: String): String =
         raw.trim().lowercase().replace('-', '_').replace(' ', '_')
 
-    /** Accepts either -1..1 or -100..100 and normalizes safely to -1..1. */
     private fun normSigned(raw: Float?): Float {
         if (raw == null) return 0f
         return if (kotlin.math.abs(raw) > 1.5f) (raw / 100f).coerceIn(-1f, 1f) else raw.coerceIn(-1f, 1f)
     }
 
-    /** Accepts either 0..1 or 0..100 and normalizes safely to 0..1. */
     private fun normUnsigned(raw: Float?): Float {
         if (raw == null) return 0f
         return if (raw > 1.5f) (raw / 100f).coerceIn(0f, 1f) else raw.coerceIn(0f, 1f)

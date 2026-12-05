@@ -2,8 +2,10 @@ package com.neurasamu.build.neura_dub.media
 
 import com.neurasamu.build.neura_dub.model.CompiledEffectsPlan
 import com.neurasamu.build.neura_dub.model.EditSnapshot
+import com.neurasamu.build.neura_dub.model.EffectsCollageCardItem
 import com.neurasamu.build.neura_dub.model.EffectsComboAnim
-import com.neurasamu.build.neura_dub.model.EffectsTransitionItem
+import com.neurasamu.build.neura_dub.model.EffectsCutoutRevealItem
+import com.neurasamu.build.neura_dub.model.EffectsMotionGraphicItem
 import com.neurasamu.build.neura_dub.model.EffectsVisualItem
 import com.neurasamu.build.neura_dub.model.MakeEffectsSpec
 import com.neurasamu.build.neura_dub.model.TextClipItem
@@ -26,13 +28,15 @@ object MakeEffectsCompiler {
         spec: MakeEffectsSpec,
         rawJson: String,
         detectedBeatsMs: List<Long>,
-        totalDurationMs: Long
+        totalDurationMs: Long,
+        collageImagePaths: Map<String, String> = emptyMap(),
+        cutoutImagePaths: Map<String, String> = emptyMap()
     ): EffectsCompileSummary {
         val safeTotal = totalDurationMs.coerceAtLeast(1000L)
         var next = current
 
         // ------------------------------------------------------------------
-        // MODULE 1: Cuts / Splits & Speed Ramps
+        // MODULE 1: Cuts / Splits & Speed Ramps + Smooth Slow-Mo
         // ------------------------------------------------------------------
         val cutPoints = mutableListOf<Long>()
         spec.cuts.forEach { c ->
@@ -65,7 +69,6 @@ object MakeEffectsCompiler {
             next = next.copy(videoClips = clips)
         }
 
-        // Apply base speed ramp speed per clip segment if speed ramps are defined
         if (spec.speedRamps.isNotEmpty() && next.videoClips.isNotEmpty()) {
             var cursorMs = 0L
             val rampedClips = next.videoClips.map { clip ->
@@ -73,14 +76,25 @@ object MakeEffectsCompiler {
                 val midMs = cursorMs + visDur / 2L
                 cursorMs += visDur
                 val targetSpd = EffectsMotionEngine.sampleSpeedRamp(spec.speedRamps, midMs)
-                    .coerceIn(0.25f, 4.0f)
-                clip.copy(speed = targetSpd)
+                    .coerceIn(0.20f, 4.0f)
+                clip.copy(
+                    speed = targetSpd,
+                    smoothSlowMo = spec.smoothSlowMo || targetSpd < 0.92f
+                )
             }
-            next = next.copy(videoClips = rampedClips)
+            next = next.copy(
+                videoClips = rampedClips,
+                smoothSlowMoEnabled = spec.smoothSlowMo || next.smoothSlowMoEnabled
+            )
+        } else if (spec.smoothSlowMo && next.videoClips.isNotEmpty()) {
+            next = next.copy(
+                videoClips = next.videoClips.map { it.copy(smoothSlowMo = true) },
+                smoothSlowMoEnabled = true
+            )
         }
 
         // ------------------------------------------------------------------
-        // MODULE 2, 3, 4 & 6: Expand Beat-Synced Impacts + Visual FX + Transitions
+        // MODULE 2, 3, 4 & 6: Expand Beat-Synced Impacts + Collage + Cutout + Motion Graphics
         // ------------------------------------------------------------------
         val expandedVisuals = mutableListOf<EffectsVisualItem>()
         for (fx in spec.visualEffects) {
@@ -131,6 +145,22 @@ object MakeEffectsCompiler {
                         intensity = spec.beatSync.rgbSplitIntensity.coerceIn(1f, 100f)
                     )
                 }
+                if (spec.beatSync.invertFlashIntensity > 1f) {
+                    expandedVisuals += EffectsVisualItem(
+                        type = "invert_flash",
+                        startMs = b,
+                        durationMs = 180L,
+                        intensity = spec.beatSync.invertFlashIntensity.coerceIn(1f, 100f)
+                    )
+                }
+                if (spec.beatSync.ghostEchoIntensity > 1f) {
+                    expandedVisuals += EffectsVisualItem(
+                        type = "ghost_echo",
+                        startMs = b,
+                        durationMs = 260L,
+                        intensity = spec.beatSync.ghostEchoIntensity.coerceIn(1f, 100f)
+                    )
+                }
             }
         }
 
@@ -139,6 +169,33 @@ object MakeEffectsCompiler {
             val tmpl = expandedTransitions.removeAt(0)
             for (c in uniqueCuts) {
                 expandedTransitions += tmpl.copy(atMs = c)
+            }
+        }
+
+        val compiledCollages: List<EffectsCollageCardItem> = spec.collageLayers.map { card ->
+            val resolvedStart = if (card.syncToBeatIndex >= 0 && card.syncToBeatIndex < detectedBeatsMs.size) {
+                detectedBeatsMs[card.syncToBeatIndex]
+            } else {
+                card.startMs
+            }
+            card.copy(
+                startMs = resolvedStart,
+                cachedImagePath = collageImagePaths[card.id] ?: card.cachedImagePath
+            )
+        }
+
+        val compiledCutouts: List<EffectsCutoutRevealItem> = spec.cutoutReveals.map { cut ->
+            cut.copy(cachedCutoutPath = cutoutImagePaths[cut.id] ?: cut.cachedCutoutPath)
+        }
+
+        val expandedGraphics = mutableListOf<EffectsMotionGraphicItem>()
+        for (mg in spec.motionGraphics) {
+            if (mg.syncToBeats && detectedBeatsMs.isNotEmpty()) {
+                for (b in detectedBeatsMs.take(12)) {
+                    expandedGraphics += mg.copy(startMs = b, syncToBeats = false)
+                }
+            } else {
+                expandedGraphics += mg
             }
         }
 
@@ -214,7 +271,7 @@ object MakeEffectsCompiler {
         }
 
         // ------------------------------------------------------------------
-        // MODULE 7B: Audio FX (Bass Boost, Reverb, Slowed-Reverb, Fade In/Out)
+        // MODULE 7B: Audio FX
         // ------------------------------------------------------------------
         if (spec.audioFx.enabled) {
             val af = spec.audioFx
@@ -245,6 +302,7 @@ object MakeEffectsCompiler {
             val updatedVideos = next.videoClips.map { vc ->
                 vc.copy(
                     speed = if (spec.speedRamps.isEmpty()) targetSpeed else vc.speed,
+                    smoothSlowMo = vc.smoothSlowMo || spec.smoothSlowMo || targetSpeed < 0.92f,
                     keepPitch = !af.slowedReverb,
                     pitchSemitones = targetPitch,
                     fadeInSec = if (fadeInSec > 0f) fadeInSec else vc.fadeInSec,
@@ -268,6 +326,7 @@ object MakeEffectsCompiler {
         val compiledPlan = CompiledEffectsPlan(
             schemaVersion = spec.schemaVersion,
             name = spec.name,
+            smoothSlowMo = spec.smoothSlowMo,
             detectedBeatMs = detectedBeatsMs,
             speedRamps = spec.speedRamps,
             freezeFrames = spec.freezeFrames,
@@ -276,7 +335,10 @@ object MakeEffectsCompiler {
             visualEffects = expandedVisuals,
             transitions = expandedTransitions,
             colorGrade = spec.colorGrade,
-            subjectFx = spec.subjectFx
+            subjectFx = spec.subjectFx,
+            collageLayers = compiledCollages,
+            cutoutReveals = compiledCutouts,
+            motionGraphics = expandedGraphics
         )
 
         next = next.copy(
@@ -290,7 +352,8 @@ object MakeEffectsCompiler {
             detectedBeatCount = detectedBeatsMs.size,
             appliedCuts = appliedCuts,
             addedTextCount = addedTexts,
-            totalFxCount = expandedVisuals.size + expandedCombos.size + expandedTransitions.size + spec.cameraKeyframes.size
+            totalFxCount = expandedVisuals.size + expandedCombos.size + expandedTransitions.size +
+                spec.cameraKeyframes.size + compiledCollages.size + compiledCutouts.size + expandedGraphics.size
         )
     }
 

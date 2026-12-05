@@ -2,6 +2,7 @@ package com.neurasamu.build.neura_dub
 
 import com.neurasamu.build.neura_dub.audio.AudioBeatDetector
 import com.neurasamu.build.neura_dub.media.EffectsMotionEngine
+import com.neurasamu.build.neura_dub.media.MakeEffectsPrompts
 import com.neurasamu.build.neura_dub.media.MakeEffectsSanitizer
 import com.neurasamu.build.neura_dub.media.SanitizeResult
 import com.neurasamu.build.neura_dub.model.CompiledEffectsPlan
@@ -17,8 +18,9 @@ class MakeEffectsUnitTest {
         val raw = """
             ```json
             {
-              "schema_version": 1,
+              "schema_version": 2,
               "name": "Phonk Test",
+              "smooth_slow_mo": true,
               "visual_effects": [
                 { "type": "shake", "start_ms": 0, "duration_ms": 500, "intensity": 500 },
                 { "type": "future_hologram_99", "start_ms": 100, "duration_ms": 300, "intensity": 50 }
@@ -31,6 +33,7 @@ class MakeEffectsUnitTest {
         val result = MakeEffectsSanitizer.parseAndSanitize(raw)
         assertTrue(result is SanitizeResult.Success)
         val ok = result as SanitizeResult.Success
+        assertTrue(ok.spec.smoothSlowMo)
         assertEquals(1, ok.spec.visualEffects.size)
         assertEquals(100f, ok.spec.visualEffects[0].intensity, 0.01f)
         assertEquals(100f, ok.spec.beatSync.shakeIntensity, 0.01f)
@@ -38,8 +41,56 @@ class MakeEffectsUnitTest {
     }
 
     @Test
+    fun sanitizerParsesCapCutV2CollageCutoutAndMotionGraphics() {
+        val raw = """
+            {
+              "schema_version": 2,
+              "name": "CapCut Viral V2",
+              "visual_effects": [
+                { "type": "blur_in", "start_ms": 0, "duration_ms": 600, "intensity": 80 },
+                { "type": "invert_flash", "start_ms": 1200, "duration_ms": 200, "intensity": 90 },
+                { "type": "crt_bars", "start_ms": 2000, "duration_ms": 400, "intensity": 75 }
+              ],
+              "collage_layers": [
+                { "start_ms": 500, "duration_ms": 2000, "frame_ms": 800, "x": 0.35, "y": 0.40 }
+              ],
+              "cutout_reveals": [
+                { "start_ms": 2500, "duration_ms": 1800, "frame_ms": 2500, "silhouette_ms": 700 }
+              ],
+              "motion_graphics": [
+                { "type": "dashed_ring", "start_ms": 3000, "duration_ms": 700 },
+                { "type": "light_ribbon", "start_ms": 3600, "duration_ms": 600 }
+              ]
+            }
+        """.trimIndent()
+
+        val result = MakeEffectsSanitizer.parseAndSanitize(raw)
+        assertTrue(result is SanitizeResult.Success)
+        val ok = result as SanitizeResult.Success
+        assertEquals(3, ok.spec.visualEffects.size)
+        assertEquals(1, ok.spec.collageLayers.size)
+        assertEquals(1, ok.spec.cutoutReveals.size)
+        assertEquals(2, ok.spec.motionGraphics.size)
+    }
+
+    @Test
+    fun promptBuilderInjectsExactVideoDurationAndResolution() {
+        val card = MakeEffectsPrompts.PROMPT_CARDS.first()
+        val prompt = MakeEffectsPrompts.buildMasterPrompt(
+            card = card,
+            videoDurationMs = 20_900L,
+            videoWidth = 1080,
+            videoHeight = 1920,
+            clipCount = 2
+        )
+        assertTrue(prompt.contains("20.9s (20900 ms)"))
+        assertTrue(prompt.contains("Vertical (1080 x 1920)"))
+        assertTrue(prompt.contains("Video Clips on Timeline: 2"))
+    }
+
+    @Test
     fun sanitizerReturnsCleanFailureOnBrokenJson() {
-        val res = MakeEffectsSanitizer.parseAndSanitize("""{ "schema_version": 1, "name": """)
+        val res = MakeEffectsSanitizer.parseAndSanitize("""{ "schema_version": 2, "name": """)
         assertTrue(res is SanitizeResult.Failure)
     }
 

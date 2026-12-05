@@ -1538,6 +1538,12 @@ object StudioExportEngine {
                 uniform float uRgbSplit;
                 uniform float uGlitch;
                 uniform float uRadialBlur;
+                uniform float uDefocus;
+                uniform float uInvert;
+                uniform float uGhostEcho;
+                uniform float uStretch;
+                uniform float uCrtBars;
+                uniform float uToonShade;
                 uniform float uBloom;
                 uniform float uRipple;
                 uniform float uFade;
@@ -1594,11 +1600,56 @@ object StudioExportEngine {
                         }
                     }
 
+                    if (uStretch > 0.005) {
+                        float sWave = sin(vQuadUv.y * 16.0 + uTime * 14.0) * uStretch * 0.065;
+                        uv.x = mix(uv.x, 0.5 + (uv.x - 0.5) * (1.0 - uStretch * 0.35), uStretch) + sWave;
+                    }
+
+                    if (uCrtBars > 0.005) {
+                        float col = floor(vQuadUv.x * 46.0);
+                        float cr = hash12(vec2(col, floor(uTime * 20.0)));
+                        if (cr > (1.0 - uCrtBars * 0.65)) {
+                            uv.y += (cr - 0.5) * 0.14 * uCrtBars;
+                        }
+                    }
+
                     uv = clamp(uv, vec2(0.001), vec2(0.999));
                     vec4 c = texture2D(sTex, uv);
                     vec3 rgb = c.rgb;
 
-                    if (uRgbSplit > 0.005) {
+                    if (uDefocus > 0.005) {
+                        float rad = uDefocus * 0.016;
+                        vec3 acc = rgb * 0.20;
+                        acc += texture2D(sTex, clamp(uv + vec2(rad, 0.0), vec2(0.0), vec2(1.0))).rgb * 0.10;
+                        acc += texture2D(sTex, clamp(uv - vec2(rad, 0.0), vec2(0.0), vec2(1.0))).rgb * 0.10;
+                        acc += texture2D(sTex, clamp(uv + vec2(0.0, rad), vec2(0.0), vec2(1.0))).rgb * 0.10;
+                        acc += texture2D(sTex, clamp(uv - vec2(0.0, rad), vec2(0.0), vec2(1.0))).rgb * 0.10;
+                        acc += texture2D(sTex, clamp(uv + vec2(rad * 0.7, rad * 0.7), vec2(0.0), vec2(1.0))).rgb * 0.10;
+                        acc += texture2D(sTex, clamp(uv + vec2(-rad * 0.7, rad * 0.7), vec2(0.0), vec2(1.0))).rgb * 0.10;
+                        acc += texture2D(sTex, clamp(uv + vec2(rad * 0.7, -rad * 0.7), vec2(0.0), vec2(1.0))).rgb * 0.10;
+                        acc += texture2D(sTex, clamp(uv + vec2(-rad * 0.7, -rad * 0.7), vec2(0.0), vec2(1.0))).rgb * 0.10;
+                        rgb = acc;
+                    }
+
+                    if (uGhostEcho > 0.005) {
+                        vec2 gUv = vec2(0.5, 0.5) + (uv - vec2(0.5, 0.5)) * (1.0 - uGhostEcho * 0.16);
+                        vec3 gRgb = texture2D(sTex, clamp(gUv, vec2(0.0), vec2(1.0))).rgb;
+                        rgb = mix(rgb, max(rgb, gRgb), uGhostEcho * 0.62);
+                    }
+
+                    if (uToonShade > 0.005) {
+                        float levels = mix(10.0, 4.5, uToonShade);
+                        vec3 poster = floor(rgb * levels + 0.5) / levels;
+                        vec2 tStep = uTexelSize * 1.8;
+                        vec3 tL = texture2D(sTex, clamp(uv - vec2(tStep.x, 0.0), vec2(0.0), vec2(1.0))).rgb;
+                        vec3 tR = texture2D(sTex, clamp(uv + vec2(tStep.x, 0.0), vec2(0.0), vec2(1.0))).rgb;
+                        vec3 tU = texture2D(sTex, clamp(uv - vec2(0.0, tStep.y), vec2(0.0), vec2(1.0))).rgb;
+                        vec3 tD = texture2D(sTex, clamp(uv + vec2(0.0, tStep.y), vec2(0.0), vec2(1.0))).rgb;
+                        float ink = smoothstep(0.18, 0.48, length(tR - tL) + length(tD - tU));
+                        rgb = mix(rgb, poster * (1.0 - ink * 0.78), uToonShade);
+                    }
+
+                    if (uRgbSplit > 0.005 || uCrtBars > 0.05) {
                         float off = uRgbSplit * 0.016;
                         float rS = texture2D(sTex, clamp(uv + vec2(off, 0.0), vec2(0.0), vec2(1.0))).r;
                         float bS = texture2D(sTex, clamp(uv - vec2(off, 0.0), vec2(0.0), vec2(1.0))).b;
@@ -1737,6 +1788,10 @@ object StudioExportEngine {
                         rgb = clamp(rgb + vec3(n), 0.0, 1.0);
                     }
 
+                    if (uInvert > 0.005) {
+                        rgb = mix(rgb, vec3(1.0) - rgb, uInvert);
+                    }
+
                     gl_FragColor = vec4(clamp(rgb, 0.0, 1.0), 1.0);
                 }
             """.trimIndent()
@@ -1821,7 +1876,7 @@ object StudioExportEngine {
             canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
             if (hasEffectsPlan) {
                 val fxEval = EffectsMotionEngine.evaluate(state.activeEffectsPlan, globalTimeMs)
-                EffectsMotionEngine.drawEffectsCanvasOverlay(canvas, fxEval, w.toFloat(), h.toFloat())
+                EffectsMotionEngine.drawEffectsCanvasOverlay(canvas, fxEval, w.toFloat(), h.toFloat(), state.activeEffectsPlan, globalTimeMs)
             }
 
             if (state.pipEnabled) {
@@ -1943,7 +1998,15 @@ object StudioExportEngine {
             GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uTime"), fx.timeSec)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uRgbSplit"), fx.rgbSplit)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uGlitch"), fx.glitch)
-            GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uRadialBlur"), max(fx.radialBlur, fx.motionBlur))
+            val smoothSlowActive = state.smoothSlowMoEnabled || (state.activeEffectsPlan?.smoothSlowMo == true) || state.videoClips.any { it.smoothSlowMo && it.speed < 0.95f }
+            val smoothBlendBlur = if (smoothSlowActive) 0.14f else 0f
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uRadialBlur"), max(max(fx.radialBlur, fx.motionBlur), smoothBlendBlur))
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uDefocus"), fx.defocus)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uInvert"), fx.invertFlash)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uGhostEcho"), fx.ghostEcho)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uStretch"), fx.stretchReveal)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uCrtBars"), fx.crtBars)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uToonShade"), fx.toonShade)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uBloom"), fx.bloom)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uRipple"), fx.ripple)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(programId, "uFade"), fx.fade)

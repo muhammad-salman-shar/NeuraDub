@@ -25,6 +25,12 @@ data class FrameEffectEval(
     val glitch: Float = 0f,
     val radialBlur: Float = 0f,
     val motionBlur: Float = 0f,
+    val defocus: Float = 0f,
+    val invertFlash: Float = 0f,
+    val ghostEcho: Float = 0f,
+    val stretchReveal: Float = 0f,
+    val crtBars: Float = 0f,
+    val toonShade: Float = 0f,
     val bloom: Float = 0f,
     val vhs: Float = 0f,
     val ripple: Float = 0f,
@@ -51,7 +57,9 @@ data class FrameEffectEval(
 ) {
     fun hasShaderFx(): Boolean =
         rgbSplit > 0.004f || glitch > 0.004f || radialBlur > 0.004f ||
-            motionBlur > 0.004f || bloom > 0.004f || vhs > 0.004f ||
+            motionBlur > 0.004f || defocus > 0.004f || invertFlash > 0.004f ||
+            ghostEcho > 0.004f || stretchReveal > 0.004f || crtBars > 0.004f ||
+            toonShade > 0.004f || bloom > 0.004f || vhs > 0.004f ||
             ripple > 0.004f || fade > 0.004f || grain > 0.004f ||
             abs(tint) > 0.004f || bgBlur > 0.004f || darkSpotlight > 0.004f ||
             neonOutline > 0.004f || subjectGlow > 0.004f
@@ -96,7 +104,6 @@ object EffectsMotionEngine {
                 else (2.0.pow((-10.0 * t)) * sin((t * 10.0 - 0.75) * (2.0 * PI / 3.0)) + 1.0).toFloat()
             }
             else -> {
-                // Smooth cubic ease_in_out
                 if (t < 0.5f) 4f * t * t * t
                 else 1f - ((-2f * t + 2f).pow(3) / 2f)
             }
@@ -105,9 +112,9 @@ object EffectsMotionEngine {
 
     fun sampleSpeedRamp(ramps: List<EffectsSpeedRampPoint>, timeMs: Long): Float {
         if (ramps.isEmpty()) return 1.0f
-        if (ramps.size == 1) return ramps[0].speed.coerceIn(0.25f, 4.0f)
-        if (timeMs <= ramps.first().timeMs) return ramps.first().speed.coerceIn(0.25f, 4.0f)
-        if (timeMs >= ramps.last().timeMs) return ramps.last().speed.coerceIn(0.25f, 4.0f)
+        if (ramps.size == 1) return ramps[0].speed.coerceIn(0.20f, 4.0f)
+        if (timeMs <= ramps.first().timeMs) return ramps.first().speed.coerceIn(0.20f, 4.0f)
+        if (timeMs >= ramps.last().timeMs) return ramps.last().speed.coerceIn(0.20f, 4.0f)
 
         for (i in 0 until ramps.size - 1) {
             val a = ramps[i]
@@ -115,7 +122,7 @@ object EffectsMotionEngine {
             if (timeMs in a.timeMs..b.timeMs) {
                 val span = (b.timeMs - a.timeMs).coerceAtLeast(1L).toFloat()
                 val k = ease((timeMs - a.timeMs) / span, b.easing)
-                return (a.speed + (b.speed - a.speed) * k).coerceIn(0.25f, 4.0f)
+                return (a.speed + (b.speed - a.speed) * k).coerceIn(0.20f, 4.0f)
             }
         }
         return 1.0f
@@ -211,9 +218,15 @@ object EffectsMotionEngine {
             }
         }
 
-        // 3. Visual Effects & Procedural Particles
+        // 3. Visual Effects & CapCut v2 Shaders
         var rgbSplit = 0f
         var glitch = 0f
+        var defocus = 0f
+        var invertFlash = 0f
+        var ghostEcho = 0f
+        var stretchReveal = 0f
+        var crtBars = 0f
+        var toonShade = 0f
         var bloom = 0f
         var vhs = 0f
         var ripple = 0f
@@ -261,6 +274,14 @@ object EffectsMotionEngine {
                             flashColor = fx.colorHex.toInt()
                         }
                     }
+                    "defocus" -> defocus = maxOf(defocus, amp * env)
+                    "blur_in" -> defocus = maxOf(defocus, amp * (1f - ease(u, "ease_out")))
+                    "blur_out" -> defocus = maxOf(defocus, amp * ease(u, "ease_in"))
+                    "invert_flash" -> invertFlash = maxOf(invertFlash, amp * (1f - u).pow(1.3f))
+                    "ghost_echo" -> ghostEcho = maxOf(ghostEcho, amp * sin(u * PI).toFloat().coerceIn(0f, 1f))
+                    "stretch_reveal" -> stretchReveal = maxOf(stretchReveal, amp * sin(u * PI).toFloat().coerceIn(0f, 1f))
+                    "crt_bars" -> crtBars = maxOf(crtBars, amp * env)
+                    "toon_shade" -> toonShade = maxOf(toonShade, amp)
                     "rgb_split" -> rgbSplit = maxOf(rgbSplit, amp * env)
                     "glitch" -> {
                         glitch = maxOf(glitch, amp * env)
@@ -304,6 +325,12 @@ object EffectsMotionEngine {
                         glitch = maxOf(glitch, peak)
                         rgbSplit = maxOf(rgbSplit, peak * 0.9f)
                     }
+                    "blur_transition" -> {
+                        defocus = maxOf(defocus, peak * 0.95f)
+                    }
+                    "invert_cut" -> {
+                        invertFlash = maxOf(invertFlash, peak)
+                    }
                     "light_leak" -> {
                         lightLeak = maxOf(lightLeak, peak)
                         flashAlpha = maxOf(flashAlpha, peak * 0.45f)
@@ -319,7 +346,14 @@ object EffectsMotionEngine {
             }
         }
 
-        // 5. Color Grade Extra Shader Controls & Subject FX
+        // 5. Cutout background blur boost when a Cutout Reveal is active
+        for (cut in plan.cutoutReveals) {
+            if (timeMs in cut.startMs..(cut.startMs + cut.durationMs) && cut.bgBlur > 0.01f) {
+                defocus = maxOf(defocus, cut.bgBlur * 0.75f)
+            }
+        }
+
+        // 6. Color Grade Extra Shader Controls & Subject FX
         val cg = plan.colorGrade
         val fade = if (cg.enabled) cg.fade else 0f
         val grain = if (cg.enabled) cg.grain else 0f
@@ -346,6 +380,12 @@ object EffectsMotionEngine {
             glitch = glitch.coerceIn(0f, 1f),
             radialBlur = radialBlur.coerceIn(0f, 1f),
             motionBlur = motionBlur.coerceIn(0f, 1f),
+            defocus = defocus.coerceIn(0f, 1f),
+            invertFlash = invertFlash.coerceIn(0f, 1f),
+            ghostEcho = ghostEcho.coerceIn(0f, 1f),
+            stretchReveal = stretchReveal.coerceIn(0f, 1f),
+            crtBars = crtBars.coerceIn(0f, 1f),
+            toonShade = toonShade.coerceIn(0f, 1f),
             bloom = bloom.coerceIn(0f, 1f),
             vhs = vhs.coerceIn(0f, 1f),
             ripple = ripple.coerceIn(0f, 1f),
@@ -373,16 +413,22 @@ object EffectsMotionEngine {
     }
 
     /**
-     * Deterministic procedural overlay pass (particles, flash, light leak, lens flare, VHS scanlines).
-     * Shared 1:1 between Live Preview (Compose Canvas) and MP4 Export (GL Overlay Canvas).
+     * Unified overlay pass: Collage Cards -> Subject Cutout Reveals -> Particles -> Motion Graphics -> Flash.
+     * Shared 1:1 between Live Preview and MP4 Export.
      */
     fun drawEffectsCanvasOverlay(
         canvas: Canvas,
         eval: FrameEffectEval,
         w: Float,
-        h: Float
+        h: Float,
+        plan: CompiledEffectsPlan? = null,
+        globalTimeMs: Long = (eval.timeSec * 1000f).toLong()
     ) {
-        if (!eval.hasOverlayFx()) return
+        // 0. Multi-Photo Collage PIP Cards & AI Subject Cutout Reveals
+        if (plan != null) {
+            CapCutLayerRenderer.drawCollageAndCutouts(canvas, plan, globalTimeMs, w, h)
+        }
+
         val t = eval.timeSec
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 
@@ -452,7 +498,12 @@ object EffectsMotionEngine {
             }
         }
 
-        // 5. Subtle VHS Horizontal Scanlines
+        // 5. Procedural Motion Graphics (Dashed Ring, Light Ribbon, Shockwave, Viewfinder, Glow Rays)
+        if (plan != null) {
+            CapCutLayerRenderer.drawMotionGraphics(canvas, plan, globalTimeMs, w, h)
+        }
+
+        // 6. Subtle VHS Horizontal Scanlines
         if (eval.vhs > 0.02f) {
             paint.style = Paint.Style.STROKE
             paint.strokeWidth = 1.2f
@@ -465,7 +516,7 @@ object EffectsMotionEngine {
             }
         }
 
-        // 6. Warm Light Leak Transition Wash
+        // 7. Warm Light Leak Transition Wash
         if (eval.lightLeak > 0.01f) {
             val grad = RadialGradient(
                 w * 0.85f,
@@ -485,7 +536,7 @@ object EffectsMotionEngine {
             paint.shader = null
         }
 
-        // 7. Optical Lens Flare Streak
+        // 8. Optical Lens Flare Streak
         if (eval.lensFlare > 0.01f) {
             val cx = w * (0.25f + 0.5f * ((sin(t * 1.1f) + 1f) * 0.5f))
             val cy = h * 0.30f
@@ -505,14 +556,14 @@ object EffectsMotionEngine {
             paint.shader = null
         }
 
-        // 8. Luma Fade / Cross-Dissolve Dip
+        // 9. Luma Fade / Cross-Dissolve Dip
         if (eval.lumaFade > 0.01f) {
             paint.style = Paint.Style.FILL
             paint.color = Color.argb((235 * eval.lumaFade).roundToInt().coerceIn(0, 240), 0, 0, 0)
             canvas.drawRect(0f, 0f, w, h, paint)
         }
 
-        // 9. Beat Flash / Strobe Overlay
+        // 10. Beat Flash / Strobe Overlay
         if (eval.flashAlpha > 0.01f) {
             paint.style = Paint.Style.FILL
             val r = Color.red(eval.flashColorArgb)
@@ -524,9 +575,10 @@ object EffectsMotionEngine {
     }
 
     /**
-     * Unified AGSL RuntimeShader (Android 13+ / API 33+) combining all 9 Adjust sliders +
-     * Make Effects GPU FX (RGB Split, Glitch, Radial/Motion Blur, Bloom, VHS, Ripple,
-     * Fade, Film Grain, Tint, Subject Radial BG Blur, Dark Spotlight, Sobel Neon Outline).
+     * Unified AGSL RuntimeShader v2 (Android 13+ / API 33+) combining Adjust sliders +
+     * CapCut Pro GPU FX (Defocus Focus Pull, Invert Flash, Ghost Echo, Stretch Reveal,
+     * CRT Bars, Cartoon Toon Shade, RGB Split, Glitch, Radial Blur, Bloom, Ripple,
+     * Fade, Film Grain, Tint, Subject BG Blur, Spotlight, Sobel Neon Outline).
      */
     const val AGSL_PRO_EFFECTS_SHADER: String = """
         uniform shader content;
@@ -543,6 +595,12 @@ object EffectsMotionEngine {
         uniform float uRgbSplit;
         uniform float uGlitch;
         uniform float uRadialBlur;
+        uniform float uDefocus;
+        uniform float uInvert;
+        uniform float uGhostEcho;
+        uniform float uStretch;
+        uniform float uCrtBars;
+        uniform float uToonShade;
         uniform float uBloom;
         uniform float uRipple;
         uniform float uFade;
@@ -565,7 +623,13 @@ object EffectsMotionEngine {
             float2 uv = coord / res;
             float2 sampleCoord = coord;
 
-            // 1. Ripple water distortion
+            // 1. Horizontal Stretch / Wave Reveal
+            if (uStretch > 0.005) {
+                float sWave = sin(uv.y * 16.0 + uTime * 14.0) * uStretch * res.x * 0.065;
+                sampleCoord.x = mix(sampleCoord.x, res.x * 0.5 + (sampleCoord.x - res.x * 0.5) * (1.0 - uStretch * 0.35), uStretch) + sWave;
+            }
+
+            // 2. Ripple distortion
             if (uRipple > 0.005) {
                 float2 d = uv - float2(0.5, 0.5);
                 float dist = length(d);
@@ -573,7 +637,7 @@ object EffectsMotionEngine {
                 sampleCoord += normalize(d + float2(0.0001)) * wave;
             }
 
-            // 2. Glitch horizontal block tear
+            // 3. Glitch horizontal tear
             if (uGlitch > 0.005) {
                 float band = floor(uv.y * 22.0 + floor(uTime * 18.0));
                 float rnd = hash12(float2(band, floor(uTime * 24.0)));
@@ -582,18 +646,49 @@ object EffectsMotionEngine {
                 }
             }
 
+            // 4. Vertical CRT Pixel Columns Glitch
+            if (uCrtBars > 0.005) {
+                float col = floor(uv.x * 46.0);
+                float cr = hash12(float2(col, floor(uTime * 20.0)));
+                if (cr > (1.0 - uCrtBars * 0.65)) {
+                    sampleCoord.y += (cr - 0.5) * res.y * 0.14 * uCrtBars;
+                }
+            }
+
             float4 base = content.eval(clamp(sampleCoord, float2(0.0), res));
             float3 rgb = base.rgb;
 
-            // 3. Chromatic Aberration / RGB Split
-            if (uRgbSplit > 0.005) {
-                float off = uRgbSplit * res.x * 0.016;
+            // 5. Defocus / Gaussian Focus-Pull Blur (9-tap ring)
+            if (uDefocus > 0.005) {
+                float rad = uDefocus * min(res.x, res.y) * 0.018;
+                float3 acc = rgb * 0.20;
+                acc += content.eval(clamp(sampleCoord + float2(rad, 0.0), float2(0.0), res)).rgb * 0.10;
+                acc += content.eval(clamp(sampleCoord - float2(rad, 0.0), float2(0.0), res)).rgb * 0.10;
+                acc += content.eval(clamp(sampleCoord + float2(0.0, rad), float2(0.0), res)).rgb * 0.10;
+                acc += content.eval(clamp(sampleCoord - float2(0.0, rad), float2(0.0), res)).rgb * 0.10;
+                acc += content.eval(clamp(sampleCoord + float2(rad * 0.7, rad * 0.7), float2(0.0), res)).rgb * 0.10;
+                acc += content.eval(clamp(sampleCoord + float2(-rad * 0.7, rad * 0.7), float2(0.0), res)).rgb * 0.10;
+                acc += content.eval(clamp(sampleCoord + float2(rad * 0.7, -rad * 0.7), float2(0.0), res)).rgb * 0.10;
+                acc += content.eval(clamp(sampleCoord + float2(-rad * 0.7, -rad * 0.7), float2(0.0), res)).rgb * 0.10;
+                rgb = acc;
+            }
+
+            // 6. Chromatic Aberration / RGB Split
+            if (uRgbSplit > 0.005 || uCrtBars > 0.05) {
+                float off = max(uRgbSplit, uCrtBars * 0.7) * res.x * 0.016;
                 float rS = content.eval(clamp(sampleCoord + float2(off, 0.0), float2(0.0), res)).r;
                 float bS = content.eval(clamp(sampleCoord - float2(off, 0.0), float2(0.0), res)).b;
                 rgb = float3(rS, rgb.g, bS);
             }
 
-            // 4. Radial Zoom Blur
+            // 7. Ghost / Double-Exposure Zoom Echo
+            if (uGhostEcho > 0.005) {
+                float2 ghostCoord = res * 0.5 + (sampleCoord - res * 0.5) * (1.0 - uGhostEcho * 0.16);
+                float3 ghostRgb = content.eval(clamp(ghostCoord, float2(0.0), res)).rgb;
+                rgb = mix(rgb, max(rgb, ghostRgb), uGhostEcho * 0.62);
+            }
+
+            // 8. Radial Zoom Blur
             if (uRadialBlur > 0.005) {
                 float2 dir = (sampleCoord - res * 0.5) * (uRadialBlur * 0.045);
                 float3 acc = rgb;
@@ -603,7 +698,7 @@ object EffectsMotionEngine {
                 rgb = acc * 0.25;
             }
 
-            // 5. Subject Focus Radial Background Blur
+            // 9. Subject Focus Radial Background Blur
             float centerDist = distance(uv, float2(0.5, 0.46)) * 1.4142;
             if (uBgBlur > 0.005) {
                 float mask = smoothstep(0.32, 0.92, centerDist) * uBgBlur;
@@ -619,7 +714,20 @@ object EffectsMotionEngine {
                 }
             }
 
-            // 6. Sharpen
+            // 10. Real-Time Cartoon / Anime Cel-Shader (Toon Shade)
+            if (uToonShade > 0.005) {
+                float levels = mix(10.0, 4.5, uToonShade);
+                float3 poster = floor(rgb * levels + 0.5) / levels;
+                float3 cL = content.eval(clamp(sampleCoord - float2(1.8, 0.0), float2(0.0), res)).rgb;
+                float3 cR = content.eval(clamp(sampleCoord + float2(1.8, 0.0), float2(0.0), res)).rgb;
+                float3 cU = content.eval(clamp(sampleCoord - float2(0.0, 1.8), float2(0.0), res)).rgb;
+                float3 cD = content.eval(clamp(sampleCoord + float2(0.0, 1.8), float2(0.0), res)).rgb;
+                float ink = smoothstep(0.18, 0.48, length(cR - cL) + length(cD - cU));
+                float3 toon = poster * (1.0 - ink * 0.78);
+                rgb = mix(rgb, toon, uToonShade);
+            }
+
+            // 11. Sharpen
             if (uSharpen > 0.005) {
                 float3 sBlur = (
                     content.eval(clamp(sampleCoord + float2(1.2, 0.0), float2(0.0), res)).rgb +
@@ -630,7 +738,7 @@ object EffectsMotionEngine {
                 rgb = clamp(rgb + (rgb - sBlur) * (uSharpen * 2.2), 0.0, 1.0);
             }
 
-            // 7. Bloom / Soft Highlight Glow
+            // 12. Bloom / Soft Highlight Glow
             if (uBloom > 0.005 || uSubjectGlow > 0.005) {
                 float gAmt = max(uBloom, uSubjectGlow * (1.0 - smoothstep(0.25, 0.85, centerDist)));
                 float3 gBlur = (
@@ -643,7 +751,7 @@ object EffectsMotionEngine {
                 rgb = clamp(rgb + bright * (gAmt * 1.35), 0.0, 1.0);
             }
 
-            // 8. Sobel Neon Subject Outline Glow
+            // 13. Sobel Neon Subject Outline Glow
             if (uNeonOutline > 0.005) {
                 float3 cL = content.eval(clamp(sampleCoord - float2(2.0, 0.0), float2(0.0), res)).rgb;
                 float3 cR = content.eval(clamp(sampleCoord + float2(2.0, 0.0), float2(0.0), res)).rgb;
@@ -655,7 +763,7 @@ object EffectsMotionEngine {
                 rgb = clamp(rgb + uNeonColor * neon * 1.15, 0.0, 1.0);
             }
 
-            // 9. Standard Color Grading (Contrast, Brightness, Highlights, Shadows, Warmth, Tint, Saturation, Fade)
+            // 14. Standard Color Grading
             rgb = clamp((rgb - 0.5) * uContrast + 0.5 + float3(uBrightness * 1.15), 0.0, 1.0);
             float luma0 = dot(rgb, float3(0.2126, 0.7152, 0.0722));
             if (abs(uHighlight) > 0.005) {
@@ -680,14 +788,19 @@ object EffectsMotionEngine {
                 rgb = mix(rgb, float3(0.14, 0.14, 0.16), uFade * 0.42);
             }
 
-            // 10. Vignette + Dark Spotlight
+            // 15. Invert / Negative Beat Flash
+            if (uInvert > 0.005) {
+                rgb = mix(rgb, float3(1.0) - rgb, uInvert);
+            }
+
+            // 16. Vignette + Dark Spotlight
             float vigAmt = clamp(uVignette + uSpotlight * 0.85, 0.0, 1.3);
             if (vigAmt > 0.005) {
                 float vig = smoothstep(0.32, 1.12, centerDist);
                 rgb *= (1.0 - vig * vigAmt * 0.78);
             }
 
-            // 11. Subtle Film Grain
+            // 17. Film Grain
             if (uGrain > 0.005) {
                 float n = (hash12(coord + float2(uTime * 137.0, uTime * 71.0)) - 0.5) * uGrain * 0.22;
                 rgb = clamp(rgb + float3(n), 0.0, 1.0);

@@ -93,6 +93,7 @@ fun SaMuDubAppRoot(
                 onSaveEffectsPreset = viewModel::saveEffectsPreset,
                 onDeleteEffectsPreset = viewModel::deleteEffectsPreset,
                 onClearEffectsApplyState = viewModel::clearEffectsApplyState,
+                onSetVideoClipSmoothSlowMo = viewModel::setVideoClipSmoothSlowMo,
                 dockLevel = dockLevel,
                 activeVideoTool = activeVideoTool,
                 activeAudioTool = activeAudioTool,

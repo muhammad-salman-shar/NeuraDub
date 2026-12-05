@@ -176,8 +176,11 @@ fun ClipSpeedBottomSheet(
     title: String,
     speed: Float,
     keepPitch: Boolean,
+    showSmoothSlowMo: Boolean = false,
+    smoothSlowMo: Boolean = false,
     onSpeedChange: (Float) -> Unit,
     onKeepPitchToggle: (Boolean) -> Unit,
+    onSmoothSlowMoToggle: (Boolean) -> Unit = {},
     onConfirm: () -> Unit
 ) {
     var showTypeDialog by remember { mutableStateOf(false) }
@@ -232,8 +235,29 @@ fun ClipSpeedBottomSheet(
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                if (showSmoothSlowMo) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (smoothSlowMo) Color(0xFF0E3A47) else FxCardBg)
+                            .border(
+                                1.dp,
+                                if (smoothSlowMo) Color(0xFF22D3EE) else Color(0xFF3A3A48),
+                                RoundedCornerShape(10.dp)
+                            )
+                            .clickable { onSmoothSlowMoToggle(!smoothSlowMo) }
+                            .padding(horizontal = 8.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = if (smoothSlowMo) "Smooth ON" else "Smooth",
+                            color = if (smoothSlowMo) Color(0xFF67E8F9) else Color(0xFFB5B5C5),
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))

@@ -22,7 +22,10 @@ fun EffectsStageOverlay(
     if (bypassEffects || effectsPlan == null || effectsPlan.isEmpty()) return
     val currentTimeMs by currentTimeMsState.collectAsState()
     val eval = EffectsMotionEngine.evaluate(effectsPlan, currentTimeMs)
-    if (!eval.hasOverlayFx()) return
+    val hasLayers = effectsPlan.collageLayers.isNotEmpty() ||
+        effectsPlan.cutoutReveals.isNotEmpty() ||
+        effectsPlan.motionGraphics.isNotEmpty()
+    if (!eval.hasOverlayFx() && !hasLayers) return
 
     Canvas(modifier = modifier.fillMaxSize()) {
         drawIntoCanvas { canvas ->
@@ -30,7 +33,9 @@ fun EffectsStageOverlay(
                 canvas = canvas.nativeCanvas,
                 eval = eval,
                 w = size.width,
-                h = size.height
+                h = size.height,
+                plan = effectsPlan,
+                globalTimeMs = currentTimeMs
             )
         }
     }

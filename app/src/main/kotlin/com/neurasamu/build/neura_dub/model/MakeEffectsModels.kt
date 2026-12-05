@@ -101,7 +101,9 @@ data class EffectsBeatSyncSpec(
     val zoomPunch: Float = 0f,
     val shakeIntensity: Float = 0f,
     val flashIntensity: Float = 0f,
-    val rgbSplitIntensity: Float = 0f
+    val rgbSplitIntensity: Float = 0f,
+    val invertFlashIntensity: Float = 0f,
+    val ghostEchoIntensity: Float = 0f
 )
 
 @Serializable
@@ -112,6 +114,59 @@ data class EffectsSubjectFxSpec(
     val neonOutline: Float = 0f,
     val neonColorHex: Long = 0xFF00E5FF,
     val subjectGlow: Float = 0f
+)
+
+@Serializable
+data class EffectsCollageCardItem(
+    val id: String = "card_0",
+    val startMs: Long = 0L,
+    val durationMs: Long = 2500L,
+    val frameMs: Long = 0L,
+    val clipIndex: Int = 0,
+    val syncToBeatIndex: Int = -1,
+    val x: Float = 0.5f,
+    val y: Float = 0.5f,
+    val widthFrac: Float = 0.52f,
+    val heightFrac: Float = 0.34f,
+    val rotationDeg: Float = 0f,
+    val cornerRadiusDp: Float = 10f,
+    val animIn: String = "blur_in",
+    val animOut: String = "fade",
+    val borderColorHex: Long = 0x44FFFFFF,
+    val shadowEnabled: Boolean = true,
+    val cachedImagePath: String? = null
+)
+
+@Serializable
+data class EffectsCutoutRevealItem(
+    val id: String = "cutout_0",
+    val startMs: Long = 0L,
+    val durationMs: Long = 2200L,
+    val frameMs: Long = 0L,
+    val clipIndex: Int = 0,
+    val silhouetteDurationMs: Long = 850L,
+    val silhouetteColorHex: Long = 0xFF08080A,
+    val revealStyle: String = "stretch_blur",
+    val startScale: Float = 0.92f,
+    val endScale: Float = 1.28f,
+    val offsetX: Float = 0f,
+    val offsetY: Float = 0.04f,
+    val bgBlur: Float = 0.45f,
+    val glowColorHex: Long = 0x00FFFFFF,
+    val cachedCutoutPath: String? = null
+)
+
+@Serializable
+data class EffectsMotionGraphicItem(
+    val type: String = "dashed_ring",
+    val startMs: Long = 0L,
+    val durationMs: Long = 700L,
+    val syncToBeats: Boolean = false,
+    val x: Float = 0.5f,
+    val y: Float = 0.5f,
+    val sizeFrac: Float = 0.42f,
+    val intensity: Float = 0.85f,
+    val colorHex: Long = 0xFFFFFFFF
 )
 
 @Serializable
@@ -150,8 +205,9 @@ data class EffectsAudioFxSpec(
 
 @Serializable
 data class MakeEffectsSpec(
-    val schemaVersion: Int = 1,
+    val schemaVersion: Int = 2,
     val name: String = "Custom AI Effect",
+    val smoothSlowMo: Boolean = false,
     val cuts: List<EffectsCutAction> = emptyList(),
     val speedRamps: List<EffectsSpeedRampPoint> = emptyList(),
     val freezeFrames: List<EffectsFreezeFrame> = emptyList(),
@@ -163,6 +219,9 @@ data class MakeEffectsSpec(
     val colorGrade: EffectsColorGradeSpec = EffectsColorGradeSpec(),
     val beatSync: EffectsBeatSyncSpec = EffectsBeatSyncSpec(),
     val subjectFx: EffectsSubjectFxSpec = EffectsSubjectFxSpec(),
+    val collageLayers: List<EffectsCollageCardItem> = emptyList(),
+    val cutoutReveals: List<EffectsCutoutRevealItem> = emptyList(),
+    val motionGraphics: List<EffectsMotionGraphicItem> = emptyList(),
     val kineticTexts: List<EffectsKineticTextSpec> = emptyList(),
     val audioFx: EffectsAudioFxSpec = EffectsAudioFxSpec()
 )
@@ -173,8 +232,9 @@ data class MakeEffectsSpec(
  */
 @Serializable
 data class CompiledEffectsPlan(
-    val schemaVersion: Int = 1,
+    val schemaVersion: Int = 2,
     val name: String = "AI Effect",
+    val smoothSlowMo: Boolean = false,
     val detectedBeatMs: List<Long> = emptyList(),
     val speedRamps: List<EffectsSpeedRampPoint> = emptyList(),
     val freezeFrames: List<EffectsFreezeFrame> = emptyList(),
@@ -183,15 +243,22 @@ data class CompiledEffectsPlan(
     val visualEffects: List<EffectsVisualItem> = emptyList(),
     val transitions: List<EffectsTransitionItem> = emptyList(),
     val colorGrade: EffectsColorGradeSpec = EffectsColorGradeSpec(),
-    val subjectFx: EffectsSubjectFxSpec = EffectsSubjectFxSpec()
+    val subjectFx: EffectsSubjectFxSpec = EffectsSubjectFxSpec(),
+    val collageLayers: List<EffectsCollageCardItem> = emptyList(),
+    val cutoutReveals: List<EffectsCutoutRevealItem> = emptyList(),
+    val motionGraphics: List<EffectsMotionGraphicItem> = emptyList()
 ) {
     fun isEmpty(): Boolean =
-        speedRamps.isEmpty() &&
+        !smoothSlowMo &&
+            speedRamps.isEmpty() &&
             freezeFrames.isEmpty() &&
             cameraKeyframes.isEmpty() &&
             comboAnimations.isEmpty() &&
             visualEffects.isEmpty() &&
             transitions.isEmpty() &&
             !colorGrade.enabled &&
-            !subjectFx.enabled
+            !subjectFx.enabled &&
+            collageLayers.isEmpty() &&
+            cutoutReveals.isEmpty() &&
+            motionGraphics.isEmpty()
 }

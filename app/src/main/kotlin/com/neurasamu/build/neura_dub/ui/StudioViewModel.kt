@@ -25,6 +25,7 @@ import com.neurasamu.build.neura_dub.model.SavedEffectsPreset
 import com.neurasamu.build.neura_dub.media.SanitizeResult
 import com.neurasamu.build.neura_dub.media.MakeEffectsSanitizer
 import com.neurasamu.build.neura_dub.media.MakeEffectsCompiler
+import com.neurasamu.build.neura_dub.media.SubjectCutoutEngine
 import com.neurasamu.build.neura_dub.data.EffectsPresetRepository
 import com.neurasamu.build.neura_dub.audio.AudioBeatDetector
 import com.neurasamu.build.neura_dub.media.PreviewProxyTranscoder
@@ -2509,12 +2510,52 @@ class StudioViewModel @Inject constructor(
                 emptyList()
             }
 
+            val videoClipsNow = current.effectiveVideoClips()
+            val collagePaths = mutableMapOf<String, String>()
+            val cutoutPaths = mutableMapOf<String, String>()
+
+            if (spec.collageLayers.isNotEmpty() && videoClipsNow.isNotEmpty()) {
+                _effectsApplyState.value = MakeEffectsUiState(
+                    stage = EffectsApplyStage.LOADING,
+                    progress = 0.68f,
+                    statusLine = "Extracting Collage Cards..."
+                )
+                for (card in spec.collageLayers) {
+                    val clip = videoClipsNow.getOrNull(card.clipIndex) ?: videoClipsNow.first()
+                    val path = SubjectCutoutEngine.extractFrameToCache(
+                        context = appContext,
+                        clip = clip,
+                        frameMs = card.frameMs,
+                        cacheTag = "${current.id}_${card.id}"
+                    )
+                    if (path != null) collagePaths[card.id] = path
+                }
+            }
+
+            if (spec.cutoutReveals.isNotEmpty() && videoClipsNow.isNotEmpty()) {
+                _effectsApplyState.value = MakeEffectsUiState(
+                    stage = EffectsApplyStage.LOADING,
+                    progress = 0.78f,
+                    statusLine = "Running AI Subject Cutout..."
+                )
+                for (cut in spec.cutoutReveals) {
+                    val clip = videoClipsNow.getOrNull(cut.clipIndex) ?: videoClipsNow.first()
+                    val path = SubjectCutoutEngine.extractSubjectCutoutToCache(
+                        context = appContext,
+                        clip = clip,
+                        frameMs = cut.frameMs,
+                        cacheTag = "${current.id}_${cut.id}"
+                    )
+                    if (path != null) cutoutPaths[cut.id] = path
+                }
+            }
+
             _effectsApplyState.value = MakeEffectsUiState(
                 stage = EffectsApplyStage.APPLYING,
-                progress = 0.85f,
+                progress = 0.88f,
                 statusLine = "Applying to Timeline..."
             )
-            delay(120L)
+            delay(100L)
 
             val latestProject = _activeProject.value ?: return@launch
             if (preMakeEffectsSnapshot == null) {
@@ -2526,7 +2567,9 @@ class StudioViewModel @Inject constructor(
                 spec = spec,
                 rawJson = rawJson,
                 detectedBeatsMs = detectedBeats,
-                totalDurationMs = totalDurMs
+                totalDurationMs = totalDurMs,
+                collageImagePaths = collagePaths,
+                cutoutImagePaths = cutoutPaths
             )
 
             _undoStack.value = (_undoStack.value + oldSnap).takeLast(40)
@@ -2627,5 +2670,25 @@ class StudioViewModel @Inject constructor(
         viewModelScope.launch {
             _savedEffectsPresets.value = effectsPresetRepository.deletePreset(id)
         }
+    }
+
+    fun setVideoClipSmoothSlowMo(enabled: Boolean) {
+        val current = _activeProject.value ?: return
+        val clips = current.effectiveVideoClips()
+        val targetId = _selectedVideoClipId.value ?: clips.firstOrNull()?.id
+        val updatedClips = clips.map { c ->
+            if (targetId == null || c.id == targetId) c.copy(smoothSlowMo = enabled) else c
+        }
+        val oldSnap = current.editState
+        val newSnap = oldSnap.copy(
+            videoClips = updatedClips,
+            smoothSlowMoEnabled = enabled
+        )
+        _undoStack.value = (_undoStack.value + oldSnap).takeLast(40)
+        _redoStack.value = emptyList()
+        val updated = current.copy(editState = newSnap, updatedAt = System.currentTimeMillis())
+        _activeProject.value = updated
+        scheduleDebouncedDraftSave(updated)
+        showBanner(if (enabled) "Smooth Slow-Mo enabled (blended export)" else "Smooth Slow-Mo off")
     }
 }

@@ -158,6 +158,7 @@ fun EditorScreen(
     onSaveEffectsPreset: (String, String) -> Unit = { _, _ -> },
     onDeleteEffectsPreset: (String) -> Unit = {},
     onClearEffectsApplyState: () -> Unit = {},
+    onSetVideoClipSmoothSlowMo: (Boolean) -> Unit = {},
     dockLevel: DockLevel,
     activeVideoTool: VideoTool?,
     activeAudioTool: AudioTool?,
@@ -226,6 +227,7 @@ fun EditorScreen(
     onSetAudioClipKeepPitch: (Boolean) -> Unit,
     onSetVideoClipSpeed: (Float) -> Unit,
     onSetVideoClipKeepPitch: (Boolean) -> Unit,
+    onSetVideoClipSmoothSlowMo: (Boolean) -> Unit = {},
     onApplyAudioPreset: (VoiceFxPreset) -> Unit,
     onUpdateSelectedAudioEqBand: (Int, Float) -> Unit,
     onResetSelectedAudioEq: () -> Unit,
@@ -631,6 +633,7 @@ fun EditorScreen(
                     onSetAudioClipKeepPitch = onSetAudioClipKeepPitch,
                     onSetVideoClipSpeed = onSetVideoClipSpeed,
                     onSetVideoClipKeepPitch = onSetVideoClipKeepPitch,
+            onSetVideoClipSmoothSlowMo = onSetVideoClipSmoothSlowMo,
                     onApplyAudioPreset = onApplyAudioPreset,
                     onUpdateSelectedAudioEqBand = onUpdateSelectedAudioEqBand,
                     onResetSelectedAudioEq = onResetSelectedAudioEq,
@@ -724,6 +727,10 @@ fun EditorScreen(
         ) {
             MakeEffectsBottomSheetContent(
                 activeEffectsName = project.editState.activeEffectsName,
+                videoDurationMs = project.effectiveVideoClips().sumOf { it.visibleDurationMs() }.coerceAtLeast(project.durationMs.coerceAtLeast(1000L)),
+                videoWidth = project.effectiveVideoClips().firstOrNull()?.width ?: 1080,
+                videoHeight = project.effectiveVideoClips().firstOrNull()?.height ?: 1920,
+                clipCount = project.effectiveVideoClips().size.coerceAtLeast(1),
                 initialJsonCode = project.editState.activeEffectsJson,
                 savedPresets = savedEffectsPresets,
                 applyState = effectsApplyState,
@@ -1546,6 +1553,7 @@ private fun StudioToolsRibbon(
     onSetAudioClipKeepPitch: (Boolean) -> Unit,
     onSetVideoClipSpeed: (Float) -> Unit,
     onSetVideoClipKeepPitch: (Boolean) -> Unit,
+    onSetVideoClipSmoothSlowMo: (Boolean) -> Unit = {},
     onApplyAudioPreset: (VoiceFxPreset) -> Unit,
     onUpdateSelectedAudioEqBand: (Int, Float) -> Unit,
     onResetSelectedAudioEq: () -> Unit,
@@ -1700,6 +1708,7 @@ private fun StudioToolsRibbon(
                             onResetCanvasFraming = onResetCanvasFraming,
                             onSetVideoClipSpeed = onSetVideoClipSpeed,
                             onSetVideoClipKeepPitch = onSetVideoClipKeepPitch,
+            onSetVideoClipSmoothSlowMo = onSetVideoClipSmoothSlowMo,
                             onCloseToolDetail = onConfirmToolEditSession,
                             onCancelToolDetail = onCancelToolEditSession,
                             onUpdateEdit = onUpdateEdit
@@ -1898,8 +1907,11 @@ private fun VideoToolDetailPanel(
                     title = activeVideoClip?.label ?: "Video Speed",
                     speed = clipSpeed,
                     keepPitch = clipKeepPitch,
+                    showSmoothSlowMo = true,
+                    smoothSlowMo = activeVideoClip?.smoothSlowMo ?: state.smoothSlowMoEnabled,
                     onSpeedChange = onSetVideoClipSpeed,
                     onKeepPitchToggle = onSetVideoClipKeepPitch,
+                    onSmoothSlowMoToggle = onSetVideoClipSmoothSlowMo,
                     onConfirm = onCloseToolDetail
                 )
             }

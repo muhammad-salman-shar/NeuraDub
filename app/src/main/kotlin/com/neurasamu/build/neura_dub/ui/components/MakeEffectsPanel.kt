@@ -81,6 +81,10 @@ data class MakeEffectsUiState(
 @Composable
 fun MakeEffectsBottomSheetContent(
     activeEffectsName: String?,
+    videoDurationMs: Long = 15_000L,
+    videoWidth: Int = 1080,
+    videoHeight: Int = 1920,
+    clipCount: Int = 1,
     initialJsonCode: String,
     savedPresets: List<SavedEffectsPreset>,
     applyState: MakeEffectsUiState,
@@ -157,7 +161,7 @@ fun MakeEffectsBottomSheetContent(
                         fontWeight = FontWeight.ExtraBold
                     )
                     Text(
-                        text = activeEffectsName?.let { "Active: $it" } ?: "AI Programmable Effects Engine",
+                        text = activeEffectsName?.let { "Active: $it  |  ${MakeEffectsPrompts.formatDurationLabel(videoDurationMs)}" } ?: "Video: ${MakeEffectsPrompts.formatDurationLabel(videoDurationMs)} (auto-copied in prompt)",
                         color = if (activeEffectsName != null) StudioCyan else TextSecondary,
                         fontSize = 10.5.sp,
                         maxLines = 1,
@@ -296,7 +300,13 @@ fun MakeEffectsBottomSheetContent(
                                     RoundedCornerShape(10.dp)
                                 )
                                 .clickable {
-                                    val fullPrompt = MakeEffectsPrompts.buildMasterPrompt(card)
+                                    val fullPrompt = MakeEffectsPrompts.buildMasterPrompt(
+                                        card = card,
+                                        videoDurationMs = videoDurationMs,
+                                        videoWidth = videoWidth,
+                                        videoHeight = videoHeight,
+                                        clipCount = clipCount
+                                    )
                                     clipboard.setText(AnnotatedString(fullPrompt))
                                     copiedPromptId = card.id
                                 }
