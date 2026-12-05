@@ -441,7 +441,6 @@ fun EditorScreen(
                 bypassColorAdjust = isCompareOriginalHeld,
                 isTextToolMode = isTextToolMode,
                 selectedTextClipId = selectedTextClipId,
-                onTapTransitionDot = { seamIdx -> activeTransitionDotIndex = seamIdx },
                 onSelectTextClip = { id -> selectedTextClipId = id },
                 onEditTextClip = { id ->
                     selectedTextClipId = id
@@ -687,6 +686,7 @@ fun EditorScreen(
                 } else null,
                 onHitTestReport = onReportHitTestTarget,
                 onReorderVideoClips = onReorderVideoClips,
+                onTapTransitionDot = { seamIdx -> activeTransitionDotIndex = seamIdx },
                 onSelectAudioClip = onSelectAudioClip,
                 onLiveTrimAudioClipLeft = onLiveTrimAudioClipLeft,
                 onLiveTrimAudioClipRight = onLiveTrimAudioClipRight,
@@ -1901,6 +1901,8 @@ private fun VideoToolDetailPanel(
     onSetVideoClipSpeed: (Float) -> Unit,
     onSetVideoClipKeepPitch: (Boolean) -> Unit,
     onSetVideoClipSmoothSlowMo: (Boolean) -> Unit = {},
+    onSetPhotoDurationMs: (Long) -> Unit = {},
+    onApplyAllPhotoDurationMs: (Long) -> Unit = {},
     onCloseToolDetail: () -> Unit,
     onCancelToolDetail: () -> Unit = onCloseToolDetail,
     onUpdateEdit: ((EditSnapshot) -> EditSnapshot) -> Unit
@@ -1968,7 +1970,7 @@ private fun VideoToolDetailPanel(
             }
 
             VideoTool.DURATION -> {
-                val photoCount = clips.count { it.isPhoto }
+                val photoCount = state.videoClips.count { it.isPhoto }
                 BottomToolActionHeader(
                     title = "Photo Duration",
                     onCancel = onCancelToolDetail,
