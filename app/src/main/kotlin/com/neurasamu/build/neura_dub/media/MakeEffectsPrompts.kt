@@ -183,8 +183,7 @@ SUPPORTED TOKENS:
         val safeDurMs = videoDurationMs.coerceAtLeast(1000L)
         val durLabel = formatDurationLabel(safeDurMs)
         val orientation = if (videoHeight >= videoWidth) "Vertical ($videoWidth x $videoHeight)" else "Landscape ($videoWidth x $videoHeight)"
-        val clipLine = if (clipSummary.isNotBlank()) "- User Clips Now: $clipSummary
-" else ""
+        val clipLine = if (clipSummary.isNotBlank()) "- User Clips Now: $clipSummary\n" else ""
 
         return """You are a Senior Video Edit Analyst (Stage 1 of 2).
 Watch the reference video carefully and inspect the user's current timeline info below.
@@ -199,7 +198,7 @@ USER PROJECT CONTEXT:
 - Canvas: $orientation
 - Clip Count: $clipCount
 ${clipLine}
-After giving this Blueprint, tell the user: "Ready for Stage 2 — copy Prompt 2 to generate the complete NeuraDub JSON edit."""".trimIndent()
+After giving this Blueprint, tell the user: 'Ready for Stage 2 - copy Prompt 2 to generate the complete NeuraDub JSON edit.'""".trimIndent()
     }
 
     fun buildStage2JsonPrompt(
