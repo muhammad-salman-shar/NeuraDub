@@ -1,6 +1,10 @@
 package com.neurasamu.build.neura_dub.media
 
 import com.neurasamu.build.neura_dub.model.CompiledEffectsPlan
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.encodeToString
+import com.neurasamu.build.neura_dub.model.EffectsSubjectFxLayer
+import com.neurasamu.build.neura_dub.model.EffectsAdjustmentLayer
 import com.neurasamu.build.neura_dub.model.EditSnapshot
 import com.neurasamu.build.neura_dub.model.EffectsCollageCardItem
 import com.neurasamu.build.neura_dub.model.EffectsComboAnim
@@ -443,23 +447,82 @@ object MakeEffectsCompiler {
             )
         }
 
-        val compiledPlan = CompiledEffectsPlan(
-            schemaVersion = spec.schemaVersion,
-            name = spec.name,
-            smoothSlowMo = spec.smoothSlowMo,
-            detectedBeatMs = detectedBeatsMs,
-            speedRamps = spec.speedRamps,
-            freezeFrames = spec.freezeFrames,
-            cameraKeyframes = spec.cameraKeyframes,
-            comboAnimations = expandedCombos,
-            visualEffects = expandedVisuals,
-            transitions = expandedTransitions,
-            colorGrade = spec.colorGrade,
-            subjectFx = spec.subjectFx,
-            collageLayers = compiledCollages,
-            cutoutReveals = compiledCutouts,
-            motionGraphics = expandedGraphics
-        )
+        // Resolve clip_index -> exact timeline startMs/durationMs for adjustment & subject layers
+        val clipRanges = mutableListOf<Pair<Long, Long>>()
+        var accMs = 0L
+        for (c in next.videoClips) {
+            val vDur = c.visibleDurationMs()
+            clipRanges += (accMs to vDur)
+            accMs += vDur
+        }
+        val resolvedAdjLayers = spec.adjustmentLayers.map { layer ->
+            if (layer.clipIndex in clipRanges.indices) {
+                val (cStart, cDur) = clipRanges[layer.clipIndex]
+                layer.copy(startMs = cStart, durationMs = cDur)
+            } else layer
+        }
+        val resolvedSubjectLayers = spec.subjectFxLayers.map { layer ->
+            if (layer.clipIndex in clipRanges.indices) {
+                val (cStart, cDur) = clipRanges[layer.clipIndex]
+                layer.copy(startMs = cStart, durationMs = cDur)
+            } else layer
+        }
+
+        val prevPlan = current.activeEffectsPlan
+        val isMultiPass = (spec.mode == "merge" || spec.mode == "patch") && prevPlan != null
+        val delSet = spec.deleteIds.toSet()
+
+        fun <T> mergeById(prev: List<T>, incoming: List<T>, idOf: (T) -> String): List<T> {
+            val base = prev.filterNot { idOf(it) in delSet }.toMutableList()
+            for (item in incoming) {
+                val id = idOf(item)
+                val idx = if (id.isNotBlank()) base.indexOfFirst { idOf(it) == id } else -1
+                if (idx >= 0) base[idx] = item else base += item
+            }
+            return base
+        }
+
+        val compiledPlan = if (isMultiPass && prevPlan != null) {
+            CompiledEffectsPlan(
+                schemaVersion = maxOf(prevPlan.schemaVersion, spec.schemaVersion),
+                name = if (spec.name != "Custom AI Effect") spec.name else prevPlan.name,
+                smoothSlowMo = prevPlan.smoothSlowMo || spec.smoothSlowMo,
+                detectedBeatMs = if (detectedBeatsMs.isNotEmpty()) detectedBeatsMs else prevPlan.detectedBeatMs,
+                speedRamps = if (spec.speedRamps.isNotEmpty()) spec.speedRamps else prevPlan.speedRamps,
+                freezeFrames = if (spec.freezeFrames.isNotEmpty()) spec.freezeFrames else prevPlan.freezeFrames,
+                cameraKeyframes = mergeById(prevPlan.cameraKeyframes, spec.cameraKeyframes) { it.id }.sortedBy { it.timeMs },
+                comboAnimations = mergeById(prevPlan.comboAnimations, expandedCombos) { it.id },
+                visualEffects = mergeById(prevPlan.visualEffects, expandedVisuals) { it.id },
+                transitions = mergeById(prevPlan.transitions, expandedTransitions) { it.id }.sortedBy { it.atMs },
+                colorGrade = if (spec.colorGrade.enabled) spec.colorGrade else prevPlan.colorGrade,
+                adjustmentLayers = mergeById(prevPlan.adjustmentLayers, resolvedAdjLayers) { it.id },
+                subjectFx = if (spec.subjectFx.enabled) spec.subjectFx else prevPlan.subjectFx,
+                subjectFxLayers = mergeById(prevPlan.subjectFxLayers, resolvedSubjectLayers) { it.id },
+                collageLayers = mergeById(prevPlan.collageLayers, compiledCollages) { it.id },
+                cutoutReveals = mergeById(prevPlan.cutoutReveals, compiledCutouts) { it.id },
+                motionGraphics = mergeById(prevPlan.motionGraphics, expandedGraphics) { it.id }
+            )
+        } else {
+            CompiledEffectsPlan(
+                schemaVersion = spec.schemaVersion,
+                name = spec.name,
+                smoothSlowMo = spec.smoothSlowMo,
+                detectedBeatMs = detectedBeatsMs,
+                speedRamps = spec.speedRamps,
+                freezeFrames = spec.freezeFrames,
+                cameraKeyframes = spec.cameraKeyframes,
+                comboAnimations = expandedCombos,
+                visualEffects = expandedVisuals,
+                transitions = expandedTransitions,
+                colorGrade = spec.colorGrade,
+                adjustmentLayers = resolvedAdjLayers,
+                subjectFx = spec.subjectFx,
+                subjectFxLayers = resolvedSubjectLayers,
+                collageLayers = compiledCollages,
+                cutoutReveals = compiledCutouts,
+                motionGraphics = expandedGraphics
+            )
+        }
 
         next = next.copy(
             activeEffectsPlan = compiledPlan,
@@ -501,5 +564,19 @@ object MakeEffectsCompiler {
             cursorMs = endMs
         }
         return null
+    }
+
+    private val prettyJson = Json {
+        prettyPrint = true
+        encodeDefaults = false
+    }
+
+    fun exportCurrentPlanJson(plan: CompiledEffectsPlan?): String {
+        if (plan == null) return "{\n  \"schema_version\": 3,\n  \"mode\": \"patch\",\n  \"name\": \"Empty Project\"\n}"
+        return try {
+            prettyJson.encodeToString(plan)
+        } catch (_: Exception) {
+            "{\n  \"schema_version\": 3,\n  \"mode\": \"patch\",\n  \"name\": \"${plan.name}\"\n}"
+        }
     }
 }

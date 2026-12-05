@@ -292,13 +292,15 @@ class StudioViewModel @Inject constructor(
             "Voiceover_Session_${(100..999).random()}.wav"
         }
         val initialDur = resolvedDurationMs ?: if (mode == ProjectMode.VIDEO) 24_000L else 45_000L
+        val firstIsPhoto = (mode == ProjectMode.VIDEO) && isPhotoSource(uri, label)
         val firstClip = VideoClipItem(
             id = UUID.randomUUID().toString(),
             uriString = uri?.toString(),
             label = label,
-            durationMs = initialDur,
+            durationMs = if (firstIsPhoto) 2_000L else initialDur,
             width = videoWidth.coerceAtLeast(1),
-            height = videoHeight.coerceAtLeast(1)
+            height = videoHeight.coerceAtLeast(1),
+            isPhoto = firstIsPhoto
         )
         val initialAudioClips = if (mode == ProjectMode.AUDIO_ONLY && uri != null) {
             listOf(
@@ -1516,13 +1518,15 @@ class StudioViewModel @Inject constructor(
                 fallbackDurationMs = 10_000L
             )
         }
+        val appendedIsPhoto = isPhotoSource(uri, name)
         val newClip = VideoClipItem(
             id = UUID.randomUUID().toString(),
             uriString = uri.toString(),
             label = name,
-            durationMs = durMs,
+            durationMs = if (appendedIsPhoto) 2_000L else durMs,
             width = widthOverride,
-            height = heightOverride
+            height = heightOverride,
+            isPhoto = appendedIsPhoto
         )
         val existing = current.effectiveVideoClips()
         val updatedList = existing + newClip
@@ -2798,20 +2802,32 @@ class StudioViewModel @Inject constructor(
         showBanner("Added ${newClips.size} clip(s) to timeline")
     }
 
+    private fun isPhotoSource(uri: Uri?, label: String?): Boolean {
+        if (uri != null) {
+            val mime = try { appContext.contentResolver.getType(uri) } catch (_: Exception) { null }
+            if (mime != null && mime.startsWith("image/", ignoreCase = true)) return true
+        }
+        val low = (label ?: uri?.toString() ?: "").lowercase()
+        return low.endsWith(".jpg") || low.endsWith(".jpeg") || low.endsWith(".png") ||
+            low.endsWith(".webp") || low.endsWith(".heic") || low.endsWith(".bmp")
+    }
+
     fun liveResizePhotoClip(clipId: String, newDurationMs: Long) {
         val current = _activeProject.value ?: return
         val clamped = newDurationMs.coerceIn(100L, 120_000L)
         val clips = current.effectiveVideoClips()
         var changed = false
         val updated = clips.map { c ->
-            if (c.id == clipId && c.isPhoto) {
+            val treatAsPhoto = c.isPhoto || isPhotoSource(c.uriString?.let { Uri.parse(it) }, c.label)
+            if (c.id == clipId && treatAsPhoto) {
                 changed = true
                 c.copy(
                     durationMs = clamped,
                     trimStartRatio = 0f,
                     trimEndRatio = 1f,
                     sourceMinRatio = 0f,
-                    sourceMaxRatio = 1f
+                    sourceMaxRatio = 1f,
+                    isPhoto = true
                 )
             } else c
         }
@@ -2836,7 +2852,7 @@ class StudioViewModel @Inject constructor(
         val clips = current.effectiveVideoClips()
         val selected = clips.find { it.id == _selectedVideoClipId.value }
         val targetClip = when {
-            selected?.isPhoto == true -> selected
+            selected != null && (selected.isPhoto || isPhotoSource(selected.uriString?.let { Uri.parse(it) }, selected.label)) -> selected
             else -> {
                 // Fallback to photo under current playhead, or first photo on timeline
                 val playhead = _currentTimeMs.value
@@ -2844,13 +2860,13 @@ class StudioViewModel @Inject constructor(
                 var underHead: VideoClipItem? = null
                 for (c in clips) {
                     val vis = c.visibleDurationMs()
-                    if (playhead in acc..(acc + vis) && c.isPhoto) {
+                    if (playhead in acc..(acc + vis) && (c.isPhoto || isPhotoSource(c.uriString?.let { Uri.parse(it) }, c.label))) {
                         underHead = c
                         break
                     }
                     acc += vis
                 }
-                underHead ?: clips.firstOrNull { it.isPhoto }
+                underHead ?: clips.firstOrNull { it.isPhoto || isPhotoSource(it.uriString?.let { u -> Uri.parse(u) }, it.label) }
             }
         } ?: return
 
@@ -2865,7 +2881,7 @@ class StudioViewModel @Inject constructor(
         val clips = current.effectiveVideoClips()
         var photoCount = 0
         val updated = clips.map { c ->
-            if (c.isPhoto) {
+            if (c.isPhoto || isPhotoSource(c.uriString?.let { Uri.parse(it) }, c.label)) {
                 photoCount++
                 c.copy(
                     durationMs = clamped,

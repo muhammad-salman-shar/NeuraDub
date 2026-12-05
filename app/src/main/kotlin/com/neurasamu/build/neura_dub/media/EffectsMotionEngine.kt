@@ -60,6 +60,15 @@ data class FrameEffectEval(
     val redLightLeak: Float = 0f,
     val filmstripRoll: Float = 0f,
     val filmstripProgress: Float = 0f,
+    val adjBrightness: Float = 0f,
+    val adjContrastMul: Float = 1f,
+    val adjSaturationMul: Float = 1f,
+    val adjWarmth: Float = 0f,
+    val adjHighlight: Float = 0f,
+    val adjShadow: Float = 0f,
+    val adjVignette: Float = 0f,
+    val adjSharpen: Float = 0f,
+    val hasAdjLayer: Boolean = false,
     val timeSec: Float = 0f
 ) {
     fun hasShaderFx(): Boolean =
@@ -69,7 +78,7 @@ data class FrameEffectEval(
             toonShade > 0.004f || bloom > 0.004f || vhs > 0.004f ||
             ripple > 0.004f || fade > 0.004f || grain > 0.004f ||
             abs(tint) > 0.004f || bgBlur > 0.004f || darkSpotlight > 0.004f ||
-            neonOutline > 0.004f || subjectGlow > 0.004f
+            neonOutline > 0.004f || subjectGlow > 0.004f || hasAdjLayer
 
     fun hasOverlayFx(): Boolean =
         flashAlpha > 0.004f || lightLeak > 0.004f || lensFlare > 0.004f ||
@@ -415,18 +424,66 @@ object EffectsMotionEngine {
             }
         }
 
-        // 6. Color Grade Extra Shader Controls & Subject FX
+        // 6. Global + Time-Ranged Adjustment Layers & Subject FX Layers
         val cg = plan.colorGrade
-        val fade = if (cg.enabled) cg.fade else 0f
-        val grain = if (cg.enabled) cg.grain else 0f
-        val tint = if (cg.enabled) cg.tint else 0f
+        var fade = if (cg.enabled) cg.fade else 0f
+        var grain = if (cg.enabled) cg.grain else 0f
+        var tint = if (cg.enabled) cg.tint else 0f
+
+        var adjBrightness = 0f
+        var adjContrastMul = 1f
+        var adjSaturationMul = 1f
+        var adjWarmth = 0f
+        var adjHighlight = 0f
+        var adjShadow = 0f
+        var adjVignette = 0f
+        var adjSharpen = 0f
+        var hasAdjLayer = false
+
+        for (al in plan.adjustmentLayers) {
+            if (timeMs in al.startMs..(al.startMs + al.durationMs)) {
+                val op = al.opacity.coerceIn(0f, 1f)
+                if (op > 0.01f) {
+                    hasAdjLayer = true
+                    adjBrightness += (al.brightness * 0.45f + al.exposure * 0.35f) * op
+                    adjContrastMul *= (1f + (al.contrast * 0.65f + al.clarity * 0.22f) * op).coerceIn(0.3f, 2.2f)
+                    val satDelta = (al.saturation * 0.85f + al.vibrance * 0.45f) * op
+                    adjSaturationMul *= (1f + satDelta).coerceIn(0f, 2.4f)
+                    if (al.selectiveColorMode == "bw") {
+                        adjSaturationMul *= (1f - op)
+                    } else if (al.selectiveColorMode == "bw_red" || al.selectiveColorMode == "bw_blue" || al.selectiveColorMode == "bw_gold") {
+                        adjSaturationMul *= (1f - op * 0.72f)
+                        adjContrastMul *= (1f + op * 0.18f)
+                    }
+                    adjWarmth += al.temperature * op
+                    adjHighlight += al.highlights * op
+                    adjShadow += al.shadows * op
+                    adjVignette = maxOf(adjVignette, al.vignette * op)
+                    adjSharpen = maxOf(adjSharpen, (al.sharpen + al.clarity * 0.4f) * op)
+                    fade = maxOf(fade, al.fade * op)
+                    grain = maxOf(grain, al.grain * op)
+                    tint += al.tint * op
+                }
+            }
+        }
 
         val sf = plan.subjectFx
-        val bgBlur = if (sf.enabled) sf.bgBlur else 0f
-        val darkSpotlight = if (sf.enabled) sf.darkSpotlight else 0f
-        val neonOutline = if (sf.enabled) sf.neonOutline else 0f
-        val subjectGlow = if (sf.enabled) sf.subjectGlow else 0f
-        val nc = sf.neonColorHex.toInt()
+        var bgBlur = if (sf.enabled) sf.bgBlur else 0f
+        var darkSpotlight = if (sf.enabled) sf.darkSpotlight else 0f
+        var neonOutline = if (sf.enabled) sf.neonOutline else 0f
+        var subjectGlow = if (sf.enabled) sf.subjectGlow else 0f
+        var nc = sf.neonColorHex.toInt()
+        for (sl in plan.subjectFxLayers) {
+            if (timeMs in sl.startMs..(sl.startMs + sl.durationMs)) {
+                bgBlur = maxOf(bgBlur, sl.bgBlur)
+                darkSpotlight = maxOf(darkSpotlight, sl.darkSpotlight)
+                if (sl.neonOutline > neonOutline) {
+                    neonOutline = sl.neonOutline
+                    nc = sl.neonColorHex.toInt()
+                }
+                subjectGlow = maxOf(subjectGlow, sl.subjectGlow)
+            }
+        }
         val neonR = ((nc ushr 16) and 0xFF) / 255f
         val neonG = ((nc ushr 8) and 0xFF) / 255f
         val neonB = (nc and 0xFF) / 255f
@@ -475,6 +532,15 @@ object EffectsMotionEngine {
             redLightLeak = redLightLeak.coerceIn(0f, 1f),
             filmstripRoll = filmstripRoll.coerceIn(0f, 1f),
             filmstripProgress = filmstripProgress.coerceIn(0f, 1f),
+            adjBrightness = adjBrightness.coerceIn(-0.6f, 0.6f),
+            adjContrastMul = adjContrastMul.coerceIn(0.35f, 2.2f),
+            adjSaturationMul = adjSaturationMul.coerceIn(0f, 2.4f),
+            adjWarmth = adjWarmth.coerceIn(-1f, 1f),
+            adjHighlight = adjHighlight.coerceIn(-1f, 1f),
+            adjShadow = adjShadow.coerceIn(-1f, 1f),
+            adjVignette = adjVignette.coerceIn(0f, 1f),
+            adjSharpen = adjSharpen.coerceIn(0f, 1f),
+            hasAdjLayer = hasAdjLayer,
             timeSec = tSec
         )
     }

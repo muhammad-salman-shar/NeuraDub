@@ -178,27 +178,33 @@ SUPPORTED TOKENS:
         videoWidth: Int = 1080,
         videoHeight: Int = 1920,
         clipCount: Int = 1,
-        clipSummary: String = ""
+        clipSummary: String = "",
+        beatSummary: String = ""
     ): String {
         val safeDurMs = videoDurationMs.coerceAtLeast(1000L)
         val durLabel = formatDurationLabel(safeDurMs)
         val orientation = if (videoHeight >= videoWidth) "Vertical ($videoWidth x $videoHeight)" else "Landscape ($videoWidth x $videoHeight)"
         val clipLine = if (clipSummary.isNotBlank()) "- User Clips Now: $clipSummary\n" else ""
+        val beatLine = if (beatSummary.isNotBlank()) "- Audio Beat Map: $beatSummary\n" else ""
 
         return """You are a Senior Video Edit Analyst (Stage 1 of 2).
 Watch the reference video carefully and inspect the user's current timeline info below.
-Do NOT output JSON yet. Output a crisp, structured **EDIT BLUEPRINT** covering:
-1. **Beat & Rhythm Map**: Key beat/drop timestamps (in ms), tempo feel, and where cuts/impacts hit.
-2. **Clip & Photo Timing Plan**: How many photos/clips are used, exact duration per photo/clip (0.1s-120s), clip order, and any speed/slow-mo/freeze adjustments.
-3. **Cutout & Layer Stack**: Which moments use subject cutouts, multi-layer overlays/cards, or background vs foreground depth.
-4. **Motion, Keyframes & Shaders**: Exact zoom/pan/tilt keyframes, blur/shake/flash/glitch/light-leak effects, transitions, and text/captions.
+Do NOT output JSON yet. Do NOT force the reference into the user's current length unless asked - suggest the reference's natural length & clip durations first.
+STRICT RESTRAINT: Only list effects, cutouts, overlays, and text that ACTUALLY appear in the reference.
+
+Output a crisp **EDIT BLUEPRINT**:
+1. **Beat & Rhythm Map**: Exact beat/drop timestamps (ms) and where cuts/impacts hit (align with Detected Audio Beats if provided).
+2. **Clip & Photo Timing Plan**: Natural clip/photo durations (0.1s-120s), clip order, trims, and speed/slow-mo/freeze points.
+3. **Per-Clip Color & Cutout Stack**: Which clips need adjustment_layers (e.g. bw/bw_red/cinematic), subject_fx_layers, cutouts, or halftone/starfield backdrops.
+4. **Motion, Keyframes & Shaders**: Exact zoom/pan/tilt keyframes, transitions, and calibrated visual_effects intensities (30=subtle, 60=punchy, 90=extreme).
+5. **Multi-Pass Plan**: Suggest whether to apply in 1 pass or clean Multi-Pass (Pass 1: Structure/Timing, Pass 2: Color/Cutouts, Pass 3: FX/Text).
 
 USER PROJECT CONTEXT:
-- Target Length: $durLabel ($safeDurMs ms)
+- Current Timeline Length: $durLabel ($safeDurMs ms)
 - Canvas: $orientation
 - Clip Count: $clipCount
-${clipLine}
-After giving this Blueprint, tell the user: 'Ready for Stage 2 - copy Prompt 2 to generate the complete NeuraDub JSON edit.'""".trimIndent()
+${clipLine}${beatLine}
+After giving this Blueprint, tell the user: 'Ready for Stage 2 - copy Prompt 2 to generate the NeuraDub v3 JSON edit.'""".trimIndent()
     }
 
     fun buildStage2JsonPrompt(
@@ -207,7 +213,8 @@ After giving this Blueprint, tell the user: 'Ready for Stage 2 - copy Prompt 2 t
         videoWidth: Int = 1080,
         videoHeight: Int = 1920,
         clipCount: Int = 1,
-        clipSummary: String = ""
+        clipSummary: String = "",
+        beatSummary: String = ""
     ): String {
         val basePrompt = buildMasterPrompt(
             card = card,
@@ -218,12 +225,20 @@ After giving this Blueprint, tell the user: 'Ready for Stage 2 - copy Prompt 2 t
             clipSummary = clipSummary
         )
         val registryBlock = CapabilityRegistry.buildRegistryPromptBlock()
+        val beatBlock = if (beatSummary.isNotBlank()) {
+            "DETECTED AUDIO BEAT MAP (USE THESE EXACT MILLISECONDS FOR SURGICAL SYNC):\n$beatSummary\n"
+        } else {
+            ""
+        }
         return """$basePrompt
 
+$beatBlock
 $registryBlock
 
-ZERO-TOUCH FULL CONTROL REQUIREMENT:
-- Include "timeline_ops" in JSON whenever clips need photo duration set (0.1s-120s), clip trimming, splitting, deleting, duplicating, reordering, speed changes, or transitions so the user does NOT have to manually adjust the timeline.
-- Return ONE complete valid JSON object inside ```json ... ```.""".trimIndent()
+ZERO-TOUCH FULL CONTROL & MULTI-PASS REQUIREMENT:
+- Set "schema_version": 3 and "mode": "replace" (or "merge" / "patch" if building on an existing pass).
+- Use "timeline_ops" to set exact photo durations (0.1s-120s), trims, splits, speed, order, and transitions so the user does NOT have to touch the timeline.
+- Use "adjustment_layers" and "subject_fx_layers" (with "clip_index" or "start_ms"/"duration_ms") for per-clip color & subject FX.
+- Leave unused arrays empty []. Return ONE valid JSON object inside ```json ... ```.""".trimIndent()
     }
 }

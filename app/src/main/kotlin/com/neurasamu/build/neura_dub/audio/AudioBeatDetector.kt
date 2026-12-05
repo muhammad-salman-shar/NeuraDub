@@ -147,4 +147,26 @@ object AudioBeatDetector {
         }
         return beats
     }
+
+    suspend fun buildBeatPromptSummary(
+        context: Context,
+        project: StudioProject,
+        totalDurationMs: Long
+    ): String {
+        val beats = detectBeatsMs(context, project, totalDurationMs, threshold = 0.60f, minGapMs = 280L)
+        val heavyDrops = detectBeatsMs(context, project, totalDurationMs, threshold = 0.78f, minGapMs = 700L)
+        if (beats.isEmpty()) return ""
+        val beatCsv = beats.take(36).joinToString(", ")
+        val dropCsv = heavyDrops.take(10).joinToString(", ")
+        return buildString {
+            append("Detected Audio Beats (ms): [")
+            append(beatCsv)
+            append("]")
+            if (dropCsv.isNotEmpty()) {
+                append(" | Heavy Drop Peaks (ms): [")
+                append(dropCsv)
+                append("]")
+            }
+        }
+    }
 }

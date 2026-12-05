@@ -5,6 +5,8 @@ import com.neurasamu.build.neura_dub.model.EffectsBeatSyncSpec
 import com.neurasamu.build.neura_dub.model.EffectsCameraKeyframe
 import com.neurasamu.build.neura_dub.model.EffectsCollageCardItem
 import com.neurasamu.build.neura_dub.model.EffectsColorGradeSpec
+import com.neurasamu.build.neura_dub.model.EffectsSubjectFxLayer
+import com.neurasamu.build.neura_dub.model.EffectsAdjustmentLayer
 import com.neurasamu.build.neura_dub.model.EffectsComboAnim
 import com.neurasamu.build.neura_dub.model.EffectsCutAction
 import com.neurasamu.build.neura_dub.model.EffectsCutoutRevealItem
@@ -54,6 +56,9 @@ object MakeEffectsSanitizer {
         "halftone", "dot_grid", "starfield", "speed_lines", "red_light_leak"
     )
 
+    private val VALID_MODES = setOf("replace", "merge", "patch")
+    private val VALID_SELECTIVE_MODES = setOf("none", "bw", "bw_red", "bw_blue", "bw_gold")
+
     private val VALID_TIMELINE_OPS = setOf(
         "set_photo_duration", "apply_all_photo_duration", "trim_clip", "split_at_ms",
         "delete_clip_index", "duplicate_clip_index", "reorder_clips", "set_clip_speed",
@@ -98,11 +103,18 @@ object MakeEffectsSanitizer {
 
         val warnings = mutableListOf<String>()
         val schemaVer = root.intAny("schema_version", "schemaVersion") ?: 2
-        if (schemaVer > 2) {
-            warnings += "Newer schema v$schemaVer adapted to v2 engine."
+        if (schemaVer > 3) {
+            warnings += "Newer schema v$schemaVer adapted to v3 engine."
         }
         val name = root.strAny("name", "title", "preset_name")?.take(48)?.ifBlank { "Custom AI Effect" }
             ?: "Custom AI Effect"
+        val rawMode = normalizeToken(root.strAny("mode", "apply_mode", "applyMode") ?: "replace")
+        val applyMode = if (rawMode in VALID_MODES) rawMode else "replace"
+        val deleteIds = root.arrAny("delete_ids", "deleteIds", "remove_ids", "removeIds")
+            ?.mapNotNull { (it as? JsonPrimitive)?.content?.trim()?.take(48)?.takeIf { s -> s.isNotEmpty() } }
+            ?.distinct()
+            ?.take(64)
+            ?: emptyList()
         val smoothSlowMo = root.boolAny("smooth_slow_mo", "smoothSlowMo", "optical_flow", "smooth_slowmo") ?: false
 
         // 0. Full-Control Timeline Operations (Zero-Touch Commander)
@@ -185,7 +197,9 @@ object MakeEffectsSanitizer {
             val tilt = (o.floatAny("tilt", "tilt_deg", "tiltDeg") ?: 0f).coerceIn(-45f, 45f)
             val ease = normalizeToken(o.strAny("easing", "curve") ?: "ease_in_out")
                 .let { if (it in VALID_EASINGS) it else "ease_in_out" }
+            val kfId = o.strAny("id")?.take(48)?.ifBlank { null } ?: "kf_${keyframes.size}"
             keyframes += EffectsCameraKeyframe(
+                id = kfId,
                 timeMs = tMs.coerceIn(0L, 3_600_000L),
                 scale = scale,
                 panX = panX,
@@ -209,7 +223,9 @@ object MakeEffectsSanitizer {
             val durMs = (o.longAny("duration_ms", "durationMs") ?: 500L).coerceIn(120L, 5000L)
             val rawInt = o.floatAny("intensity", "strength") ?: 65f
             val normInt = if (rawInt > 1.5f) (rawInt / 100f).coerceIn(0.05f, 1f) else rawInt.coerceIn(0.05f, 1f)
+            val cbId = o.strAny("id")?.take(48)?.ifBlank { null } ?: "combo_${comboAnims.size}"
             comboAnims += EffectsComboAnim(
+                id = cbId,
                 type = rawType,
                 phase = phase,
                 startMs = startMs,
@@ -246,7 +262,9 @@ object MakeEffectsSanitizer {
             val spd = (o.floatAny("speed", "frequency") ?: 1.0f).coerceIn(0.2f, 4.0f)
             val col = parseColorHex(o.strAny("color", "color_hex", "colorHex")) ?: 0xFFFFFFFF
             val syncBeats = (o.strAny("sync_to", "syncTo") == "audio_beats") || (o.boolAny("sync_to_beats", "syncToBeats") == true)
+            val fxId = o.strAny("id")?.take(48)?.ifBlank { null } ?: "fx_${visualFx.size}"
             visualFx += EffectsVisualItem(
+                id = fxId,
                 type = rawType,
                 startMs = startMs,
                 durationMs = durMs,
@@ -271,7 +289,9 @@ object MakeEffectsSanitizer {
             val durMs = (o.longAny("duration_ms", "durationMs") ?: 350L).coerceIn(100L, 2000L)
             val rawInt = o.floatAny("intensity", "strength") ?: 80f
             val normInt = if (rawInt > 1.5f) (rawInt / 100f).coerceIn(0.1f, 1f) else rawInt.coerceIn(0.1f, 1f)
-            transitions += EffectsTransitionItem(type = rawType, atMs = atMs, durationMs = durMs, intensity = normInt)
+            val trId = o.strAny("id")?.take(48)?.ifBlank { null } ?: "tr_${transitions.size}"
+            transitions += EffectsTransitionItem(
+                id = trId,type = rawType, atMs = atMs, durationMs = durMs, intensity = normInt)
         }
 
         // 5. Color Grade & Filters
@@ -444,7 +464,9 @@ object MakeEffectsSanitizer {
                 .let { if (it in VALID_TEXT_ANIMS) it else "pop" }
             val animOut = normalizeToken(o.strAny("anim_out", "animOut") ?: "fade")
                 .let { if (it in VALID_TEXT_ANIMS) it else "fade" }
+            val txtId = o.strAny("id")?.take(48)?.ifBlank { null } ?: "txt_${kineticTexts.size}"
             kineticTexts += EffectsKineticTextSpec(
+                id = txtId,
                 text = txt,
                 startMs = (o.longAny("start_ms", "time_ms", "startMs") ?: 0L).coerceIn(0L, 3_600_000L),
                 durationMs = (o.longAny("duration_ms", "durationMs") ?: 2000L).coerceIn(300L, 60_000L),
@@ -487,12 +509,70 @@ object MakeEffectsSanitizer {
             EffectsAudioFxSpec(enabled = false)
         }
 
+        // 6B. Time-Ranged / Per-Clip Adjustment Layers & Subject FX Layers
+        val adjustmentLayers = mutableListOf<EffectsAdjustmentLayer>()
+        root.arrAny("adjustment_layers", "adjustmentLayers", "color_layers", "colorLayers")?.forEach { el ->
+            val o = el as? JsonObject ?: return@forEach
+            val st = (o.longAny("start_ms", "startMs", "time_ms") ?: 0L).coerceIn(0L, 3_600_000L)
+            val endOpt = o.longAny("end_ms", "endMs")
+            val dur = (o.longAny("duration_ms", "durationMs") ?: if (endOpt != null) (endOpt - st) else 2_000L)
+                .coerceIn(100L, 600_000L)
+            val selRaw = normalizeToken(o.strAny("selective_color", "selective_color_mode", "selectiveColorMode", "look") ?: "none")
+            val selMode = if (selRaw in VALID_SELECTIVE_MODES) selRaw else "none"
+            val aId = o.strAny("id")?.take(48)?.ifBlank { null } ?: "adj_${adjustmentLayers.size}"
+            adjustmentLayers += EffectsAdjustmentLayer(
+                id = aId,
+                startMs = st,
+                durationMs = dur,
+                clipIndex = (o.intAny("clip_index", "clipIndex") ?: -1).coerceIn(-1, 64),
+                opacity = (o.floatAny("opacity", "strength", "intensity") ?: 1f).coerceIn(0f, 1f),
+                selectiveColorMode = selMode,
+                exposure = (o.floatAny("exposure") ?: 0f).coerceIn(-1f, 1f),
+                brightness = (o.floatAny("brightness") ?: 0f).coerceIn(-1f, 1f),
+                contrast = (o.floatAny("contrast") ?: 0f).coerceIn(-1f, 1f),
+                highlights = (o.floatAny("highlights", "highlight") ?: 0f).coerceIn(-1f, 1f),
+                shadows = (o.floatAny("shadows", "shadow") ?: 0f).coerceIn(-1f, 1f),
+                saturation = (o.floatAny("saturation") ?: 0f).coerceIn(-1f, 1f),
+                vibrance = (o.floatAny("vibrance") ?: 0f).coerceIn(-1f, 1f),
+                temperature = (o.floatAny("temperature", "warmth") ?: 0f).coerceIn(-1f, 1f),
+                tint = (o.floatAny("tint") ?: 0f).coerceIn(-1f, 1f),
+                sharpen = (o.floatAny("sharpen", "sharpness") ?: 0f).coerceIn(0f, 1f),
+                clarity = (o.floatAny("clarity") ?: 0f).coerceIn(0f, 1f),
+                vignette = (o.floatAny("vignette") ?: 0f).coerceIn(0f, 1f),
+                fade = (o.floatAny("fade") ?: 0f).coerceIn(0f, 1f),
+                grain = (o.floatAny("grain") ?: 0f).coerceIn(0f, 1f)
+            )
+        }
+
+        val subjectFxLayers = mutableListOf<EffectsSubjectFxLayer>()
+        root.arrAny("subject_fx_layers", "subjectFxLayers")?.forEach { el ->
+            val o = el as? JsonObject ?: return@forEach
+            val st = (o.longAny("start_ms", "startMs", "time_ms") ?: 0L).coerceIn(0L, 3_600_000L)
+            val endOpt = o.longAny("end_ms", "endMs")
+            val dur = (o.longAny("duration_ms", "durationMs") ?: if (endOpt != null) (endOpt - st) else 2_000L)
+                .coerceIn(100L, 600_000L)
+            val sId = o.strAny("id")?.take(48)?.ifBlank { null } ?: "sub_${subjectFxLayers.size}"
+            subjectFxLayers += EffectsSubjectFxLayer(
+                id = sId,
+                startMs = st,
+                durationMs = dur,
+                clipIndex = (o.intAny("clip_index", "clipIndex") ?: -1).coerceIn(-1, 64),
+                bgBlur = (o.floatAny("bg_blur", "bgBlur") ?: 0f).coerceIn(0f, 1f),
+                darkSpotlight = (o.floatAny("dark_spotlight", "darkSpotlight", "spotlight") ?: 0f).coerceIn(0f, 1f),
+                neonOutline = (o.floatAny("neon_outline", "neonOutline") ?: 0f).coerceIn(0f, 1f),
+                neonColorHex = parseHexColor(o.strAny("neon_color", "neonColor", "color"), 0xFF00E5FF),
+                subjectGlow = (o.floatAny("subject_glow", "subjectGlow", "glow") ?: 0f).coerceIn(0f, 1f)
+            )
+        }
+
         val autoSmoothSlowMo = smoothSlowMo ||
             speedRamps.any { it.speed < 0.92f } ||
             audioFx.slowedReverb
 
         val spec = MakeEffectsSpec(
             schemaVersion = schemaVer,
+            mode = applyMode,
+            deleteIds = deleteIds,
             name = name,
             smoothSlowMo = autoSmoothSlowMo,
             timelineOps = timelineOps.take(48),
@@ -505,8 +585,10 @@ object MakeEffectsSanitizer {
             visualEffects = visualFx.take(48),
             transitions = transitions.sortedBy { it.atMs }.take(24),
             colorGrade = colorGrade,
+            adjustmentLayers = adjustmentLayers.take(32),
             beatSync = beatSync,
             subjectFx = subjectFx,
+            subjectFxLayers = subjectFxLayers.take(24),
             collageLayers = collageLayers.take(12),
             cutoutReveals = cutoutReveals.take(6),
             motionGraphics = motionGraphics.take(24),
@@ -519,7 +601,7 @@ object MakeEffectsSanitizer {
         if (keyframes.isNotEmpty() || comboAnims.isNotEmpty()) activeModules++
         if (visualFx.isNotEmpty()) activeModules++
         if (transitions.isNotEmpty()) activeModules++
-        if (colorGrade.enabled) activeModules++
+        if (colorGrade.enabled || adjustmentLayers.isNotEmpty() || subjectFxLayers.isNotEmpty() || deleteIds.isNotEmpty()) activeModules++
         if (beatSync.enabled || subjectFx.enabled || collageLayers.isNotEmpty() || cutoutReveals.isNotEmpty() || motionGraphics.isNotEmpty()) activeModules++
         if (kineticTexts.isNotEmpty() || audioFx.enabled) activeModules++
 

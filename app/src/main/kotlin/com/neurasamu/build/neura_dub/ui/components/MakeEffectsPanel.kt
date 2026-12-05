@@ -86,6 +86,8 @@ fun MakeEffectsBottomSheetContent(
     videoHeight: Int = 1920,
     clipCount: Int = 1,
     clipSummary: String = "",
+    beatSummary: String = "",
+    currentPlanJson: String = "",
     initialJsonCode: String,
     savedPresets: List<SavedEffectsPreset>,
     applyState: MakeEffectsUiState,
@@ -273,6 +275,130 @@ fun MakeEffectsBottomSheetContent(
             }
         }
 
+        // 2B. Zero-Touch AI Reference & Multi-Pass Bar (Prompt 1, Prompt 2, Copy Live JSON)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(11.dp))
+                .background(Color(0xFF171B24))
+                .border(1.dp, StudioCyan.copy(alpha = 0.35f), RoundedCornerShape(11.dp))
+                .padding(horizontal = 11.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "AI ZERO-TOUCH WORKFLOW (v3)",
+                    color = StudioCyan,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = 0.7.sp
+                )
+                if (beatSummary.isNotBlank()) {
+                    Text(
+                        text = "Beats Ready",
+                        color = StudioGreen,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val p1Copied = copiedPromptId == "stage1_analyze"
+                val p2Copied = copiedPromptId == "stage2_json"
+                val liveCopied = copiedPromptId == "live_json"
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (p1Copied) StudioGreen.copy(alpha = 0.18f) else StudioSurfaceHighest)
+                        .border(1.dp, if (p1Copied) StudioGreen else Color(0xFF9C6ADE).copy(alpha = 0.65f), RoundedCornerShape(8.dp))
+                        .clickable {
+                            val p1 = MakeEffectsPrompts.buildStage1AnalyzePrompt(
+                                videoDurationMs = videoDurationMs,
+                                videoWidth = videoWidth,
+                                videoHeight = videoHeight,
+                                clipCount = clipCount,
+                                clipSummary = clipSummary,
+                                beatSummary = beatSummary
+                            )
+                            clipboard.setText(AnnotatedString(p1))
+                            copiedPromptId = "stage1_analyze"
+                        }
+                        .padding(vertical = 7.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (p1Copied) "P1 Copied!" else "Prompt 1 (Analyze)",
+                        color = if (p1Copied) StudioGreen else Color(0xFFD4BAFF),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (p2Copied) StudioGreen.copy(alpha = 0.18f) else StudioCyan.copy(alpha = 0.16f))
+                        .border(1.dp, if (p2Copied) StudioGreen else StudioCyan.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
+                        .clickable {
+                            val refCard = MakeEffectsPrompts.PROMPT_CARDS.first()
+                            val p2 = MakeEffectsPrompts.buildStage2JsonPrompt(
+                                card = refCard,
+                                videoDurationMs = videoDurationMs,
+                                videoWidth = videoWidth,
+                                videoHeight = videoHeight,
+                                clipCount = clipCount,
+                                clipSummary = clipSummary,
+                                beatSummary = beatSummary
+                            )
+                            clipboard.setText(AnnotatedString(p2))
+                            copiedPromptId = "stage2_json"
+                        }
+                        .padding(vertical = 7.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (p2Copied) "P2 Copied!" else "Prompt 2 (JSON)",
+                        color = if (p2Copied) StudioGreen else StudioCyan,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (liveCopied) StudioGreen.copy(alpha = 0.18f) else StudioSurfaceHighest)
+                        .border(1.dp, if (liveCopied) StudioGreen else StudioAmber.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
+                        .clickable {
+                            val outJson = currentPlanJson.ifBlank { codeText }
+                            if (outJson.isNotBlank()) {
+                                clipboard.setText(AnnotatedString(outJson))
+                                copiedPromptId = "live_json"
+                            }
+                        }
+                        .padding(horizontal = 9.dp, vertical = 7.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (liveCopied) "Copied!" else "Live JSON",
+                        color = if (liveCopied) StudioGreen else StudioAmber,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+
         // 3. 10 Ready-Made Master Prompt Cards (Name + Copy Icon ONLY)
         Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
             Text(
@@ -301,13 +427,14 @@ fun MakeEffectsBottomSheetContent(
                                     RoundedCornerShape(10.dp)
                                 )
                                 .clickable {
-                                    val fullPrompt = MakeEffectsPrompts.buildMasterPrompt(
+                                    val fullPrompt = MakeEffectsPrompts.buildStage2JsonPrompt(
                                         card = card,
                                         videoDurationMs = videoDurationMs,
                                         videoWidth = videoWidth,
                                         videoHeight = videoHeight,
                                         clipCount = clipCount,
-                                        clipSummary = clipSummary
+                                        clipSummary = clipSummary,
+                                        beatSummary = beatSummary
                                     )
                                     clipboard.setText(AnnotatedString(fullPrompt))
                                     copiedPromptId = card.id

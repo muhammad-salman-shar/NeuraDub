@@ -745,6 +745,23 @@ fun EditorScreen(
                 )
             }
         ) {
+            var liveBeatSummary by remember(project.id, project.editState.audioClips.size, project.editState.videoClips.size) {
+                mutableStateOf("")
+            }
+            val totalForBeats = project.effectiveVideoClips().sumOf { it.visibleDurationMs() }
+                .coerceAtLeast(project.durationMs.coerceAtLeast(1000L))
+            LaunchedEffect(project.id, totalForBeats, project.editState.audioClips.size) {
+                liveBeatSummary = com.neurasamu.build.neura_dub.audio.AudioBeatDetector.buildBeatPromptSummary(
+                    context = context,
+                    project = project,
+                    totalDurationMs = totalForBeats
+                )
+            }
+            val livePlanJson = remember(project.editState.activeEffectsPlan) {
+                com.neurasamu.build.neura_dub.media.MakeEffectsCompiler.exportCurrentPlanJson(
+                    project.editState.activeEffectsPlan
+                )
+            }
             MakeEffectsBottomSheetContent(
                 activeEffectsName = project.editState.activeEffectsName,
                 videoDurationMs = project.effectiveVideoClips().sumOf { it.visibleDurationMs() }.coerceAtLeast(project.durationMs.coerceAtLeast(1000L)),
@@ -757,6 +774,8 @@ fun EditorScreen(
                     val spd = String.format(java.util.Locale.US, "%.2fx", c.speed)
                     "#${i + 1} $kind ($sec, $spd)"
                 }.joinToString(", "),
+                beatSummary = liveBeatSummary,
+                currentPlanJson = livePlanJson,
                 initialJsonCode = project.editState.activeEffectsJson,
                 savedPresets = savedEffectsPresets,
                 applyState = effectsApplyState,
