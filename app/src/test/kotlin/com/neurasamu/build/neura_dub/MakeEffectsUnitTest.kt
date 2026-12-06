@@ -94,7 +94,7 @@ class MakeEffectsUnitTest {
         )
         assertTrue(prompt.contains("20.9s (20900 ms)"))
         assertTrue(prompt.contains("Vertical (1080 x 1920)"))
-        assertTrue(prompt.contains("Video Clips on Timeline: 2"))
+        assertTrue(prompt.contains("Video Clip Count: 2"))
     }
 
     @Test
