@@ -145,7 +145,7 @@ object CapabilityRegistry {
         appendLine()
         appendLine("ENGINE CALIBRATION & STRICT RESTRAINT RULES:")
         appendLine("- Intensity Scale (visual_effects 0..100): 25-35 = subtle/clean, 50-65 = punchy/pro, 80-95 = extreme/heavy.")
-        appendLine("- Shader Behavior: radial_blur = center zoom-blur; motion_blur = true directional blur along angle_deg (0=horizontal, 90=vertical); shake supports independent x_amp/y_amp; glitch supports slice_size & rgb_offset; starfield & halftone render UNDER cutouts; kinetic_texts with z_order="behind_subject" render UNDER cutout_reveals.")
+        appendLine("- Shader Behavior: radial_blur = center zoom-blur; motion_blur = true directional blur along angle_deg (0=horizontal, 90=vertical); shake supports independent x_amp/y_amp; glitch supports slice_size & rgb_offset; starfield & halftone render UNDER cutouts; kinetic_texts with z_order='behind_subject' render UNDER cutout_reveals.")
         appendLine("- STRICT RESTRAINT: Do NOT hallucinate effects, cutouts, collages, or text that are NOT in the reference. Leave unused arrays empty [].")
         appendLine("- NATURAL PACING: Match the reference video's natural pacing & beat timing first via timeline_ops; only compress to current timeline length if the user explicitly asks.")
         appendLine("- MULTI-PASS READY: Always assign a descriptive unique 'id' to every effect, keyframe, layer, and text so future 'mode': 'patch' or 'merge' passes can edit them cleanly.")
