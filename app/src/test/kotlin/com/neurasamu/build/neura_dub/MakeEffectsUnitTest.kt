@@ -459,7 +459,7 @@ class MakeEffectsUnitTest {
             clipCount = 1,
             clipSummary = "[0] Photo start=0ms dur=2000ms",
             canvasSummary = "Landscape 16:9 (1920x1080) | fit=fill | bg=black",
-            audioSummary = "[0] track_id=vo_99 name="script.wav" start=0ms dur=61000ms end=61000ms",
+            audioSummary = "[0] track_id=vo_99 name=\"script.wav\" start=0ms dur=61000ms end=61000ms",
             safeZoneSummary = "x in 0.08..0.92, y in 0.08..0.92 | AVOID watermark at x=0.04, y=0.04"
         )
         assertTrue(prompt.contains("Landscape 16:9 (1920x1080)"))
