@@ -62,7 +62,12 @@ data class EffectsVisualItem(
     val intensity: Float = 50f,
     val speed: Float = 1.0f,
     val colorHex: Long = 0xFFFFFFFF,
-    val syncToBeats: Boolean = false
+    val syncToBeats: Boolean = false,
+    val angleDeg: Float = 0f,
+    val xAmp: Float = 1.0f,
+    val yAmp: Float = 1.0f,
+    val sliceSize: Float = 1.0f,
+    val rgbOffset: Float = 1.0f
 )
 
 @Serializable
@@ -192,7 +197,8 @@ data class EffectsKineticTextSpec(
     val labelBgColorHex: Long = 0x00000000,
     val shadowEnabled: Boolean = true,
     val animIn: String = "pop",
-    val animOut: String = "fade"
+    val animOut: String = "fade",
+    val zOrder: String = "front"
 )
 
 @Serializable
@@ -279,6 +285,39 @@ data class EffectsSfxItem(
 )
 
 @Serializable
+data class EffectsMaskLayer(
+    val id: String = "mask_0",
+    val shape: String = "circle",
+    val startMs: Long = 0L,
+    val durationMs: Long = 2_000L,
+    val clipIndex: Int = -1,
+    val x: Float = 0.5f,
+    val y: Float = 0.5f,
+    val width: Float = 0.65f,
+    val height: Float = 0.65f,
+    val rotationDeg: Float = 0f,
+    val feather: Float = 0.18f,
+    val cornerRadius: Float = 0.08f,
+    val invert: Boolean = false,
+    val opacity: Float = 1.0f,
+    val bgColorHex: Long = 0xFF000000
+)
+
+@Serializable
+data class EffectsAudioAutomation(
+    val id: String = "aud_0",
+    val type: String = "lowpass_sweep",
+    val startMs: Long = 0L,
+    val durationMs: Long = 2_000L,
+    val startCutoffHz: Float = 420f,
+    val endCutoffHz: Float = 18_500f,
+    val startVolume: Float = 1.0f,
+    val endVolume: Float = 1.0f,
+    val easing: String = "ease_in_out",
+    val cubicBezier: List<Float> = emptyList()
+)
+
+@Serializable
 data class EffectsTimelineOp(
     val op: String,
     val clipIndex: Int = 0,
@@ -320,6 +359,8 @@ data class MakeEffectsSpec(
     val motionGraphics: List<EffectsMotionGraphicItem> = emptyList(),
     val overlayLayers: List<EffectsOverlayLayer> = emptyList(),
     val sfxLayers: List<EffectsSfxItem> = emptyList(),
+    val maskLayers: List<EffectsMaskLayer> = emptyList(),
+    val audioAutomations: List<EffectsAudioAutomation> = emptyList(),
     val kineticTexts: List<EffectsKineticTextSpec> = emptyList(),
     val audioFx: EffectsAudioFxSpec = EffectsAudioFxSpec()
 )
@@ -348,7 +389,9 @@ data class CompiledEffectsPlan(
     val cutoutReveals: List<EffectsCutoutRevealItem> = emptyList(),
     val motionGraphics: List<EffectsMotionGraphicItem> = emptyList(),
     val overlayLayers: List<EffectsOverlayLayer> = emptyList(),
-    val sfxLayers: List<EffectsSfxItem> = emptyList()
+    val sfxLayers: List<EffectsSfxItem> = emptyList(),
+    val maskLayers: List<EffectsMaskLayer> = emptyList(),
+    val audioAutomations: List<EffectsAudioAutomation> = emptyList()
 ) {
     fun isEmpty(): Boolean =
         !smoothSlowMo &&
@@ -366,5 +409,7 @@ data class CompiledEffectsPlan(
             cutoutReveals.isEmpty() &&
             motionGraphics.isEmpty() &&
             overlayLayers.isEmpty() &&
-            sfxLayers.isEmpty()
+            sfxLayers.isEmpty() &&
+            maskLayers.isEmpty() &&
+            audioAutomations.isEmpty()
 }

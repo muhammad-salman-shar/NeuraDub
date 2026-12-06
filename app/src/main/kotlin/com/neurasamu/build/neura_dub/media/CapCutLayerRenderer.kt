@@ -29,6 +29,32 @@ import kotlin.math.sin
  */
 object CapCutLayerRenderer {
 
+    fun drawCollagesOnly(
+        canvas: Canvas,
+        plan: CompiledEffectsPlan?,
+        timeMs: Long,
+        w: Float,
+        h: Float
+    ) {
+        if (plan == null || plan.collageLayers.isEmpty()) return
+        for (card in plan.collageLayers) {
+            drawCollageCard(canvas, card, timeMs, w, h)
+        }
+    }
+
+    fun drawCutoutsOnly(
+        canvas: Canvas,
+        plan: CompiledEffectsPlan?,
+        timeMs: Long,
+        w: Float,
+        h: Float
+    ) {
+        if (plan == null || plan.cutoutReveals.isEmpty()) return
+        for (cutout in plan.cutoutReveals) {
+            drawCutoutReveal(canvas, cutout, timeMs, w, h)
+        }
+    }
+
     fun drawCollageAndCutouts(
         canvas: Canvas,
         plan: CompiledEffectsPlan?,
@@ -36,17 +62,8 @@ object CapCutLayerRenderer {
         w: Float,
         h: Float
     ) {
-        if (plan == null) return
-        if (plan.collageLayers.isNotEmpty()) {
-            for (card in plan.collageLayers) {
-                drawCollageCard(canvas, card, timeMs, w, h)
-            }
-        }
-        if (plan.cutoutReveals.isNotEmpty()) {
-            for (cutout in plan.cutoutReveals) {
-                drawCutoutReveal(canvas, cutout, timeMs, w, h)
-            }
-        }
+        drawCollagesOnly(canvas, plan, timeMs, w, h)
+        drawCutoutsOnly(canvas, plan, timeMs, w, h)
     }
 
     fun drawMotionGraphics(

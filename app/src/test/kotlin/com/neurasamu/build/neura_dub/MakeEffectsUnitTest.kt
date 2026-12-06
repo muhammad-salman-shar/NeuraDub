@@ -1,7 +1,10 @@
 package com.neurasamu.build.neura_dub
 
 import com.neurasamu.build.neura_dub.audio.AudioBeatDetector
+import com.neurasamu.build.neura_dub.audio.AudioAutomationProcessor
 import com.neurasamu.build.neura_dub.audio.ProceduralSfxSynthesizer
+import com.neurasamu.build.neura_dub.model.EffectsAudioAutomation
+import com.neurasamu.build.neura_dub.model.EffectsVisualItem
 import com.neurasamu.build.neura_dub.media.EffectsMotionEngine
 import com.neurasamu.build.neura_dub.media.MakeEffectsPrompts
 import com.neurasamu.build.neura_dub.media.MakeEffectsSanitizer
@@ -195,6 +198,102 @@ class MakeEffectsUnitTest {
                 if (av > peak) peak = av
             }
             assertTrue("Synthesized SFX $a should have audible peak (> 0.15), got $peak", peak > 0.15f)
+        }
+    }
+
+    @Test
+    fun sanitizerParsesMilestone3ParameterizedShadersMasksDepthTextAndAudioSweep() {
+        val raw = """
+            {
+              "schema_version": 3,
+              "mode": "merge",
+              "name": "Milestone 3 Pro",
+              "visual_effects": [
+                { "id": "fx_mb", "type": "motion_blur", "start_ms": 0, "duration_ms": 500, "intensity": 70, "angle_deg": 90 },
+                { "id": "fx_sh", "type": "shake", "start_ms": 100, "duration_ms": 600, "intensity": 80, "x_amp": 2.0, "y_amp": 0.0 },
+                { "id": "fx_gl", "type": "glitch", "start_ms": 200, "duration_ms": 400, "intensity": 65, "slice_size": 0.5, "rgb_offset": 2.2 }
+              ],
+              "mask_layers": [
+                { "id": "m1", "shape": "split", "start_ms": 0, "duration_ms": 2000, "height": 0.65, "feather": 15, "invert": true }
+              ],
+              "kinetic_texts": [
+                { "id": "t_bg", "text": "DEPTH", "start_ms": 0, "duration_ms": 1500, "z_order": "behind_subject" }
+              ],
+              "audio_automation": [
+                { "id": "a_lp", "type": "lowpass_sweep", "start_ms": 0, "duration_ms": 2000, "start_cutoff_hz": 350, "end_cutoff_hz": 18500, "easing": "linear" }
+              ]
+            }
+        """.trimIndent()
+
+        val res = MakeEffectsSanitizer.parseAndSanitize(raw)
+        assertTrue(res is SanitizeResult.Success)
+        val ok = res as SanitizeResult.Success
+        assertEquals(90f, ok.spec.visualEffects[0].angleDeg, 0.01f)
+        assertEquals(2.0f, ok.spec.visualEffects[1].xAmp, 0.01f)
+        assertEquals(0.0f, ok.spec.visualEffects[1].yAmp, 0.01f)
+        assertEquals(0.5f, ok.spec.visualEffects[2].sliceSize, 0.01f)
+        assertEquals(2.2f, ok.spec.visualEffects[2].rgbOffset, 0.01f)
+        assertEquals(1, ok.spec.maskLayers.size)
+        assertEquals("split", ok.spec.maskLayers[0].shape)
+        assertTrue(ok.spec.maskLayers[0].invert)
+        assertEquals(0.15f, ok.spec.maskLayers[0].feather, 0.01f)
+        assertEquals("behind_subject", ok.spec.kineticTexts[0].zOrder)
+        assertEquals(1, ok.spec.audioAutomations.size)
+        assertEquals(350f, ok.spec.audioAutomations[0].startCutoffHz, 0.1f)
+
+        // Verify X-only shake produces zero Y pan
+        val plan = CompiledEffectsPlan(
+            visualEffects = listOf(
+                EffectsVisualItem(id = "sx", type = "shake", startMs = 0L, durationMs = 1000L, intensity = 80f, xAmp = 2.0f, yAmp = 0.0f)
+            )
+        )
+        val ev = EffectsMotionEngine.evaluate(plan, 250L)
+        assertEquals(0f, ev.panY, 0.0001f)
+    }
+
+    @Test
+    fun audioAutomationLowPassMufflesHighFrequenciesAndOpensSmoothly() {
+        val autos = listOf(
+            EffectsAudioAutomation(
+                id = "lp1",
+                type = "lowpass_sweep",
+                startMs = 0L,
+                durationMs = 2000L,
+                startCutoffHz = 300f,
+                endCutoffHz = 18_500f,
+                easing = "linear"
+            )
+        )
+        val eStart = AudioAutomationProcessor.evaluateAt(autos, 0L)
+        val eMid = AudioAutomationProcessor.evaluateAt(autos, 1000L)
+        val eEnd = AudioAutomationProcessor.evaluateAt(autos, 2000L)
+        assertTrue(eStart.activeLowPass && eStart.cutoffHz < 350f)
+        assertTrue("Midpoint cutoff should be between start and end, got ${eMid.cutoffHz}", eMid.cutoffHz in 1000f..5000f)
+        assertTrue(eEnd.cutoffHz >= 18_000f)
+
+        // Feed a 6kHz sine wave through 300Hz lowpass vs open
+        val stateMuf = AudioAutomationProcessor.FilterState()
+        var mufPeak = 0f
+        for (i in 0 until 2000) {
+            val s = kotlin.math.sin(2.0 * kotlin.math.PI * 6000.0 * i / 48000.0).toFloat()
+            AudioAutomationProcessor.processStereoSample(s, s, eStart, 48000, stateMuf)
+            if (i > 400) mufPeak = maxOf(mufPeak, kotlin.math.abs(stateMuf.outL))
+        }
+        assertTrue("6kHz tone should be strongly muffled at 300Hz cutoff (< 0.20), got $mufPeak", mufPeak < 0.20f)
+    }
+
+    @Test
+    fun v3PromptsIncludeAllMilestone1To3Capabilities() {
+        val prompt = MakeEffectsPrompts.buildStage2JsonPrompt(
+            card = MakeEffectsPrompts.PROMPT_CARDS.first(),
+            videoDurationMs = 10_000L
+        )
+        val requiredTokens = listOf(
+            "schema_version", "cubic_bezier", "overlay_layers", "sfx_layers",
+            "mask_layers", "audio_automation", "behind_subject", "angle_deg", "lowpass_sweep"
+        )
+        for (tok in requiredTokens) {
+            assertTrue("Stage 2 prompt must include '$tok'", prompt.contains(tok))
         }
     }
 }

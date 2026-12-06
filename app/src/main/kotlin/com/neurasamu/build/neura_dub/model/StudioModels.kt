@@ -182,6 +182,7 @@ data class TextClipItem(
     val isAllCaps: Boolean = false,
     val letterSpacing: Float = 0f,
     val lineHeightMult: Float = 1.15f,
+    val zOrder: String = "front",
     val animIn: String = "none",
     val animOut: String = "none",
     val animInDurationMs: Long = 400L,

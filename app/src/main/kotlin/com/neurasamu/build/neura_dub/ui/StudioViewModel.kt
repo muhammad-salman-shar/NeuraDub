@@ -2631,7 +2631,7 @@ class StudioViewModel @Inject constructor(
             _activeProject.value = updatedProject
             scheduleDebouncedDraftSave(updatedProject)
 
-            if (spec.audioFx.enabled || summary.appliedCuts > 0 || summary.appliedTimelineOps > 0 || spec.speedRamps.isNotEmpty() || summary.addedSfxCount > 0 || spec.sfxLayers.isNotEmpty()) {
+            if (spec.audioFx.enabled || summary.appliedCuts > 0 || summary.appliedTimelineOps > 0 || spec.speedRamps.isNotEmpty() || summary.addedSfxCount > 0 || spec.sfxLayers.isNotEmpty() || spec.audioAutomations.isNotEmpty()) {
                 scheduleAudioCacheRebuild(updatedProject)
             }
 

@@ -346,6 +346,9 @@ object StudioExportEngine {
         val baseSuppression = (state.vocalSuppression * 0.65f).coerceIn(0f, 0.90f)
         val duckStrength = state.autoDucking.coerceIn(0f, 1f)
         var voiceEnv = 0f
+        val automations = state.activeEffectsPlan?.audioAutomations ?: emptyList()
+        val autoFilter = com.neurasamu.build.neura_dub.audio.AudioAutomationProcessor.FilterState()
+        var autoEval = com.neurasamu.build.neura_dub.audio.AudioAutomationProcessor.EvalPoint()
 
         for (f in 0 until maxEndFrame) {
             val idxL = f * 2
@@ -367,8 +370,26 @@ object StudioExportEngine {
             val bgL = if (baseStereoFloat != null && idxL < baseStereoFloat.size) baseStereoFloat[idxL] * bgGain else 0f
             val bgR = if (baseStereoFloat != null && idxR < baseStereoFloat.size) baseStereoFloat[idxR] * bgGain else 0f
 
-            val outL = tanh((bgL + vL) * 0.92f).coerceIn(-0.99f, 0.99f)
-            val outR = tanh((bgR + vR) * 0.92f).coerceIn(-0.99f, 0.99f)
+            var mixL = bgL + vL
+            var mixR = bgR + vR
+            if (automations.isNotEmpty()) {
+                if ((f and 63) == 0) {
+                    val tMs = (f.toLong() * 1000L) / MASTER_SAMPLE_RATE.toLong()
+                    autoEval = com.neurasamu.build.neura_dub.audio.AudioAutomationProcessor.evaluateAt(automations, tMs)
+                }
+                com.neurasamu.build.neura_dub.audio.AudioAutomationProcessor.processStereoSample(
+                    inL = mixL,
+                    inR = mixR,
+                    eval = autoEval,
+                    sampleRate = MASTER_SAMPLE_RATE,
+                    state = autoFilter
+                )
+                mixL = autoFilter.outL
+                mixR = autoFilter.outR
+            }
+
+            val outL = tanh(mixL * 0.92f).coerceIn(-0.99f, 0.99f)
+            val outR = tanh(mixR * 0.92f).coerceIn(-0.99f, 0.99f)
 
             interleavedOut[idxL] = (outL * 32767f).roundToInt().coerceIn(-32767, 32767).toShort()
             interleavedOut[idxR] = (outR * 32767f).roundToInt().coerceIn(-32767, 32767).toShort()
@@ -1602,6 +1623,10 @@ object StudioExportEngine {
                 uniform float uRgbSplit;
                 uniform float uGlitch;
                 uniform float uRadialBlur;
+                uniform float uMotionBlur;
+                uniform float uMotionBlurAngle;
+                uniform float uGlitchSlice;
+                uniform float uRgbOffset;
                 uniform float uDefocus;
                 uniform float uInvert;
                 uniform float uGhostEcho;
@@ -1657,7 +1682,7 @@ object StudioExportEngine {
                     }
 
                     if (uGlitch > 0.005) {
-                        float band = floor(vQuadUv.y * 22.0 + floor(uTime * 18.0));
+                        float band = floor(vQuadUv.y * (22.0 / clamp(uGlitchSlice, 0.25, 4.0)) + floor(uTime * 18.0));
                         float rnd = hash12(vec2(band, floor(uTime * 24.0)));
                         if (rnd > (1.0 - uGlitch * 0.55)) {
                             uv.x += (rnd - 0.5) * 0.09 * uGlitch;
@@ -1714,7 +1739,7 @@ object StudioExportEngine {
                     }
 
                     if (uRgbSplit > 0.005 || uCrtBars > 0.05) {
-                        float off = uRgbSplit * 0.016;
+                        float off = max(uRgbSplit, uCrtBars * 0.7) * 0.016 * clamp(uRgbOffset, 0.2, 3.0);
                         float rS = texture2D(sTex, clamp(uv + vec2(off, 0.0), vec2(0.0), vec2(1.0))).r;
                         float bS = texture2D(sTex, clamp(uv - vec2(off, 0.0), vec2(0.0), vec2(1.0))).b;
                         rgb = vec3(rS, rgb.g, bS);
@@ -1727,6 +1752,16 @@ object StudioExportEngine {
                         acc += texture2D(sTex, clamp(uv - dir * 2.0, vec2(0.0), vec2(1.0))).rgb;
                         acc += texture2D(sTex, clamp(uv + dir, vec2(0.0), vec2(1.0))).rgb;
                         rgb = acc * 0.25;
+                    }
+
+                    if (uMotionBlur > 0.005) {
+                        vec2 mDir = vec2(cos(uMotionBlurAngle), sin(uMotionBlurAngle)) * (uMotionBlur * 0.022);
+                        vec3 mAcc = rgb * 0.28;
+                        mAcc += texture2D(sTex, clamp(uv + mDir, vec2(0.0), vec2(1.0))).rgb * 0.20;
+                        mAcc += texture2D(sTex, clamp(uv - mDir, vec2(0.0), vec2(1.0))).rgb * 0.20;
+                        mAcc += texture2D(sTex, clamp(uv + mDir * 2.0, vec2(0.0), vec2(1.0))).rgb * 0.16;
+                        mAcc += texture2D(sTex, clamp(uv - mDir * 2.0, vec2(0.0), vec2(1.0))).rgb * 0.16;
+                        rgb = mAcc;
                     }
 
                     float centerDist = distance(vQuadUv, vec2(0.5, 0.46)) * 1.4142;
@@ -1950,9 +1985,23 @@ object StudioExportEngine {
 
         private fun renderOverlayFrame(canvas: Canvas, w: Int, h: Int, globalTimeMs: Long) {
             canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+            val hasDepthCutouts = hasEffectsPlan && (state.activeEffectsPlan?.cutoutReveals?.isNotEmpty() == true)
+            val behindTexts = if (hasDepthCutouts) {
+                state.textClips.filter { it.zOrder == "behind_subject" }.sortedBy { it.laneIndex }
+            } else {
+                emptyList()
+            }
             if (hasEffectsPlan) {
                 val fxEval = EffectsMotionEngine.evaluate(state.activeEffectsPlan, globalTimeMs)
-                EffectsMotionEngine.drawEffectsCanvasOverlay(canvas, fxEval, w.toFloat(), h.toFloat(), state.activeEffectsPlan, globalTimeMs)
+                EffectsMotionEngine.drawEffectsCanvasOverlay(
+                    canvas = canvas,
+                    eval = fxEval,
+                    w = w.toFloat(),
+                    h = h.toFloat(),
+                    plan = state.activeEffectsPlan,
+                    globalTimeMs = globalTimeMs,
+                    behindTextClips = behindTexts
+                )
             }
 
             if (state.pipEnabled) {
@@ -2006,7 +2055,8 @@ object StudioExportEngine {
             }
 
             if (state.textClips.isNotEmpty()) {
-                val sorted = state.textClips.sortedBy { it.laneIndex }
+                val sorted = (if (hasDepthCutouts) state.textClips.filter { it.zOrder != "behind_subject" } else state.textClips)
+                    .sortedBy { it.laneIndex }
                 for (clip in sorted) {
                     TextClipRenderer.drawTextClip(
                         canvas = canvas,
@@ -2119,7 +2169,11 @@ object StudioExportEngine {
             GLES20.glUniform1f(GLES20.glGetUniformLocation(activeProg, "uGlitch"), fx.glitch)
             val smoothSlowActive = state.smoothSlowMoEnabled || (state.activeEffectsPlan?.smoothSlowMo == true) || state.videoClips.any { it.smoothSlowMo && it.speed < 0.95f }
             val smoothBlendBlur = if (smoothSlowActive) 0.14f else 0f
-            GLES20.glUniform1f(GLES20.glGetUniformLocation(activeProg, "uRadialBlur"), max(max(fx.radialBlur, fx.motionBlur), smoothBlendBlur))
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(activeProg, "uRadialBlur"), max(fx.radialBlur, smoothBlendBlur))
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(activeProg, "uMotionBlur"), fx.motionBlur)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(activeProg, "uMotionBlurAngle"), fx.motionBlurAngleRad)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(activeProg, "uGlitchSlice"), fx.glitchSliceScale)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(activeProg, "uRgbOffset"), fx.rgbOffsetMul)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(activeProg, "uDefocus"), fx.defocus)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(activeProg, "uInvert"), fx.invertFlash)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(activeProg, "uGhostEcho"), fx.ghostEcho)

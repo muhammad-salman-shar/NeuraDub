@@ -9,6 +9,7 @@ import com.neurasamu.build.neura_dub.model.CompiledEffectsPlan
 import com.neurasamu.build.neura_dub.model.EffectsTransitionItem
 import com.neurasamu.build.neura_dub.model.VideoClipItem
 import com.neurasamu.build.neura_dub.model.EffectsSpeedRampPoint
+import com.neurasamu.build.neura_dub.model.TextClipItem
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -27,6 +28,9 @@ data class FrameEffectEval(
     val glitch: Float = 0f,
     val radialBlur: Float = 0f,
     val motionBlur: Float = 0f,
+    val motionBlurAngleRad: Float = 0f,
+    val glitchSliceScale: Float = 1.0f,
+    val rgbOffsetMul: Float = 1.0f,
     val defocus: Float = 0f,
     val invertFlash: Float = 0f,
     val ghostEcho: Float = 0f,
@@ -287,6 +291,9 @@ object EffectsMotionEngine {
         // 2. Combo / In / Out Animations
         var radialBlur = 0f
         var motionBlur = 0f
+        var motionBlurAngleRad = 0f
+        var glitchSliceScale = 1.0f
+        var rgbOffsetMul = 1.0f
         for (anim in plan.comboAnimations) {
             val end = anim.startMs + anim.durationMs
             if (timeMs in anim.startMs..end) {
@@ -360,9 +367,10 @@ object EffectsMotionEngine {
                 when (fx.type) {
                     "shake" -> {
                         val f = tSec * 38f * freq
-                        panX += sin(f) * 0.042f * amp * env
-                        panY += cos(f * 1.31f) * 0.036f * amp * env
-                        scale *= (1f + 0.06f * amp * env)
+                        panX += sin(f) * 0.042f * amp * env * fx.xAmp.coerceIn(0f, 3f)
+                        panY += cos(f * 1.31f) * 0.036f * amp * env * fx.yAmp.coerceIn(0f, 3f)
+                        val maxAxis = maxOf(fx.xAmp, fx.yAmp).coerceIn(0.3f, 2.2f)
+                        scale *= (1f + 0.06f * amp * env * maxAxis)
                     }
                     "rotational_shake" -> {
                         val f = tSec * 34f * freq
@@ -393,13 +401,24 @@ object EffectsMotionEngine {
                     "stretch_reveal" -> stretchReveal = maxOf(stretchReveal, amp * sin(u * PI).toFloat().coerceIn(0f, 1f))
                     "crt_bars" -> crtBars = maxOf(crtBars, amp * env)
                     "toon_shade" -> toonShade = maxOf(toonShade, amp)
-                    "rgb_split" -> rgbSplit = maxOf(rgbSplit, amp * env)
+                    "rgb_split" -> {
+                        rgbSplit = maxOf(rgbSplit, amp * env)
+                        rgbOffsetMul = maxOf(rgbOffsetMul, fx.rgbOffset.coerceIn(0.2f, 3f))
+                    }
                     "glitch" -> {
                         glitch = maxOf(glitch, amp * env)
                         rgbSplit = maxOf(rgbSplit, amp * env * 0.6f)
+                        glitchSliceScale = fx.sliceSize.coerceIn(0.25f, 4f)
+                        rgbOffsetMul = maxOf(rgbOffsetMul, fx.rgbOffset.coerceIn(0.2f, 3f))
                     }
                     "radial_blur" -> radialBlur = maxOf(radialBlur, amp * env)
-                    "motion_blur" -> motionBlur = maxOf(motionBlur, amp * env)
+                    "motion_blur" -> {
+                        val v = amp * env
+                        if (v >= motionBlur) {
+                            motionBlur = v
+                            motionBlurAngleRad = (fx.angleDeg * PI / 180.0).toFloat()
+                        }
+                    }
                     "bloom" -> bloom = maxOf(bloom, amp)
                     "lens_flare" -> lensFlare = maxOf(lensFlare, amp * env)
                     "vhs" -> vhs = maxOf(vhs, amp)
@@ -553,6 +572,9 @@ object EffectsMotionEngine {
             glitch = glitch.coerceIn(0f, 1f),
             radialBlur = radialBlur.coerceIn(0f, 1f),
             motionBlur = motionBlur.coerceIn(0f, 1f),
+            motionBlurAngleRad = motionBlurAngleRad,
+            glitchSliceScale = glitchSliceScale.coerceIn(0.25f, 4f),
+            rgbOffsetMul = rgbOffsetMul.coerceIn(0.2f, 3f),
             defocus = defocus.coerceIn(0f, 1f),
             invertFlash = invertFlash.coerceIn(0f, 1f),
             ghostEcho = ghostEcho.coerceIn(0f, 1f),
@@ -609,7 +631,8 @@ object EffectsMotionEngine {
         w: Float,
         h: Float,
         plan: CompiledEffectsPlan? = null,
-        globalTimeMs: Long = (eval.timeSec * 1000f).toLong()
+        globalTimeMs: Long = (eval.timeSec * 1000f).toLong(),
+        behindTextClips: List<TextClipItem> = emptyList()
     ) {
         val prePaint = Paint(Paint.ANTI_ALIAS_FLAG)
         val tPre = eval.timeSec
@@ -664,9 +687,23 @@ object EffectsMotionEngine {
             }
         }
 
-        // 0C. Multi-Photo Collage PIP Cards & AI Subject Cutout Reveals
+        // 0C. Multi-Photo Collage PIP Cards -> Depth Text (behind_subject) -> AI Subject Cutout Reveals
         if (plan != null) {
-            CapCutLayerRenderer.drawCollageAndCutouts(canvas, plan, globalTimeMs, w, h)
+            CapCutLayerRenderer.drawCollagesOnly(canvas, plan, globalTimeMs, w, h)
+        }
+        if (behindTextClips.isNotEmpty()) {
+            for (tc in behindTextClips) {
+                TextClipRenderer.drawTextClip(
+                    canvas = canvas,
+                    clip = tc,
+                    stageWidth = w,
+                    stageHeight = h,
+                    globalTimeMs = globalTimeMs
+                )
+            }
+        }
+        if (plan != null) {
+            CapCutLayerRenderer.drawCutoutsOnly(canvas, plan, globalTimeMs, w, h)
         }
 
         val t = eval.timeSec
@@ -742,6 +779,7 @@ object EffectsMotionEngine {
         if (plan != null) {
             CapCutLayerRenderer.drawMotionGraphics(canvas, plan, globalTimeMs, w, h)
             ProceduralOverlayRenderer.drawOverlayLayers(canvas, plan, globalTimeMs, w, h)
+            ParametricMaskRenderer.drawMaskLayers(canvas, plan, globalTimeMs, w, h)
         }
 
         // 6. Subtle VHS Horizontal Scanlines
@@ -876,6 +914,10 @@ object EffectsMotionEngine {
         uniform float uRgbSplit;
         uniform float uGlitch;
         uniform float uRadialBlur;
+        uniform float uMotionBlur;
+        uniform float uMotionBlurAngle;
+        uniform float uGlitchSlice;
+        uniform float uRgbOffset;
         uniform float uDefocus;
         uniform float uInvert;
         uniform float uGhostEcho;
@@ -920,7 +962,7 @@ object EffectsMotionEngine {
 
             // 3. Glitch horizontal tear
             if (uGlitch > 0.005) {
-                float band = floor(uv.y * 22.0 + floor(uTime * 18.0));
+                float band = floor(uv.y * (22.0 / clamp(uGlitchSlice, 0.25, 4.0)) + floor(uTime * 18.0));
                 float rnd = hash12(float2(band, floor(uTime * 24.0)));
                 if (rnd > (1.0 - uGlitch * 0.55)) {
                     sampleCoord.x += (rnd - 0.5) * res.x * 0.09 * uGlitch;
@@ -956,7 +998,7 @@ object EffectsMotionEngine {
 
             // 6. Chromatic Aberration / RGB Split
             if (uRgbSplit > 0.005 || uCrtBars > 0.05) {
-                float off = max(uRgbSplit, uCrtBars * 0.7) * res.x * 0.016;
+                float off = max(uRgbSplit, uCrtBars * 0.7) * res.x * 0.016 * clamp(uRgbOffset, 0.2, 3.0);
                 float rS = content.eval(clamp(sampleCoord + float2(off, 0.0), float2(0.0), res)).r;
                 float bS = content.eval(clamp(sampleCoord - float2(off, 0.0), float2(0.0), res)).b;
                 rgb = float3(rS, rgb.g, bS);
@@ -977,6 +1019,17 @@ object EffectsMotionEngine {
                 acc += content.eval(clamp(sampleCoord - dir * 2.0, float2(0.0), res)).rgb;
                 acc += content.eval(clamp(sampleCoord + dir, float2(0.0), res)).rgb;
                 rgb = acc * 0.25;
+            }
+
+            // 8B. Directional Motion Blur (angle_deg parameterized)
+            if (uMotionBlur > 0.005) {
+                float2 mDir = float2(cos(uMotionBlurAngle), sin(uMotionBlurAngle)) * (uMotionBlur * min(res.x, res.y) * 0.024);
+                float3 mAcc = rgb * 0.28;
+                mAcc += content.eval(clamp(sampleCoord + mDir, float2(0.0), res)).rgb * 0.20;
+                mAcc += content.eval(clamp(sampleCoord - mDir, float2(0.0), res)).rgb * 0.20;
+                mAcc += content.eval(clamp(sampleCoord + mDir * 2.0, float2(0.0), res)).rgb * 0.16;
+                mAcc += content.eval(clamp(sampleCoord - mDir * 2.0, float2(0.0), res)).rgb * 0.16;
+                rgb = mAcc;
             }
 
             // 9. Subject Focus Radial Background Blur

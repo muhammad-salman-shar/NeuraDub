@@ -392,6 +392,7 @@ object MakeEffectsCompiler {
                     borderWidthDp = kt.borderWidthDp,
                     shadowEnabled = kt.shadowEnabled,
                     labelBgColorHex = kt.labelBgColorHex,
+                    zOrder = kt.zOrder,
                     animIn = kt.animIn,
                     animOut = kt.animOut
                 )
@@ -479,6 +480,12 @@ object MakeEffectsCompiler {
                 layer.copy(startMs = cStart, durationMs = cDur)
             } else layer
         }
+        val resolvedMaskLayers = spec.maskLayers.map { layer ->
+            if (layer.clipIndex in clipRanges.indices) {
+                val (cStart, cDur) = clipRanges[layer.clipIndex]
+                layer.copy(startMs = cStart, durationMs = cDur)
+            } else layer
+        }
         val resolvedSfxLayers = spec.sfxLayers.map { sfx ->
             val targetStart = if (sfx.syncToBeatIndex >= 0 && sfx.syncToBeatIndex in detectedBeatsMs.indices) {
                 detectedBeatsMs[sfx.syncToBeatIndex]
@@ -522,7 +529,9 @@ object MakeEffectsCompiler {
                 cutoutReveals = mergeById(prevPlan.cutoutReveals, compiledCutouts) { it.id },
                 motionGraphics = mergeById(prevPlan.motionGraphics, expandedGraphics) { "${it.type}_${it.startMs}" },
                 overlayLayers = mergeById(prevPlan.overlayLayers, resolvedOverlayLayers) { it.id },
-                sfxLayers = mergeById(prevPlan.sfxLayers, resolvedSfxLayers) { it.id }
+                sfxLayers = mergeById(prevPlan.sfxLayers, resolvedSfxLayers) { it.id },
+                maskLayers = mergeById(prevPlan.maskLayers, resolvedMaskLayers) { it.id },
+                audioAutomations = mergeById(prevPlan.audioAutomations, spec.audioAutomations) { it.id }
             )
         } else {
             CompiledEffectsPlan(
@@ -544,7 +553,9 @@ object MakeEffectsCompiler {
                 cutoutReveals = compiledCutouts,
                 motionGraphics = expandedGraphics,
                 overlayLayers = resolvedOverlayLayers,
-                sfxLayers = resolvedSfxLayers
+                sfxLayers = resolvedSfxLayers,
+                maskLayers = resolvedMaskLayers,
+                audioAutomations = spec.audioAutomations
             )
         }
 
@@ -605,7 +616,7 @@ object MakeEffectsCompiler {
             addedTextCount = addedTexts,
             totalFxCount = expandedVisuals.size + expandedCombos.size + expandedTransitions.size +
                 spec.cameraKeyframes.size + compiledCollages.size + compiledCutouts.size +
-                expandedGraphics.size + resolvedOverlayLayers.size,
+                expandedGraphics.size + resolvedOverlayLayers.size + resolvedMaskLayers.size + spec.audioAutomations.size,
             appliedTimelineOps = appliedTimelineOps,
             addedSfxCount = addedSfxCount
         )

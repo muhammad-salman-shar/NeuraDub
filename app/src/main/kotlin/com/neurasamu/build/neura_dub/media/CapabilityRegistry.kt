@@ -95,10 +95,24 @@ object CapabilityRegistry {
         ),
         CapabilitySpec(
             id = "visual_effects_shaders",
-            family = "Visual Effects & Shaders",
+            family = "Parameterized Visual Effects & Shaders",
             jsonKey = "visual_effects",
-            summary = "shake, rotational_shake, flash, strobe, motion_blur, radial_blur, rgb_split, glitch, bloom, glow, lens_flare, vhs, scanlines, ripple, embers, dust, rain, snow, defocus, blur_in, blur_out, invert_flash, ghost_echo, stretch_reveal, crt_bars, toon_shade, halftone, dot_grid, starfield, speed_lines, red_light_leak",
-            parameters = "id, type, start_ms, duration_ms, intensity (0..100), speed, color_hex, sync_to_beats"
+            summary = "shake (x_amp/y_amp), rotational_shake, flash, strobe, motion_blur (directional angle_deg), radial_blur, rgb_split (rgb_offset), glitch (slice_size & rgb_offset), bloom, lens_flare, vhs, ripple, embers, dust, rain, snow, defocus, blur_in, blur_out, invert_flash, ghost_echo, stretch_reveal, crt_bars, toon_shade, halftone, starfield, red_light_leak",
+            parameters = "id, type, start_ms, duration_ms, intensity (0..100), speed, color_hex, sync_to_beats, angle_deg (-180..180), x_amp (0..3), y_amp (0..3), slice_size (0.25..4), rgb_offset (0.2..3)"
+        ),
+        CapabilitySpec(
+            id = "parametric_masks",
+            family = "Parametric Masks (Shape + Feather + Invert)",
+            jsonKey = "mask_layers",
+            summary = "Timed or per-clip parametric masks (circle, rect, linear, split/cinematic bars) with smooth feathering, rotation, corner_radius, invert, and custom matte bg_color",
+            parameters = "id, shape (circle|rect|linear|split), clip_index (-1 for time range), start_ms, duration_ms, x, y, width, height, rotation_deg, feather (0..1), corner_radius (0..0.5), invert (bool), opacity (0..1), bg_color (#RRGGBB)"
+        ),
+        CapabilitySpec(
+            id = "audio_automation_sweeps",
+            family = "Audio Low-Pass Muffled Sweep & Volume Automation",
+            jsonKey = "audio_automation",
+            summary = "Real-time 48kHz stereo Low-Pass filter sweeps (muffled underwater buildup opening cleanly on the drop) and smooth keyframed volume ramps with cubic_bezier curves",
+            parameters = "id, type (lowpass_sweep|volume_ramp), start_ms, duration_ms, start_cutoff_hz (120..20000), end_cutoff_hz (120..20000), start_volume (0..2), end_volume (0..2), easing, cubic_bezier"
         ),
         CapabilitySpec(
             id = "transitions",
@@ -116,10 +130,10 @@ object CapabilityRegistry {
         ),
         CapabilitySpec(
             id = "kinetic_text",
-            family = "Text & Captions",
+            family = "Text, Captions & 3D Depth Text (Behind Subject)",
             jsonKey = "kinetic_texts",
-            summary = "Timed animated captions/titles with font style, color, stroke, and entrance motion",
-            parameters = "id, text, start_ms, duration_ms, pos_x, pos_y, font_id, font_size_sp, text_color_hex, anim_in, anim_out"
+            summary = "Timed animated captions/titles with font style, color, stroke, entrance motion, and z_order='behind_subject' to place 3D depth text behind AI subject cutouts",
+            parameters = "id, text, start_ms, duration_ms, pos_x, pos_y, font_id, font_size_sp, text_color_hex, anim_in, anim_out, z_order (front|behind_subject)"
         )
     )
 
@@ -131,7 +145,7 @@ object CapabilityRegistry {
         appendLine()
         appendLine("ENGINE CALIBRATION & STRICT RESTRAINT RULES:")
         appendLine("- Intensity Scale (visual_effects 0..100): 25-35 = subtle/clean, 50-65 = punchy/pro, 80-95 = extreme/heavy.")
-        appendLine("- Shader Behavior: radial_blur & motion_blur create radial zoom-blur; starfield renders dark speed-lines UNDER cutouts; halftone renders dot-matrix UNDER cutouts; red_light_leak renders crimson wash OVER frame.")
+        appendLine("- Shader Behavior: radial_blur = center zoom-blur; motion_blur = true directional blur along angle_deg (0=horizontal, 90=vertical); shake supports independent x_amp/y_amp; glitch supports slice_size & rgb_offset; starfield & halftone render UNDER cutouts; kinetic_texts with z_order="behind_subject" render UNDER cutout_reveals.")
         appendLine("- STRICT RESTRAINT: Do NOT hallucinate effects, cutouts, collages, or text that are NOT in the reference. Leave unused arrays empty [].")
         appendLine("- NATURAL PACING: Match the reference video's natural pacing & beat timing first via timeline_ops; only compress to current timeline length if the user explicitly asks.")
         appendLine("- MULTI-PASS READY: Always assign a descriptive unique 'id' to every effect, keyframe, layer, and text so future 'mode': 'patch' or 'merge' passes can edit them cleanly.")

@@ -15,6 +15,8 @@ import com.neurasamu.build.neura_dub.model.EffectsKineticTextSpec
 import com.neurasamu.build.neura_dub.audio.ProceduralSfxSynthesizer
 import com.neurasamu.build.neura_dub.model.EffectsMotionGraphicItem
 import com.neurasamu.build.neura_dub.model.EffectsOverlayLayer
+import com.neurasamu.build.neura_dub.model.EffectsAudioAutomation
+import com.neurasamu.build.neura_dub.model.EffectsMaskLayer
 import com.neurasamu.build.neura_dub.model.EffectsSfxItem
 import com.neurasamu.build.neura_dub.model.EffectsSpeedRampPoint
 import com.neurasamu.build.neura_dub.model.EffectsSubjectFxSpec
@@ -269,6 +271,11 @@ object MakeEffectsSanitizer {
             val col = parseColorHex(o.strAny("color", "color_hex", "colorHex")) ?: 0xFFFFFFFF
             val syncBeats = (o.strAny("sync_to", "syncTo") == "audio_beats") || (o.boolAny("sync_to_beats", "syncToBeats") == true)
             val fxId = o.strAny("id")?.take(48)?.ifBlank { null } ?: "fx_${visualFx.size}"
+            val angleDeg = (o.floatAny("angle_deg", "angle", "blur_angle", "angleDeg") ?: 0f).coerceIn(-180f, 180f)
+            val xAmp = (o.floatAny("x_amp", "xAmp", "amp_x") ?: 1.0f).coerceIn(0f, 3.0f)
+            val yAmp = (o.floatAny("y_amp", "yAmp", "amp_y") ?: 1.0f).coerceIn(0f, 3.0f)
+            val sliceSize = (o.floatAny("slice_size", "sliceSize", "thickness") ?: 1.0f).coerceIn(0.25f, 4.0f)
+            val rgbOffset = (o.floatAny("rgb_offset", "rgbOffset", "chroma_offset") ?: 1.0f).coerceIn(0.2f, 3.0f)
             visualFx += EffectsVisualItem(
                 id = fxId,
                 type = rawType,
@@ -277,7 +284,12 @@ object MakeEffectsSanitizer {
                 intensity = clampedIntensity,
                 speed = spd,
                 colorHex = col,
-                syncToBeats = syncBeats
+                syncToBeats = syncBeats,
+                angleDeg = angleDeg,
+                xAmp = xAmp,
+                yAmp = yAmp,
+                sliceSize = sliceSize,
+                rgbOffset = rgbOffset
             )
         }
 
@@ -487,7 +499,9 @@ object MakeEffectsSanitizer {
                 labelBgColorHex = parseColorHex(o.strAny("bg_color", "label_bg", "background")) ?: 0x00000000,
                 shadowEnabled = o.boolAny("shadow", "glow") ?: true,
                 animIn = animIn,
-                animOut = animOut
+                animOut = animOut,
+                zOrder = normalizeToken(o.strAny("z_order", "zOrder", "depth") ?: "front")
+                    .let { if (it in setOf("behind_subject", "behind", "back", "under_cutout")) "behind_subject" else "front" }
             )
         }
 
@@ -648,6 +662,75 @@ object MakeEffectsSanitizer {
             )
         }
 
+        val maskLayers = mutableListOf<EffectsMaskLayer>()
+        root.arrAny("mask_layers", "masks", "maskLayers")?.forEach { el ->
+            val o = el as? JsonObject ?: return@forEach
+            val rawShape = normalizeToken(o.strAny("shape", "type", "mask_type") ?: "circle")
+            val shape = when (rawShape) {
+                "circle", "oval", "ellipse", "radial" -> "circle"
+                "rect", "rectangle", "box", "frame" -> "rect"
+                "linear", "line", "half", "wipe" -> "linear"
+                "split", "bars", "cinematic_bars", "letterbox", "mirror_split" -> "split"
+                else -> "circle"
+            }
+            val st = (o.longAny("start_ms", "startMs", "at_ms") ?: 0L).coerceIn(0L, 3_600_000L)
+            val endOpt = o.longAny("end_ms", "endMs")
+            val dur = (o.longAny("duration_ms", "durationMs") ?: if (endOpt != null) (endOpt - st) else 2_000L)
+                .coerceIn(100L, 600_000L)
+            val rawOp = o.floatAny("opacity", "alpha") ?: 1.0f
+            val op = if (rawOp > 1.5f) (rawOp / 100f).coerceIn(0.05f, 1f) else rawOp.coerceIn(0.05f, 1f)
+            val rawFeather = o.floatAny("feather", "softness", "blur") ?: 0.18f
+            val feather = if (rawFeather > 1.5f) (rawFeather / 100f).coerceIn(0f, 1f) else rawFeather.coerceIn(0f, 1f)
+            val mId = o.strAny("id")?.take(48)?.ifBlank { null } ?: "mask_${maskLayers.size}"
+            maskLayers += EffectsMaskLayer(
+                id = mId,
+                shape = shape,
+                startMs = st,
+                durationMs = dur,
+                clipIndex = (o.intAny("clip_index", "clipIndex") ?: -1).coerceIn(-1, 64),
+                x = (o.floatAny("x", "pos_x") ?: 0.5f).coerceIn(0f, 1f),
+                y = (o.floatAny("y", "pos_y") ?: 0.5f).coerceIn(0f, 1f),
+                width = (o.floatAny("width", "w", "size") ?: 0.65f).coerceIn(0.05f, 1.5f),
+                height = (o.floatAny("height", "h", "size") ?: 0.65f).coerceIn(0.05f, 1.5f),
+                rotationDeg = (o.floatAny("rotation", "rotation_deg", "angle_deg") ?: 0f).coerceIn(-180f, 180f),
+                feather = feather,
+                cornerRadius = (o.floatAny("corner_radius", "cornerRadius", "radius") ?: 0.08f).coerceIn(0f, 0.5f),
+                invert = o.boolAny("invert", "inverted") ?: false,
+                opacity = op,
+                bgColorHex = parseColorHex(o.strAny("bg_color", "color", "bgColor")) ?: 0xFF000000
+            )
+        }
+
+        val audioAutomations = mutableListOf<EffectsAudioAutomation>()
+        root.arrAny("audio_automation", "audio_automations", "audioAutomation", "audio_sweeps")?.forEach { el ->
+            val o = el as? JsonObject ?: return@forEach
+            val rawType = normalizeToken(o.strAny("type", "effect", "name") ?: "lowpass_sweep")
+            val normType = when (rawType) {
+                "lowpass", "lowpass_sweep", "muffled", "muffled_sweep", "underwater", "filter_sweep" -> "lowpass_sweep"
+                "volume", "volume_ramp", "gain_ramp", "duck" -> "volume_ramp"
+                else -> "lowpass_sweep"
+            }
+            val st = (o.longAny("start_ms", "startMs", "at_ms") ?: 0L).coerceIn(0L, 3_600_000L)
+            val endOpt = o.longAny("end_ms", "endMs")
+            val dur = (o.longAny("duration_ms", "durationMs") ?: if (endOpt != null) (endOpt - st) else 2_000L)
+                .coerceIn(100L, 120_000L)
+            val ease = normalizeToken(o.strAny("easing", "curve") ?: "ease_in_out")
+                .let { if (it in VALID_EASINGS) it else "ease_in_out" }
+            val aId = o.strAny("id")?.take(48)?.ifBlank { null } ?: "aud_${audioAutomations.size}"
+            audioAutomations += EffectsAudioAutomation(
+                id = aId,
+                type = normType,
+                startMs = st,
+                durationMs = dur,
+                startCutoffHz = (o.floatAny("start_cutoff_hz", "from_hz", "startCutoffHz") ?: 420f).coerceIn(120f, 20_000f),
+                endCutoffHz = (o.floatAny("end_cutoff_hz", "to_hz", "endCutoffHz") ?: 18_500f).coerceIn(120f, 20_000f),
+                startVolume = (o.floatAny("start_volume", "from_volume", "startVolume") ?: 1.0f).coerceIn(0f, 2.0f),
+                endVolume = (o.floatAny("end_volume", "to_volume", "endVolume") ?: 1.0f).coerceIn(0f, 2.0f),
+                easing = ease,
+                cubicBezier = parseCubicBezier(o)
+            )
+        }
+
         val autoSmoothSlowMo = smoothSlowMo ||
             speedRamps.any { it.speed < 0.92f } ||
             audioFx.slowedReverb
@@ -677,6 +760,8 @@ object MakeEffectsSanitizer {
             motionGraphics = motionGraphics.take(24),
             overlayLayers = overlayLayers.take(24),
             sfxLayers = sfxLayers.take(24),
+            maskLayers = maskLayers.take(16),
+            audioAutomations = audioAutomations.take(16),
             kineticTexts = kineticTexts.take(24),
             audioFx = audioFx
         )
@@ -688,7 +773,7 @@ object MakeEffectsSanitizer {
         if (transitions.isNotEmpty()) activeModules++
         if (colorGrade.enabled || adjustmentLayers.isNotEmpty() || subjectFxLayers.isNotEmpty() || deleteIds.isNotEmpty()) activeModules++
         if (beatSync.enabled || subjectFx.enabled || collageLayers.isNotEmpty() || cutoutReveals.isNotEmpty() || motionGraphics.isNotEmpty()) activeModules++
-        if (kineticTexts.isNotEmpty() || audioFx.enabled || overlayLayers.isNotEmpty() || sfxLayers.isNotEmpty()) activeModules++
+        if (kineticTexts.isNotEmpty() || audioFx.enabled || overlayLayers.isNotEmpty() || sfxLayers.isNotEmpty() || maskLayers.isNotEmpty() || audioAutomations.isNotEmpty()) activeModules++
 
         if (activeModules == 0) {
             return SanitizeResult.Failure("No valid effects found in JSON. Copy a prompt card and ask AI for a NeuraDub JSON effect.")

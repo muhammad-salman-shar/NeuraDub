@@ -1182,14 +1182,26 @@ private fun StudioStagePreview(
         }
 
         if (!isAudioOnly) {
+            val depthCutoutsActive = !bypassColorAdjust && (state.activeEffectsPlan?.cutoutReveals?.isNotEmpty() == true)
+            val behindSubjectTexts = if (depthCutoutsActive) {
+                state.textClips.filter { it.zOrder == "behind_subject" }.sortedBy { it.laneIndex }
+            } else {
+                emptyList()
+            }
+            val foregroundTexts = if (depthCutoutsActive) {
+                state.textClips.filter { it.zOrder != "behind_subject" }
+            } else {
+                state.textClips
+            }
             EffectsStageOverlay(
                 effectsPlan = state.activeEffectsPlan,
                 currentTimeMsState = currentTimeMsState,
                 bypassEffects = bypassColorAdjust,
+                behindTextClips = behindSubjectTexts,
                 modifier = Modifier.fillMaxSize()
             )
             TextStageOverlay(
-                textClips = state.textClips,
+                textClips = foregroundTexts,
                 currentTimeMsState = currentTimeMsState,
                 isTextModeActive = isTextToolMode,
                 selectedTextClipId = selectedTextClipId,

@@ -55,6 +55,7 @@ class MasterAudioMixerEngine(private val context: Context) {
     private val segmentsRef = AtomicReference<List<PreparedAudioSegment>>(emptyList())
     private val liveGainMap = ConcurrentHashMap<String, Pair<Float, Boolean>>()
     private val snapshotRef = AtomicReference<EditSnapshot?>(null)
+    private val autoFilterState = AudioAutomationProcessor.FilterState()
 
     @Volatile
     private var audioTrack: AudioTrack? = null
@@ -246,6 +247,7 @@ class MasterAudioMixerEngine(private val context: Context) {
         val safeMs = positionMs.coerceAtLeast(0L)
         startOffsetFrame = ((safeMs / 1000.0) * SAMPLE_RATE).toLong()
         lastWrittenFrame = startOffsetFrame
+        autoFilterState.reset()
     }
 
     fun pause() {
@@ -320,6 +322,8 @@ class MasterAudioMixerEngine(private val context: Context) {
         var smoothDuckGain = currentMasterDuckGain
 
         var voiceEnv = 0f
+        val automations = state?.activeEffectsPlan?.audioAutomations ?: emptyList()
+        var autoEval = AudioAutomationProcessor.EvalPoint()
 
         for (i in 0 until frameCount) {
             val globalFrame = startFrame + i
@@ -362,8 +366,24 @@ class MasterAudioMixerEngine(private val context: Context) {
 
             // Smooth 20ms ramp on masterDuck so muting/unmuting during recording never clicks
             smoothDuckGain += (targetMasterDuck - smoothDuckGain) * 0.004f
-            val sumL = ((bgL * bgGain) + vL) * smoothDuckGain
-            val sumR = ((bgR * bgGain) + vR) * smoothDuckGain
+            var sumL = ((bgL * bgGain) + vL) * smoothDuckGain
+            var sumR = ((bgR * bgGain) + vR) * smoothDuckGain
+
+            if (automations.isNotEmpty()) {
+                if ((i and 63) == 0) {
+                    val tMs = (globalFrame * 1000L) / SAMPLE_RATE.toLong()
+                    autoEval = AudioAutomationProcessor.evaluateAt(automations, tMs)
+                }
+                AudioAutomationProcessor.processStereoSample(
+                    inL = sumL,
+                    inR = sumR,
+                    eval = autoEval,
+                    sampleRate = SAMPLE_RATE,
+                    state = autoFilterState
+                )
+                sumL = autoFilterState.outL
+                sumR = autoFilterState.outR
+            }
 
             val limL = tanh(sumL * 0.92f).coerceIn(-0.99f, 0.99f)
             val limR = tanh(sumR * 0.92f).coerceIn(-0.99f, 0.99f)
