@@ -5,6 +5,11 @@ import com.neurasamu.build.neura_dub.audio.AudioAutomationProcessor
 import com.neurasamu.build.neura_dub.audio.ProceduralSfxSynthesizer
 import com.neurasamu.build.neura_dub.model.EffectsAudioAutomation
 import com.neurasamu.build.neura_dub.model.EffectsVisualItem
+import com.neurasamu.build.neura_dub.media.MakeEffectsCompiler
+import com.neurasamu.build.neura_dub.model.AudioClipItem
+import com.neurasamu.build.neura_dub.model.ClipKind
+import com.neurasamu.build.neura_dub.model.EditSnapshot
+import com.neurasamu.build.neura_dub.model.VideoClipItem
 import com.neurasamu.build.neura_dub.media.EffectsMotionEngine
 import com.neurasamu.build.neura_dub.media.MakeEffectsPrompts
 import com.neurasamu.build.neura_dub.media.MakeEffectsSanitizer
@@ -295,5 +300,173 @@ class MakeEffectsUnitTest {
         for (tok in requiredTokens) {
             assertTrue("Stage 2 prompt must include '$tok'", prompt.contains(tok))
         }
+    }
+
+    @Test
+    fun compilerAppliesTimelineOpsBeforeClampingTextsAndPacksSequentialLanes() {
+        val raw = """
+            {
+              "schema_version": 3,
+              "mode": "replace",
+              "name": "61s Voiceover Photo Captions",
+              "canvas_ops": { "aspect_ratio": "16:9", "background_fill": "solid_color", "bg_color": "#00FF00", "fit_mode": "fit" },
+              "timeline_ops": [
+                { "op": "set_photo_duration", "clip_index": 0, "duration_ms": 61000 }
+              ],
+              "kinetic_texts": [
+                { "id": "c1", "text": "Intro line", "start_ms": 0, "duration_ms": 1300, "alignment": "center", "max_width_ratio": 0.78 },
+                { "id": "c2", "text": "Second line", "start_ms": 1400, "duration_ms": 1250 },
+                { "id": "c3", "text": "Midway at 30s", "start_ms": 30000, "duration_ms": 2500 },
+                { "id": "c4", "text": "Outro at 58s", "start_ms": 58000, "duration_ms": 2500 },
+                { "id": "c5_overlap", "text": "Overlaps c3", "start_ms": 31000, "duration_ms": 1500 }
+              ],
+              "sfx_layers": [
+                { "id": "s1", "asset": "whoosh", "start_ms": 1000, "duration_ms": 500 },
+                { "id": "s2", "asset": "bass_drop", "start_ms": 30000, "duration_ms": 800 },
+                { "id": "s3_overlap", "asset": "impact_hit", "start_ms": 30200, "duration_ms": 600 }
+              ]
+            }
+        """.trimIndent()
+
+        val parsed = MakeEffectsSanitizer.parseAndSanitize(raw) as SanitizeResult.Success
+        val photo2s = VideoClipItem(id = "v0", label = "Photo", durationMs = 2000L, isPhoto = true, width = 1080, height = 1920)
+        val snap = EditSnapshot(videoClips = listOf(photo2s))
+
+        // Deliberately pass OLD pre-op 2000ms totalDurationMs to verify post-op recalculation
+        val summary = MakeEffectsCompiler.compile(
+            current = snap,
+            spec = parsed.spec,
+            rawJson = raw,
+            detectedBeatsMs = emptyList(),
+            totalDurationMs = 2000L,
+            sfxWavPaths = mapOf("s1" to "/tmp/s1.wav", "s2" to "/tmp/s2.wav", "s3_overlap" to "/tmp/s3.wav")
+        )
+
+        val out = summary.updatedSnapshot
+        assertEquals(61_000L, out.videoClips[0].visibleDurationMs())
+        assertEquals("16:9", out.aspectRatio)
+        assertEquals("16_9", out.canvasPresetId)
+        assertEquals("solid_color", out.canvasBgMode)
+        assertEquals(0xFF00FF00L, out.canvasBgColorHex)
+        assertEquals("fit", out.canvasFitMode)
+
+        // Timestamps beyond old 2s must NOT be crushed into 1700-2000ms
+        val byId = out.textClips.associateBy { it.id }
+        assertEquals(30_000L, byId["ai_txt_c3"]!!.startMs)
+        assertEquals(58_000L, byId["ai_txt_c4"]!!.startMs)
+        assertEquals(0.78f, byId["ai_txt_c1"]!!.maxWidthRatio, 0.001f)
+
+        // Sequential non-overlapping captions pack horizontally on Lane 0; only true overlap gets Lane 1
+        assertEquals(0, byId["ai_txt_c1"]!!.laneIndex)
+        assertEquals(0, byId["ai_txt_c2"]!!.laneIndex)
+        assertEquals(0, byId["ai_txt_c3"]!!.laneIndex)
+        assertEquals(0, byId["ai_txt_c4"]!!.laneIndex)
+        assertEquals(1, byId["ai_txt_c5_overlap"]!!.laneIndex)
+
+        // SFX beyond 2s preserved & non-overlapping SFX share Lane 0 while overlap gets Lane 1
+        val sfxById = out.audioClips.associateBy { it.id }
+        assertEquals(30_000L, sfxById["ai_sfx_s2"]!!.startMs)
+        assertEquals(0, sfxById["ai_sfx_s1"]!!.laneIndex)
+        assertEquals(0, sfxById["ai_sfx_s2"]!!.laneIndex)
+        assertEquals(1, sfxById["ai_sfx_s3_overlap"]!!.laneIndex)
+    }
+
+    @Test
+    fun audioOpsSplitDeleteRangeAndSyncPhotoDurationCleanly() {
+        val raw = """
+            {
+              "schema_version": 3,
+              "mode": "replace",
+              "name": "Voiceover Edit",
+              "audio_ops": [
+                { "op": "delete_audio_range", "track_id": "vo_1", "start_ms": 10000, "end_ms": 15000, "ripple": true },
+                { "op": "sync_video_to_audio_duration" }
+              ]
+            }
+        """.trimIndent()
+        val parsed = MakeEffectsSanitizer.parseAndSanitize(raw) as SanitizeResult.Success
+        val snap = EditSnapshot(
+            videoClips = listOf(VideoClipItem(id = "v0", label = "Photo", durationMs = 2000L, isPhoto = true)),
+            audioClips = listOf(
+                AudioClipItem(
+                    id = "vo_1",
+                    kind = ClipKind.RECORD,
+                    title = "VO.wav",
+                    sourcePathOrUri = "/tmp/vo.wav",
+                    startMs = 0L,
+                    durationMs = 60_000L,
+                    laneIndex = 0
+                )
+            )
+        )
+        val summary = MakeEffectsCompiler.compile(
+            current = snap,
+            spec = parsed.spec,
+            rawJson = raw,
+            detectedBeatsMs = emptyList(),
+            totalDurationMs = 2000L
+        )
+        assertEquals(2, summary.updatedSnapshot.audioClips.size)
+        val totalAudioEnd = summary.updatedSnapshot.audioClips.maxOf { it.endMs() }
+        assertTrue("Expected ~55000ms audio end after 5s ripple delete, got $totalAudioEnd", totalAudioEnd in 54_500L..55_500L)
+        assertTrue(
+            "Expected photo synced to ~55000ms, got ${summary.updatedSnapshot.videoClips[0].visibleDurationMs()}",
+            summary.updatedSnapshot.videoClips[0].visibleDurationMs() in 54_500L..55_500L
+        )
+    }
+
+    @Test
+    fun smartFuzzySanitizerRescuesAliasesSecondsAndMisplacedOverlays() {
+        val raw = """
+            {
+              "preset": {
+                "schema_version": 3,
+                "name": "Fuzzy Rescue Test",
+                "timeline_ops": [
+                  { "op": "extend_photo", "clip_index": 0, "duration_sec": 12.5 }
+                ],
+                "visual_effects": [
+                  { "type": "screen_shake", "start_sec": 1.0, "duration_sec": 0.5, "intensity": 60 },
+                  { "type": "smoke", "start_ms": 2000, "duration_ms": 3000, "intensity": 70 },
+                  { "type": "film_grain", "start_ms": 0, "duration_ms": 5000, "intensity": 40 }
+                ],
+                "transitions": [
+                  { "type": "fade", "at_ms": 4000 }
+                ]
+              }
+            }
+        """.trimIndent()
+        val parsed = MakeEffectsSanitizer.parseAndSanitize(raw)
+        assertTrue("Fuzzy JSON should parse cleanly", parsed is SanitizeResult.Success)
+        val ok = parsed as SanitizeResult.Success
+        assertEquals("set_photo_duration", ok.spec.timelineOps[0].op)
+        assertEquals(12_500L, ok.spec.timelineOps[0].durationMs)
+        assertEquals("shake", ok.spec.visualEffects[0].type)
+        assertEquals(1000L, ok.spec.visualEffects[0].startMs)
+        assertEquals(1, ok.spec.overlayLayers.size)
+        assertEquals("smoke", ok.spec.overlayLayers[0].type)
+        assertEquals(1, ok.spec.adjustmentLayers.size)
+        assertEquals("cross_dissolve", ok.spec.transitions[0].type)
+    }
+
+    @Test
+    fun dynamicPromptInjectsLiveCanvasAudioTracksAndSafeZones() {
+        val prompt = MakeEffectsPrompts.buildStage2JsonPrompt(
+            card = MakeEffectsPrompts.PROMPT_CARDS.first(),
+            videoDurationMs = 61_000L,
+            videoWidth = 1920,
+            videoHeight = 1080,
+            clipCount = 1,
+            clipSummary = "[0] Photo start=0ms dur=2000ms",
+            canvasSummary = "Landscape 16:9 (1920x1080) | fit=fill | bg=black",
+            audioSummary = "[0] track_id=vo_99 name="script.wav" start=0ms dur=61000ms end=61000ms",
+            safeZoneSummary = "x in 0.08..0.92, y in 0.08..0.92 | AVOID watermark at x=0.04, y=0.04"
+        )
+        assertTrue(prompt.contains("Landscape 16:9 (1920x1080)"))
+        assertTrue(prompt.contains("track_id=vo_99"))
+        assertTrue(prompt.contains("AVOID watermark"))
+        assertTrue(prompt.contains("canvas_ops"))
+        assertTrue(prompt.contains("audio_ops"))
+        assertTrue(prompt.contains("sync_video_to_audio_duration"))
     }
 }

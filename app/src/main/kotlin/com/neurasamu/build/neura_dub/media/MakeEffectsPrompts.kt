@@ -64,7 +64,7 @@ object MakeEffectsPrompts {
         EffectPromptCard(
             id = "custom_cloner",
             title = "Custom Reference Cloner",
-            styleDirection = "Clone the user's exact reference edit, CapCut template, or anime/dubbing style with surgical precision using NeuraDub v3 JSON — translating only the cuts, bezier speed/camera graphs, per-clip adjustment_layers, masks, blend-mode overlays, cutouts, depth text, muffled audio sweeps, and SFX that genuinely appear in the reference."
+            styleDirection = "Clone the user's exact reference edit, CapCut template, or anime/dubbing style with surgical precision using NeuraDub v3 JSON — translating only the canvas_ops, timeline_ops, audio_ops, bezier speed/camera graphs, per-clip adjustment_layers, masks, blend-mode overlays, cutouts, depth text, muffled audio sweeps, and SFX that genuinely appear in the reference."
         )
     )
 
@@ -79,25 +79,41 @@ object MakeEffectsPrompts {
         videoWidth: Int = 1080,
         videoHeight: Int = 1920,
         clipCount: Int = 1,
-        clipSummary: String = ""
+        clipSummary: String = "",
+        canvasSummary: String = "",
+        audioSummary: String = "",
+        safeZoneSummary: String = ""
     ): String {
         val safeDurMs = videoDurationMs.coerceAtLeast(1000L)
         val durLabel = formatDurationLabel(safeDurMs)
-        val orientation = if (videoHeight >= videoWidth) "Vertical ($videoWidth x $videoHeight)" else "Landscape ($videoWidth x $videoHeight)"
-        val clipBreakdownLine = if (clipSummary.isNotBlank()) "- Clip Breakdown: $clipSummary\n" else ""
+        val orientation = if (canvasSummary.isNotBlank()) {
+            canvasSummary
+        } else if (videoHeight >= videoWidth) {
+            "Vertical ($videoWidth x $videoHeight)"
+        } else {
+            "Landscape ($videoWidth x $videoHeight)"
+        }
+        val clipBreakdownLine = if (clipSummary.isNotBlank()) "- Video Clips: $clipSummary\n" else ""
+        val audioBreakdownLine = if (audioSummary.isNotBlank()) "- Imported Audio Tracks: $audioSummary\n" else "- Imported Audio Tracks: None\n"
+        val safeZoneLine = if (safeZoneSummary.isNotBlank()) {
+            "- Safe Text Zone: $safeZoneSummary\n"
+        } else {
+            "- Safe Text Zone: x in 0.08..0.92, y in 0.08..0.92 (use max_width_ratio 0.72..0.88 for clean word-wrap)\n"
+        }
 
         return """You are a Senior Video Editor AI generating a surgical JSON preset for the NeuraDub Android Video Engine (schema_version: 3).
 
-USER TIMELINE CONTEXT:
-- Current Timeline Length: $durLabel ($safeDurMs ms)
-- Resolution: $orientation
-- Video Clips on Timeline: $clipCount
-$clipBreakdownLine
+LIVE REAL-TIME PROJECT CONTEXT (EXACT STATE RIGHT NOW):
+- Effective Timeline Span: $durLabel ($safeDurMs ms)
+- Active Canvas & Resolution: $orientation
+- Video Clip Count: $clipCount
+${clipBreakdownLine}${audioBreakdownLine}${safeZoneLine}- AI FULL-CONTROL CONFIRMED: You HAVE direct control over `canvas_ops` (aspect ratio, green screen/solid color bg, fit/fill/crop), `timeline_ops` (extend photo up to 600s, split, trim, delete_range_ms), `audio_ops` (split/trim/delete_audio_range/shift/sync_video_to_audio_duration), and full-timeline `kinetic_texts` (sequential captions auto-packed on Lane 0) & `sfx_layers` (all timestamps are evaluated AFTER timeline_ops & audio_ops).
+
 GOAL STYLE: ${card.title}
 DIRECTION: ${card.styleDirection}
 
 STRICT RESTRAINT & PACING RULES (CRITICAL):
-1. NO FORCED LENGTH LOCK: If the user shares a reference video with a natural length different from $durLabel, suggest the reference's natural clip durations via `timeline_ops` first (and only compress into $durLabel if the user explicitly asks to keep their current length).
+1. NO FORCED LENGTH LOCK: If an imported voiceover/audio track is longer than the photo/video clip, use `audio_ops: [{"op": "sync_video_to_audio_duration"}]` or `timeline_ops: [{"op": "set_photo_duration", "clip_index": 0, "duration_ms": ...}]` FIRST — all text, SFX, and FX timestamps will automatically resolve against the NEW extended duration.
 2. STRICT RESTRAINT: NEVER hallucinate or spam extra effects, cutouts, overlays, masks, or text that do NOT appear in the reference/request. Keep unused JSON arrays completely empty `[]`.
 3. MULTI-PASS READY: Support `"mode": "replace"` (fresh edit), `"mode": "merge"` (stack new layers on top without breaking previous passes), or `"mode": "patch"` (update/remove specific items using `"id"` and `"delete_ids"`).
 4. ENGINE CALIBRATION: Visual effect intensities (0..100): 25-35 = subtle/clean, 50-65 = punchy/pro, 80-95 = extreme/heavy.
@@ -110,8 +126,14 @@ NEURADUB ENGINE JSON SCHEMA (v3):
   "delete_ids": [],
   "name": "Preset Name",
   "smooth_slow_mo": false,
+  "canvas_ops": { "aspect_ratio": "16:9", "background_fill": "black", "bg_color": "#000000", "fit_mode": "fill" },
   "timeline_ops": [
-    { "op": "set_photo_duration", "clip_index": 0, "duration_ms": 1200 }
+    { "op": "set_photo_duration", "clip_index": 0, "duration_ms": 1200 },
+    { "op": "delete_range_ms", "start_ms": 4000, "end_ms": 4800 }
+  ],
+  "audio_ops": [
+    { "op": "sync_video_to_audio_duration" },
+    { "op": "delete_audio_range", "clip_index": 0, "start_ms": 5000, "end_ms": 5600, "ripple": true }
   ],
   "cuts": [{ "timestamp_ms": 1500 }],
   "speed_ramps": [
@@ -148,7 +170,7 @@ NEURADUB ENGINE JSON SCHEMA (v3):
   "cutout_reveals": [],
   "motion_graphics": [],
   "kinetic_texts": [
-    { "id": "txt_0", "text": "HOOK LINE", "start_ms": 300, "duration_ms": 1600, "beat_index": -1, "x": 0.5, "y": 0.78, "font": "bold", "size": 28, "color": "#FFFFFF", "border_color": "#000000", "anim_in": "pop", "anim_out": "fade", "z_order": "front" }
+    { "id": "txt_0", "text": "HOOK LINE", "start_ms": 300, "duration_ms": 1600, "beat_index": -1, "x": 0.5, "y": 0.80, "max_width_ratio": 0.82, "alignment": "center", "font": "bold", "size": 28, "color": "#FFFFFF", "border_color": "#000000", "anim_in": "pop", "anim_out": "fade", "z_order": "front" }
   ],
   "sfx_layers": [
     { "id": "sfx_0", "asset": "whoosh", "start_ms": 1350, "duration_ms": 550, "volume": 0.85, "pitch": 0, "beat_index": -1 }
@@ -164,6 +186,9 @@ NEURADUB ENGINE JSON SCHEMA (v3):
 
 SUPPORTED TOKENS (v3 FULL ENGINE):
 - mode: replace, merge, patch (with unique "id" on items & optional "delete_ids": ["id1"])
+- canvas_ops: aspect_ratio (16:9|9:16|1:1|4:5|3:4|4:3|2.35:1|original), background_fill (solid_color|blur|black), bg_color (#RRGGBB e.g. #00FF00), fit_mode (fit|fill|crop)
+- timeline_ops.op: set_photo_duration, apply_all_photo_duration, trim_clip, split_at_ms, delete_clip_index, delete_range_ms, duplicate_clip_index, reorder_clips, set_clip_speed, set_clip_transition, apply_all_transitions, set_clip_volume
+- audio_ops.op: split_audio_at_ms, trim_audio, delete_audio_range, shift_audio_start_ms, set_audio_volume, set_audio_speed, sync_video_to_audio_duration
 - easing: linear, ease_in, ease_out, ease_in_out, bounce, elastic, expo_out, expo_in, snappy, whip, overshoot (OR custom "cubic_bezier": [x1, y1, x2, y2])
 - combo_animations.type: slide, slide_left, slide_right, swing, zoom_burst, shake_in, spin, pop
 - visual_effects.type: shake (x_amp, y_amp), rotational_shake, flash, strobe, defocus, blur_in, blur_out, invert_flash, ghost_echo, stretch_reveal, crt_bars, toon_shade, motion_blur (angle_deg), radial_blur, rgb_split (rgb_offset), glitch (slice_size, rgb_offset), bloom, lens_flare, vhs, ripple, embers, dust, rain, snow, halftone, starfield, red_light_leak
@@ -176,7 +201,7 @@ SUPPORTED TOKENS (v3 FULL ENGINE):
 - motion_graphics.type: dashed_ring, light_ribbon, shockwave_ring, viewfinder_frame, glow_rays
 - collage_layers.anim_in: blur_in, pop, slide_left, slide_right, slide_up
 - color_grade.preset: original, vivid, anime, cinematic, warm, cool, moody, golden, noir
-- kinetic_texts.font: bold, sans, serif, condensed, mono, display | z_order: front, behind_subject
+- kinetic_texts.font: bold, sans, serif, condensed, mono, display | alignment: left, center, right | max_width_ratio: 0.30..0.95 | z_order: front, behind_subject
 - kinetic_texts.anim_in/out: none, fade, pop, slide_left, slide_right, slide_up, slide_down, typewriter
 - ranges: intensity 0..100, color sliders -100..100, speed 0.20..4.0, scale 0.5..2.6"""
     }
@@ -187,31 +212,36 @@ SUPPORTED TOKENS (v3 FULL ENGINE):
         videoHeight: Int = 1920,
         clipCount: Int = 1,
         clipSummary: String = "",
-        beatSummary: String = ""
+        beatSummary: String = "",
+        canvasSummary: String = "",
+        audioSummary: String = "",
+        safeZoneSummary: String = ""
     ): String {
         val safeDurMs = videoDurationMs.coerceAtLeast(1000L)
         val durLabel = formatDurationLabel(safeDurMs)
-        val orientation = if (videoHeight >= videoWidth) "Vertical ($videoWidth x $videoHeight)" else "Landscape ($videoWidth x $videoHeight)"
-        val clipLine = if (clipSummary.isNotBlank()) "- User Clips Now: $clipSummary\n" else ""
+        val orientation = if (canvasSummary.isNotBlank()) canvasSummary else if (videoHeight >= videoWidth) "Vertical ($videoWidth x $videoHeight)" else "Landscape ($videoWidth x $videoHeight)"
+        val clipLine = if (clipSummary.isNotBlank()) "- Video Clips Now: $clipSummary\n" else ""
+        val audioLine = if (audioSummary.isNotBlank()) "- Imported Audio Tracks: $audioSummary\n" else "- Imported Audio Tracks: None\n"
+        val safeLine = if (safeZoneSummary.isNotBlank()) "- Safe Text Zone: $safeZoneSummary\n" else ""
         val beatLine = if (beatSummary.isNotBlank()) "- Audio Beat Map: $beatSummary\n" else ""
 
         return """You are a Senior Video Edit Analyst (Stage 1 of 2 — NeuraDub v3).
-Watch the reference video carefully and inspect the user's current timeline info below.
-Do NOT output JSON yet. Do NOT force the reference into the user's current length unless asked — suggest the reference's natural length & clip durations first.
+Watch the reference video carefully and inspect the user's LIVE project state below.
+Do NOT output JSON yet. Do NOT force the reference into the user's current photo/clip length — you have full `canvas_ops`, `timeline_ops`, and `audio_ops` control (including `sync_video_to_audio_duration`).
 STRICT RESTRAINT: Only list effects, overlays, masks, cutouts, SFX, audio sweeps, and text that ACTUALLY appear in the reference.
 
 Output a crisp **EDIT BLUEPRINT**:
-1. **Beat & Rhythm Map**: Exact beat/drop timestamps (ms) and where cuts/impacts hit (align with Detected Audio Beats if provided).
-2. **Clip, Speed & Bezier Graph Plan**: Natural clip/photo durations (0.1s-120s), trims, speed ramps with exact cubic_bezier velocity/zoom curves.
-3. **Per-Clip Color, Masks & Cutouts**: Which clips need adjustment_layers (e.g. bw/bw_red/cinematic), subject_fx_layers, parametric mask_layers (circle/rect/linear/split), or cutout_reveals + behind_subject 3D depth text.
-4. **Parameterized Shaders, Overlays & Audio**: Exact directional motion_blur angles, X/Y shake amps, glitch slice_size, blend-mode overlay_layers (screen/add/overlay/multiply/difference), offline sfx_layers (whoosh/riser/bass_drop/hit/glitch_zap), and lowpass_sweep muffled audio buildups.
-5. **Multi-Pass Plan**: Suggest whether to apply in 1 pass or clean Multi-Pass (Pass 1: Structure/Timing/Bezier, Pass 2: Color/Masks/Cutouts, Pass 3: Shaders/Overlays/Text/SFX).
+1. **Canvas, Audio & Rhythm Map**: Target aspect ratio/bg/fit (`canvas_ops`), voiceover trims/pause cuts (`audio_ops`), and beat/drop timestamps (ms).
+2. **Clip, Speed & Bezier Graph Plan**: Natural clip/photo durations (0.1s-600s), trims, `delete_range_ms`, speed ramps with cubic_bezier curves.
+3. **Per-Clip Color, Masks & Cutouts**: Which clips need `adjustment_layers`, `subject_fx_layers`, parametric `mask_layers`, or `cutout_reveals` + `behind_subject` 3D depth text.
+4. **Parameterized Shaders, Overlays, Captions & Audio**: Directional `motion_blur` angles, X/Y shake amps, glitch `slice_size`, blend-mode `overlay_layers`, sequential Lane-0 `kinetic_texts` (with `max_width_ratio`), offline `sfx_layers`, and `lowpass_sweep` muffled buildups.
+5. **Multi-Pass Plan**: Suggest whether to apply in 1 pass or clean Multi-Pass (Pass 1: Canvas/Timeline/Audio/Timing, Pass 2: Color/Masks/Cutouts, Pass 3: Shaders/Overlays/Text/SFX).
 
-USER PROJECT CONTEXT:
-- Current Timeline Length: $durLabel ($safeDurMs ms)
-- Canvas: $orientation
+LIVE REAL-TIME PROJECT CONTEXT:
+- Effective Timeline Span: $durLabel ($safeDurMs ms)
+- Active Canvas: $orientation
 - Clip Count: $clipCount
-${clipLine}${beatLine}
+${clipLine}${audioLine}${safeLine}${beatLine}
 After giving this Blueprint, tell the user: 'Ready for Stage 2 — copy Prompt 2 to generate the NeuraDub v3 JSON edit.'""".trimIndent()
     }
 
@@ -222,7 +252,10 @@ After giving this Blueprint, tell the user: 'Ready for Stage 2 — copy Prompt 2
         videoHeight: Int = 1920,
         clipCount: Int = 1,
         clipSummary: String = "",
-        beatSummary: String = ""
+        beatSummary: String = "",
+        canvasSummary: String = "",
+        audioSummary: String = "",
+        safeZoneSummary: String = ""
     ): String {
         val basePrompt = buildMasterPrompt(
             card = card,
@@ -230,7 +263,10 @@ After giving this Blueprint, tell the user: 'Ready for Stage 2 — copy Prompt 2
             videoWidth = videoWidth,
             videoHeight = videoHeight,
             clipCount = clipCount,
-            clipSummary = clipSummary
+            clipSummary = clipSummary,
+            canvasSummary = canvasSummary,
+            audioSummary = audioSummary,
+            safeZoneSummary = safeZoneSummary
         )
         val registryBlock = CapabilityRegistry.buildRegistryPromptBlock()
         val beatBlock = if (beatSummary.isNotBlank()) {
@@ -245,10 +281,10 @@ $registryBlock
 
 ZERO-TOUCH FULL CONTROL & MULTI-PASS REQUIREMENT:
 - Set "schema_version": 3 and "mode": "replace" (or "merge" / "patch" if building on an existing pass).
-- Use "timeline_ops" to set exact photo durations (0.1s-120s), trims, splits, speed, order, and transitions so the user does NOT have to touch the timeline.
-- Use "adjustment_layers", "subject_fx_layers", and "mask_layers" (with "clip_index" or "start_ms"/"duration_ms") for per-clip color, subject FX, and feathered masks.
-- Use "cubic_bezier": [x1, y1, x2, y2] on speed_ramps, camera_keyframes, and audio_automation for authentic CapCut graph physics.
-- Use parameterized "visual_effects" (angle_deg, x_amp, y_amp, slice_size, rgb_offset), blend-mode "overlay_layers", "z_order": "behind_subject" depth text, "sfx_layers", and "audio_automation" (lowpass_sweep) ONLY where they genuinely match the reference.
+- Use "canvas_ops" for aspect ratio, solid color/green-screen bg, or fit/fill/crop framing.
+- Use "timeline_ops" (up to 600s photo duration, trims, splits, delete_range_ms) and "audio_ops" (split/trim/delete_audio_range/shift/sync_video_to_audio_duration) FIRST — timestamps of texts, SFX, and effects resolve against the NEW duration automatically.
+- Sequential non-overlapping "kinetic_texts" pack horizontally on Lane 0 automatically; always set "max_width_ratio" (0.72..0.88) and stay inside the Safe Text Zone.
+- Use "adjustment_layers", "subject_fx_layers", "mask_layers", "cubic_bezier", parameterized "visual_effects", blend-mode "overlay_layers", "sfx_layers", and "audio_automation" ONLY where they genuinely match the reference.
 - Leave unused arrays empty []. Return ONE valid JSON object inside ```json ... ```.""".trimIndent()
     }
 }

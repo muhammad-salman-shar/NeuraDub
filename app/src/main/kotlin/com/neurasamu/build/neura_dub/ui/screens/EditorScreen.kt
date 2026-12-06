@@ -762,19 +762,61 @@ fun EditorScreen(
                     project.editState.activeEffectsPlan
                 )
             }
+            val liveVideoClips = project.effectiveVideoClips()
+            val liveAudioClips = project.editState.audioClips
+            val liveVideoDurMs = liveVideoClips.sumOf { it.visibleDurationMs() }
+            val liveAudioMaxEndMs = liveAudioClips.maxOfOrNull { it.endMs() } ?: 0L
+            val liveEffectiveDurMs = maxOf(liveVideoDurMs, liveAudioMaxEndMs, project.durationMs, 1000L)
+            val firstW = liveVideoClips.firstOrNull()?.width ?: 1080
+            val firstH = liveVideoClips.firstOrNull()?.height ?: 1920
+            val (liveCanvasW, liveCanvasH, liveCanvasOrient) = when (project.editState.aspectRatio) {
+                "16:9" -> Triple(1920, 1080, "Landscape 16:9")
+                "9:16" -> Triple(1080, 1920, "Vertical 9:16")
+                "1:1" -> Triple(1080, 1080, "Square 1:1")
+                "4:5" -> Triple(1080, 1350, "Portrait 4:5")
+                "3:4" -> Triple(1080, 1440, "Portrait 3:4")
+                "4:3" -> Triple(1440, 1080, "Landscape 4:3")
+                "2.35:1" -> Triple(1920, 816, "Cinematic 2.35:1")
+                else -> Triple(firstW, firstH, if (firstW >= firstH) "Landscape (${project.editState.aspectRatio})" else "Vertical (${project.editState.aspectRatio})")
+            }
+            val liveBgLabel = if (project.editState.canvasBgMode == "solid_color") {
+                String.format(java.util.Locale.US, "solid_color #%06X", project.editState.canvasBgColorHex and 0xFFFFFFL)
+            } else {
+                project.editState.canvasBgMode
+            }
+            val liveCanvasSummary = "$liveCanvasOrient (${liveCanvasW}x${liveCanvasH}) | fit=${project.editState.canvasFitMode} | bg=$liveBgLabel"
+            var clipCursorMs = 0L
+            val liveClipSummary = liveVideoClips.mapIndexed { i, c ->
+                val kind = if (c.isPhoto) "Photo" else "Video"
+                val vis = c.visibleDurationMs()
+                val startAt = clipCursorMs
+                clipCursorMs += vis
+                val spd = String.format(java.util.Locale.US, "%.2fx", c.speed)
+                "[$i] $kind start=${startAt}ms dur=${vis}ms speed=$spd (${c.width}x${c.height})"
+            }.joinToString("; ")
+            val liveAudioSummary = liveAudioClips.mapIndexed { i, a ->
+                val eff = a.effectiveDurationMs()
+                "[$i] track_id=${a.id} name=\"${a.title}\" start=${a.startMs}ms dur=${eff}ms end=${a.endMs()}ms vol=${(a.volume * 100).toInt()}%"
+            }.joinToString("; ")
+            val liveSafeZoneSummary = buildString {
+                append("x in 0.08..0.92, y in 0.08..0.92, use max_width_ratio 0.72..0.88")
+                if (project.editState.watermarkEnabled) {
+                    val wx = String.format(java.util.Locale.US, "%.2f", project.editState.watermarkX)
+                    val wy = String.format(java.util.Locale.US, "%.2f", project.editState.watermarkY)
+                    append(" | AVOID watermark at x=$wx, y=$wy")
+                }
+            }
             MakeEffectsBottomSheetContent(
                 activeEffectsName = project.editState.activeEffectsName,
-                videoDurationMs = project.effectiveVideoClips().sumOf { it.visibleDurationMs() }.coerceAtLeast(project.durationMs.coerceAtLeast(1000L)),
-                videoWidth = project.effectiveVideoClips().firstOrNull()?.width ?: 1080,
-                videoHeight = project.effectiveVideoClips().firstOrNull()?.height ?: 1920,
-                clipCount = project.effectiveVideoClips().size.coerceAtLeast(1),
-                clipSummary = project.effectiveVideoClips().mapIndexed { i, c ->
-                    val kind = if (c.isPhoto) "Photo" else "Video"
-                    val sec = String.format(java.util.Locale.US, "%.1fs", c.visibleDurationMs() / 1000f)
-                    val spd = String.format(java.util.Locale.US, "%.2fx", c.speed)
-                    "#${i + 1} $kind ($sec, $spd)"
-                }.joinToString(", "),
+                videoDurationMs = liveEffectiveDurMs,
+                videoWidth = liveCanvasW,
+                videoHeight = liveCanvasH,
+                clipCount = liveVideoClips.size.coerceAtLeast(1),
+                clipSummary = liveClipSummary,
                 beatSummary = liveBeatSummary,
+                canvasSummary = liveCanvasSummary,
+                audioSummary = liveAudioSummary,
+                safeZoneSummary = liveSafeZoneSummary,
                 currentPlanJson = livePlanJson,
                 initialJsonCode = project.editState.activeEffectsJson,
                 savedPresets = savedEffectsPresets,

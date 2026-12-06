@@ -87,6 +87,9 @@ fun MakeEffectsBottomSheetContent(
     clipCount: Int = 1,
     clipSummary: String = "",
     beatSummary: String = "",
+    canvasSummary: String = "",
+    audioSummary: String = "",
+    safeZoneSummary: String = "",
     currentPlanJson: String = "",
     initialJsonCode: String,
     savedPresets: List<SavedEffectsPreset>,
@@ -326,7 +329,10 @@ fun MakeEffectsBottomSheetContent(
                                 videoHeight = videoHeight,
                                 clipCount = clipCount,
                                 clipSummary = clipSummary,
-                                beatSummary = beatSummary
+                                beatSummary = beatSummary,
+                                canvasSummary = canvasSummary,
+                                audioSummary = audioSummary,
+                                safeZoneSummary = safeZoneSummary
                             )
                             clipboard.setText(AnnotatedString(p1))
                             copiedPromptId = "stage1_analyze"
@@ -357,7 +363,10 @@ fun MakeEffectsBottomSheetContent(
                                 videoHeight = videoHeight,
                                 clipCount = clipCount,
                                 clipSummary = clipSummary,
-                                beatSummary = beatSummary
+                                beatSummary = beatSummary,
+                                canvasSummary = canvasSummary,
+                                audioSummary = audioSummary,
+                                safeZoneSummary = safeZoneSummary
                             )
                             clipboard.setText(AnnotatedString(p2))
                             copiedPromptId = "stage2_json"
@@ -434,7 +443,10 @@ fun MakeEffectsBottomSheetContent(
                                         videoHeight = videoHeight,
                                         clipCount = clipCount,
                                         clipSummary = clipSummary,
-                                        beatSummary = beatSummary
+                                        beatSummary = beatSummary,
+                                        canvasSummary = canvasSummary,
+                                        audioSummary = audioSummary,
+                                        safeZoneSummary = safeZoneSummary
                                     )
                                     clipboard.setText(AnnotatedString(fullPrompt))
                                     copiedPromptId = card.id
