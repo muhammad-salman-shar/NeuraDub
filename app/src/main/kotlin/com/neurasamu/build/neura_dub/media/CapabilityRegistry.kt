@@ -24,11 +24,25 @@ object CapabilityRegistry {
             parameters = "mode (replace|merge|patch), delete_ids ([id1, id2]), id (string on every effect/keyframe/layer/text)"
         ),
         CapabilitySpec(
+            id = "canvas_ops",
+            family = "Canvas Aspect Ratio, Background Fill & Fit Mode",
+            jsonKey = "canvas_ops",
+            summary = "Control stage aspect_ratio (16:9, 9:16, 1:1, 4:5, 2.35:1, original), background_fill (solid_color with bg_color hex e.g. #00FF00 green screen, blur, black), and clip fit_mode (fit, fill, crop)",
+            parameters = "aspect_ratio, background_fill (solid_color|blur|black), bg_color (#RRGGBB), fit_mode (fit|fill|crop)"
+        ),
+        CapabilitySpec(
             id = "timeline_ops",
-            family = "Timeline & Clip Control",
+            family = "Timeline & Clip Control (Executed FIRST before timestamp clamping)",
             jsonKey = "timeline_ops",
-            summary = "Full clip control: set_photo_duration, apply_all_photo_duration, trim_clip, split_at_ms, delete_clip_index, duplicate_clip_index, reorder_clips, set_clip_speed, set_clip_transition, apply_all_transitions, set_clip_volume",
-            parameters = "op, clip_index, to_index, duration_ms (100-120000), start_ratio, end_ratio, at_ms, speed (0.1-4.0), transition_type, transition_ms, volume, muted"
+            summary = "Full clip control: set_photo_duration (up to 600s), apply_all_photo_duration, trim_clip, split_at_ms, delete_clip_index, delete_range_ms (cut out start_ms..end_ms cleanly), duplicate_clip_index, reorder_clips, set_clip_speed, set_clip_transition, apply_all_transitions, set_clip_volume",
+            parameters = "op, clip_index, to_index, duration_ms (100-600000), start_ratio, end_ratio, at_ms, start_ms, end_ms, speed (0.1-4.0), transition_type, transition_ms, volume, muted"
+        ),
+        CapabilitySpec(
+            id = "audio_ops",
+            family = "Imported Audio & Voiceover Track Control",
+            jsonKey = "audio_ops",
+            summary = "Direct editing of imported voiceover/music tracks: split_audio_at_ms, trim_audio, delete_audio_range (cut pauses/bad words with optional ripple=true), shift_audio_start_ms, set_audio_volume, set_audio_speed, sync_video_to_audio_duration (auto-extend photo to voiceover length)",
+            parameters = "op, track_id, clip_index, at_ms, start_ms, end_ms, delta_ms, start_ratio, end_ratio, volume (0..4), muted, speed (0.25..4), ripple (bool)"
         ),
         CapabilitySpec(
             id = "adjustment_layers",
@@ -130,10 +144,10 @@ object CapabilityRegistry {
         ),
         CapabilitySpec(
             id = "kinetic_text",
-            family = "Text, Captions & 3D Depth Text (Behind Subject)",
+            family = "Text, Captions & 3D Depth Text (Single-Lane Auto-Packed)",
             jsonKey = "kinetic_texts",
-            summary = "Timed animated captions/titles with font style, color, stroke, entrance motion, and z_order='behind_subject' to place 3D depth text behind AI subject cutouts",
-            parameters = "id, text, start_ms, duration_ms, pos_x, pos_y, font_id, font_size_sp, text_color_hex, anim_in, anim_out, z_order (front|behind_subject)"
+            summary = "Timed animated captions/titles (up to 120 sequential captions packed on Lane 0) with auto word-wrap max_width_ratio (0.30..0.95), alignment (left|center|right), safe-zone clamping (0.08..0.92), and z_order='behind_subject'",
+            parameters = "id, text, start_ms, duration_ms (or end_ms), x (0.08..0.92), y (0.08..0.92), max_width_ratio (0.30..0.95), alignment (left|center|right), font, size, color, border_color, anim_in, anim_out, z_order (front|behind_subject)"
         )
     )
 

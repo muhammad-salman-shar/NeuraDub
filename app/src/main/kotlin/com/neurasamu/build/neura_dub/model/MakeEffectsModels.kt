@@ -196,6 +196,8 @@ data class EffectsKineticTextSpec(
     val borderWidthDp: Float = 2.8f,
     val labelBgColorHex: Long = 0x00000000,
     val shadowEnabled: Boolean = true,
+    val alignment: Int = 1,
+    val maxWidthRatio: Float = 0.88f,
     val animIn: String = "pop",
     val animOut: String = "fade",
     val zOrder: String = "front"
@@ -326,11 +328,40 @@ data class EffectsTimelineOp(
     val startRatio: Float = 0f,
     val endRatio: Float = 1f,
     val atMs: Long = 0L,
+    val startMs: Long = 0L,
+    val endMs: Long = 0L,
     val speed: Float = 1.0f,
     val transitionType: String = "none",
     val transitionMs: Long = 350L,
     val volume: Float = 1.0f,
     val muted: Boolean = false
+)
+
+@Serializable
+data class EffectsCanvasOps(
+    val enabled: Boolean = false,
+    val aspectRatio: String = "",
+    val bgMode: String = "",
+    val bgColorHex: Long = 0xFF000000,
+    val hasBgColor: Boolean = false,
+    val fitMode: String = ""
+)
+
+@Serializable
+data class EffectsAudioOp(
+    val op: String = "set_audio_volume",
+    val trackId: String = "",
+    val clipIndex: Int = 0,
+    val atMs: Long = 0L,
+    val startMs: Long = 0L,
+    val endMs: Long = 0L,
+    val deltaMs: Long = 0L,
+    val startRatio: Float = -1f,
+    val endRatio: Float = -1f,
+    val volume: Float = 1.0f,
+    val muted: Boolean = false,
+    val speed: Float = 1.0f,
+    val ripple: Boolean = true
 )
 
 @Serializable
@@ -340,7 +371,9 @@ data class MakeEffectsSpec(
     val deleteIds: List<String> = emptyList(),
     val name: String = "Custom AI Effect",
     val smoothSlowMo: Boolean = false,
+    val canvasOps: EffectsCanvasOps = EffectsCanvasOps(),
     val timelineOps: List<EffectsTimelineOp> = emptyList(),
+    val audioOps: List<EffectsAudioOp> = emptyList(),
     val cuts: List<EffectsCutAction> = emptyList(),
     val speedRamps: List<EffectsSpeedRampPoint> = emptyList(),
     val freezeFrames: List<EffectsFreezeFrame> = emptyList(),

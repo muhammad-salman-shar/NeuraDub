@@ -28,7 +28,10 @@ data class EffectsCompileSummary(
     val addedTextCount: Int,
     val totalFxCount: Int,
     val appliedTimelineOps: Int = 0,
-    val addedSfxCount: Int = 0
+    val addedSfxCount: Int = 0,
+    val appliedAudioOps: Int = 0,
+    val appliedCanvasOps: Boolean = false,
+    val effectiveTotalDurationMs: Long = 1000L
 )
 
 object MakeEffectsCompiler {
@@ -43,11 +46,51 @@ object MakeEffectsCompiler {
         cutoutImagePaths: Map<String, String> = emptyMap(),
         sfxWavPaths: Map<String, String> = emptyMap()
     ): EffectsCompileSummary {
-        val safeTotal = totalDurationMs.coerceAtLeast(1000L)
         var next = current
 
         // ------------------------------------------------------------------
-        // MODULE 0: Full-Control Timeline Commander (Zero-Touch AI Ops)
+        // MODULE 0A: Canvas Operations (Aspect Ratio, Background Fill, Fit/Fill/Crop)
+        // ------------------------------------------------------------------
+        var appliedCanvasOps = false
+        if (spec.canvasOps.enabled) {
+            val co = spec.canvasOps
+            var nextAr = next.aspectRatio
+            var nextPreset = next.canvasPresetId
+            if (co.aspectRatio.isNotEmpty()) {
+                val (presetId, label) = mapAspectRatioToPreset(co.aspectRatio)
+                nextPreset = presetId
+                nextAr = label
+                appliedCanvasOps = true
+            }
+            var nextBgMode = next.canvasBgMode
+            var nextBgColor = next.canvasBgColorHex
+            if (co.bgMode.isNotEmpty()) {
+                nextBgMode = co.bgMode
+                appliedCanvasOps = true
+            }
+            if (co.hasBgColor) {
+                nextBgColor = co.bgColorHex
+                if (nextBgMode != "solid_color") nextBgMode = "solid_color"
+                appliedCanvasOps = true
+            }
+            var nextFitMode = next.canvasFitMode
+            if (co.fitMode.isNotEmpty()) {
+                nextFitMode = co.fitMode
+                appliedCanvasOps = true
+            }
+            if (appliedCanvasOps) {
+                next = next.copy(
+                    aspectRatio = nextAr,
+                    canvasPresetId = nextPreset,
+                    canvasBgMode = nextBgMode,
+                    canvasBgColorHex = nextBgColor,
+                    canvasFitMode = nextFitMode
+                )
+            }
+        }
+
+        // ------------------------------------------------------------------
+        // MODULE 0B: Full-Control Timeline Commander (Runs BEFORE duration lock!)
         // ------------------------------------------------------------------
         var appliedTimelineOps = 0
         if (spec.timelineOps.isNotEmpty() && next.videoClips.isNotEmpty()) {
@@ -56,7 +99,7 @@ object MakeEffectsCompiler {
                 when (op.op) {
                     "set_photo_duration" -> {
                         if (op.clipIndex in clips.indices && clips[op.clipIndex].isPhoto) {
-                            val dur = op.durationMs.coerceIn(100L, 120_000L)
+                            val dur = op.durationMs.coerceIn(100L, 600_000L)
                             clips[op.clipIndex] = clips[op.clipIndex].copy(
                                 durationMs = dur,
                                 trimStartRatio = 0f,
@@ -68,7 +111,7 @@ object MakeEffectsCompiler {
                         }
                     }
                     "apply_all_photo_duration" -> {
-                        val dur = op.durationMs.coerceIn(100L, 120_000L)
+                        val dur = op.durationMs.coerceIn(100L, 600_000L)
                         var touched = false
                         for (i in clips.indices) {
                             if (clips[i].isPhoto) {
@@ -104,6 +147,17 @@ object MakeEffectsCompiler {
                         if (clips.size > 1 && op.clipIndex in clips.indices) {
                             clips.removeAt(op.clipIndex)
                             appliedTimelineOps++
+                        }
+                    }
+                    "delete_range_ms" -> {
+                        val rangeStart = op.startMs.coerceAtLeast(0L)
+                        val rangeEnd = op.endMs.coerceAtLeast(0L)
+                        if (rangeEnd > rangeStart + 100L) {
+                            val res = deleteVideoRangeMs(clips, rangeStart, rangeEnd)
+                            if (res != null) {
+                                clips = res.toMutableList()
+                                appliedTimelineOps++
+                            }
                         }
                     }
                     "duplicate_clip_index" -> {
@@ -166,6 +220,19 @@ object MakeEffectsCompiler {
         }
 
         // ------------------------------------------------------------------
+        // MODULE 0C: Audio Track Operations (Split, Trim, Delete Range, Shift, Volume, Speed, Sync Video)
+        // ------------------------------------------------------------------
+        var appliedAudioOps = 0
+        if (spec.audioOps.isNotEmpty()) {
+            val (updatedAfterAudio, audioOpCount) = applyAudioOps(next, spec.audioOps)
+            next = updatedAfterAudio
+            appliedAudioOps = audioOpCount
+        }
+
+        // CRITICAL FIX: Recalculate true timeline duration AFTER timeline_ops & audio_ops!
+        var safeTotal = computeEffectiveDurationMs(next, totalDurationMs)
+
+        // ------------------------------------------------------------------
         // MODULE 1: Cuts / Splits & Speed Ramps + Smooth Slow-Mo
         // ------------------------------------------------------------------
         val cutPoints = mutableListOf<Long>()
@@ -222,6 +289,9 @@ object MakeEffectsCompiler {
                 smoothSlowMoEnabled = true
             )
         }
+
+        // Refresh true timeline duration after cuts & speed ramps before compiling texts, SFX & effects
+        safeTotal = computeEffectiveDurationMs(next, safeTotal)
 
         // ------------------------------------------------------------------
         // MODULE 2, 3, 4 & 6: Expand Beat-Synced Impacts + Collage + Cutout + Motion Graphics
@@ -362,29 +432,51 @@ object MakeEffectsCompiler {
             )
         }
 
+        val prevPlan = current.activeEffectsPlan
+        val isMultiPass = (spec.mode == "merge" || spec.mode == "patch") && prevPlan != null
+        val delSet = spec.deleteIds.toSet()
+
         // ------------------------------------------------------------------
-        // MODULE 7A: Kinetic Texts -> Real Editable TextClipItems
+        // MODULE 7A: Kinetic Texts -> Real Editable TextClipItems (Single-Lane Horizontal Packing)
         // ------------------------------------------------------------------
         var addedTexts = 0
-        if (spec.kineticTexts.isNotEmpty()) {
-            val mergedTexts = next.textClips.toMutableList()
-            for (kt in spec.kineticTexts) {
-                val resolvedStart = if (kt.syncToBeatIndex >= 0 && kt.syncToBeatIndex < detectedBeatsMs.size) {
+        val shouldTouchTexts = spec.kineticTexts.isNotEmpty() ||
+            (!isMultiPass && next.textClips.any { it.id.startsWith("ai_txt_") }) ||
+            delSet.any { d -> next.textClips.any { it.id == d || it.id == "ai_txt_$d" } }
+        if (shouldTouchTexts) {
+            val mergedTexts = if (isMultiPass) {
+                next.textClips.filterNot { tc ->
+                    tc.id in delSet || tc.id.removePrefix("ai_txt_") in delSet
+                }.toMutableList()
+            } else {
+                next.textClips.filterNot { it.id.startsWith("ai_txt_") }.toMutableList()
+            }
+
+            // Resolve timestamps against TRUE post-op safeTotal, then sort chronologically for clean Lane-0 packing
+            val resolvedInputs = spec.kineticTexts.mapIndexed { idx, kt ->
+                val rawStart = if (kt.syncToBeatIndex >= 0 && kt.syncToBeatIndex < detectedBeatsMs.size) {
                     detectedBeatsMs[kt.syncToBeatIndex]
                 } else {
                     kt.startMs
-                }.coerceIn(0L, (safeTotal - 300L).coerceAtLeast(0L))
-
+                }
+                val resolvedStart = rawStart.coerceIn(0L, (safeTotal - 300L).coerceAtLeast(0L))
                 val dur = kt.durationMs.coerceIn(300L, (safeTotal - resolvedStart).coerceAtLeast(300L))
+                Triple(idx, kt, resolvedStart to dur)
+            }.sortedBy { it.third.first }
+
+            for ((idx, kt, span) in resolvedInputs) {
+                val (resolvedStart, dur) = span
+                val stableId = "ai_txt_${kt.id.ifBlank { "t_$idx" }}"
+                mergedTexts.removeAll { it.id == stableId }
                 val lane = TextTimelineEngine.findFirstFreeLane(mergedTexts, resolvedStart, dur)
                 mergedTexts += TextClipItem(
-                    id = UUID.randomUUID().toString(),
+                    id = stableId,
                     text = kt.text,
                     startMs = resolvedStart,
                     durationMs = dur,
                     laneIndex = lane,
-                    posX = kt.posX,
-                    posY = kt.posY,
+                    posX = kt.posX.coerceIn(0.08f, 0.92f),
+                    posY = kt.posY.coerceIn(0.08f, 0.92f),
                     fontId = kt.fontId,
                     fontSizeSp = kt.fontSizeSp,
                     textColorHex = kt.textColorHex,
@@ -392,6 +484,8 @@ object MakeEffectsCompiler {
                     borderWidthDp = kt.borderWidthDp,
                     shadowEnabled = kt.shadowEnabled,
                     labelBgColorHex = kt.labelBgColorHex,
+                    alignment = kt.alignment.coerceIn(0, 2),
+                    maxWidthRatio = kt.maxWidthRatio.coerceIn(0.30f, 0.95f),
                     zOrder = kt.zOrder,
                     animIn = kt.animIn,
                     animOut = kt.animOut
@@ -495,9 +589,7 @@ object MakeEffectsCompiler {
             sfx.copy(startMs = targetStart.coerceIn(0L, safeTotal))
         }
 
-        val prevPlan = current.activeEffectsPlan
-        val isMultiPass = (spec.mode == "merge" || spec.mode == "patch") && prevPlan != null
-        val delSet = spec.deleteIds.toSet()
+
 
         fun <T> mergeById(prev: List<T>, incoming: List<T>, idOf: (T) -> String): List<T> {
             val base = prev.filterNot { idOf(it) in delSet }.toMutableList()
@@ -572,11 +664,18 @@ object MakeEffectsCompiler {
             } else {
                 next.audioClips.filterNot { it.id.startsWith("ai_sfx_") }.toMutableList()
             }
-            val sfxLane = (baseAudio.filterNot { it.id.startsWith("ai_sfx_") }
+            val sfxBaseLane = (baseAudio.filterNot { it.id.startsWith("ai_sfx_") }
                 .maxOfOrNull { it.laneIndex } ?: -1) + 1
-            for (sfx in resolvedSfxLayers) {
+            for (sfx in resolvedSfxLayers.sortedBy { it.startMs }) {
                 val wavPath = sfxWavPaths[sfx.id] ?: continue
                 val clipId = "ai_sfx_${sfx.id}"
+                baseAudio.removeAll { it.id == clipId }
+                val targetLane = findFirstFreeAudioLane(
+                    clips = baseAudio,
+                    minLane = sfxBaseLane,
+                    startMs = sfx.startMs,
+                    durationMs = sfx.durationMs
+                )
                 val newClip = AudioClipItem(
                     id = clipId,
                     kind = ClipKind.MUSIC,
@@ -585,7 +684,7 @@ object MakeEffectsCompiler {
                     isUri = false,
                     startMs = sfx.startMs,
                     durationMs = sfx.durationMs,
-                    laneIndex = sfxLane,
+                    laneIndex = targetLane,
                     volume = sfx.volume.coerceIn(0.05f, 2.0f),
                     enhanceEngineEnabled = false,
                     voicePreset = "Raw",
@@ -596,8 +695,7 @@ object MakeEffectsCompiler {
                     compressorDrive = 0f,
                     pitchSemitones = 0f
                 )
-                val existingIdx = baseAudio.indexOfFirst { it.id == clipId }
-                if (existingIdx >= 0) baseAudio[existingIdx] = newClip else baseAudio += newClip
+                baseAudio += newClip
                 addedSfxCount++
             }
             next = next.copy(audioClips = baseAudio)
@@ -618,8 +716,288 @@ object MakeEffectsCompiler {
                 spec.cameraKeyframes.size + compiledCollages.size + compiledCutouts.size +
                 expandedGraphics.size + resolvedOverlayLayers.size + resolvedMaskLayers.size + spec.audioAutomations.size,
             appliedTimelineOps = appliedTimelineOps,
-            addedSfxCount = addedSfxCount
+            addedSfxCount = addedSfxCount,
+            appliedAudioOps = appliedAudioOps,
+            appliedCanvasOps = appliedCanvasOps,
+            effectiveTotalDurationMs = computeEffectiveDurationMs(next, safeTotal)
         )
+    }
+
+    private fun computeEffectiveDurationMs(snapshot: EditSnapshot, fallbackMs: Long): Long {
+        val videoDur = snapshot.videoClips.sumOf { it.visibleDurationMs() }
+        val audioMaxEnd = snapshot.audioClips.maxOfOrNull { it.endMs() } ?: 0L
+        return maxOf(videoDur, audioMaxEnd, if (videoDur > 0L) 1000L else fallbackMs).coerceAtLeast(1000L)
+    }
+
+    private fun mapAspectRatioToPreset(ratio: String): Pair<String, String> = when (ratio.trim().lowercase()) {
+        "16:9", "16_9" -> "16_9" to "16:9"
+        "9:16", "9_16" -> "9_16" to "9:16"
+        "1:1", "1_1" -> "1_1" to "1:1"
+        "4:5", "4_5" -> "4_5" to "4:5"
+        "3:4", "3_4" -> "3_4" to "3:4"
+        "4:3", "4_3" -> "4_3" to "4:3"
+        "2:3", "2_3" -> "2_3" to "2:3"
+        "3:2", "3_2" -> "3_2" to "3:2"
+        "2.35:1", "235_1" -> "235_1" to "2.35:1"
+        "2:1", "2_1" -> "2_1" to "2:1"
+        "1:2", "1_2" -> "1_2" to "1:2"
+        "original", "fit" -> "fit" to "Fit"
+        else -> "fit" to "Fit"
+    }
+
+    private fun findFirstFreeAudioLane(
+        clips: List<AudioClipItem>,
+        minLane: Int,
+        startMs: Long,
+        durationMs: Long
+    ): Int {
+        val endMs = startMs + durationMs.coerceAtLeast(100L)
+        for (lane in minLane until (minLane + 16)) {
+            val overlaps = clips.any { other ->
+                other.laneIndex == lane && startMs < other.endMs() && endMs > other.startMs
+            }
+            if (!overlaps) return lane
+        }
+        return minLane
+    }
+
+    private fun deleteVideoRangeMs(
+        clips: List<VideoClipItem>,
+        startMs: Long,
+        endMs: Long
+    ): List<VideoClipItem>? {
+        if (clips.isEmpty() || endMs <= startMs + 100L) return null
+        var working = clips
+        splitVideoListAtTime(working, endMs)?.let { working = it }
+        splitVideoListAtTime(working, startMs)?.let { working = it }
+        val kept = mutableListOf<VideoClipItem>()
+        var cursor = 0L
+        var removedAny = false
+        for (c in working) {
+            val vis = c.visibleDurationMs()
+            val cEnd = cursor + vis
+            val mid = cursor + vis / 2L
+            if (mid in startMs..endMs && (kept.isNotEmpty() || cEnd < working.sumOf { it.visibleDurationMs() })) {
+                removedAny = true
+            } else {
+                kept += c
+            }
+            cursor = cEnd
+        }
+        return if (removedAny && kept.isNotEmpty()) kept else null
+    }
+
+    private fun applyAudioOps(
+        snapshot: EditSnapshot,
+        ops: List<com.neurasamu.build.neura_dub.model.EffectsAudioOp>
+    ): Pair<EditSnapshot, Int> {
+        var videoClips = snapshot.videoClips.toMutableList()
+        var audioClips = snapshot.audioClips.toMutableList()
+        var applied = 0
+
+        fun findTargetIndices(op: com.neurasamu.build.neura_dub.model.EffectsAudioOp): List<Int> {
+            if (op.trackId.isNotBlank()) {
+                val exact = audioClips.indexOfFirst { it.id == op.trackId || it.title.equals(op.trackId, ignoreCase = true) }
+                if (exact >= 0) return listOf(exact)
+            }
+            return if (op.clipIndex in audioClips.indices) listOf(op.clipIndex) else emptyList()
+        }
+
+        for (op in ops) {
+            when (op.op) {
+                "split_audio_at_ms" -> {
+                    val splitAt = op.atMs
+                    val targetIdx = if (op.trackId.isNotBlank()) {
+                        audioClips.indexOfFirst { it.id == op.trackId && splitAt > it.startMs + 120L && splitAt < it.endMs() - 120L }
+                    } else {
+                        audioClips.indexOfFirst { splitAt > it.startMs + 120L && splitAt < it.endMs() - 120L }
+                    }
+                    if (targetIdx >= 0) {
+                        val c = audioClips[targetIdx]
+                        val effDur = c.effectiveDurationMs().coerceAtLeast(100L)
+                        val frac = ((splitAt - c.startMs).toFloat() / effDur.toFloat()).coerceIn(0.02f, 0.98f)
+                        val splitRatio = c.trimStartRatio + (c.trimEndRatio - c.trimStartRatio) * frac
+                        val left = c.copy(trimEndRatio = splitRatio)
+                        val right = c.copy(
+                            id = UUID.randomUUID().toString(),
+                            title = "${c.title} (2)",
+                            startMs = splitAt,
+                            trimStartRatio = splitRatio
+                        )
+                        audioClips.removeAt(targetIdx)
+                        audioClips.add(targetIdx, right)
+                        audioClips.add(targetIdx, left)
+                        applied++
+                    }
+                }
+                "trim_audio" -> {
+                    for (idx in findTargetIndices(op)) {
+                        val c = audioClips[idx]
+                        val newStartR = if (op.startRatio >= 0f) {
+                            op.startRatio.coerceIn(0f, 0.98f)
+                        } else if (op.startMs > c.startMs && c.effectiveDurationMs() > 100L) {
+                            val frac = ((op.startMs - c.startMs).toFloat() / c.effectiveDurationMs().toFloat()).coerceIn(0f, 0.96f)
+                            c.trimStartRatio + (c.trimEndRatio - c.trimStartRatio) * frac
+                        } else c.trimStartRatio
+                        val newEndR = if (op.endRatio >= 0f) {
+                            op.endRatio.coerceIn((newStartR + 0.01f).coerceAtMost(1f), 1f)
+                        } else if (op.endMs > c.startMs && op.endMs < c.endMs() && c.effectiveDurationMs() > 100L) {
+                            val frac = ((op.endMs - c.startMs).toFloat() / c.effectiveDurationMs().toFloat()).coerceIn(0.02f, 1f)
+                            (c.trimStartRatio + (c.trimEndRatio - c.trimStartRatio) * frac).coerceIn((newStartR + 0.01f).coerceAtMost(1f), 1f)
+                        } else c.trimEndRatio
+                        val newStartMs = if (op.startMs > c.startMs && op.startRatio < 0f) op.startMs else c.startMs
+                        audioClips[idx] = c.copy(startMs = newStartMs, trimStartRatio = newStartR, trimEndRatio = newEndR)
+                        applied++
+                    }
+                }
+                "delete_audio_range" -> {
+                    val rStart = op.startMs.coerceAtLeast(0L)
+                    val rEnd = op.endMs.coerceAtLeast(0L)
+                    if (rEnd > rStart + 80L) {
+                        val delSpan = rEnd - rStart
+                        val targetLane = if (op.trackId.isNotBlank()) {
+                            audioClips.firstOrNull { it.id == op.trackId }?.laneIndex
+                        } else {
+                            audioClips.getOrNull(op.clipIndex)?.laneIndex
+                        }
+                        val nextAud = mutableListOf<AudioClipItem>()
+                        var changed = false
+                        for (c in audioClips) {
+                            val matches = (op.trackId.isBlank() && (targetLane == null || c.laneIndex == targetLane)) ||
+                                (op.trackId.isNotBlank() && (c.id == op.trackId || (targetLane != null && c.laneIndex == targetLane)))
+                            if (!matches) {
+                                nextAud += c
+                                continue
+                            }
+                            val cStart = c.startMs
+                            val cEnd = c.endMs()
+                            val cEff = c.effectiveDurationMs().coerceAtLeast(100L)
+                            when {
+                                // Clip completely after deleted range
+                                cStart >= rEnd -> {
+                                    nextAud += if (op.ripple) c.copy(startMs = (cStart - delSpan).coerceAtLeast(0L)) else c
+                                }
+                                // Clip completely before deleted range
+                                cEnd <= rStart -> nextAud += c
+                                // Clip completely inside deleted range -> drop
+                                cStart >= rStart && cEnd <= rEnd -> {
+                                    changed = true
+                                }
+                                // Range cuts inside clip -> split into left & right
+                                cStart < rStart && cEnd > rEnd -> {
+                                    val fracL = ((rStart - cStart).toFloat() / cEff.toFloat()).coerceIn(0.01f, 0.98f)
+                                    val fracR = ((rEnd - cStart).toFloat() / cEff.toFloat()).coerceIn((fracL + 0.01f).coerceAtMost(0.99f), 0.99f)
+                                    val ratioL = c.trimStartRatio + (c.trimEndRatio - c.trimStartRatio) * fracL
+                                    val ratioR = c.trimStartRatio + (c.trimEndRatio - c.trimStartRatio) * fracR
+                                    nextAud += c.copy(trimEndRatio = ratioL)
+                                    nextAud += c.copy(
+                                        id = UUID.randomUUID().toString(),
+                                        title = "${c.title} (Cut)",
+                                        startMs = if (op.ripple) rStart else rEnd,
+                                        trimStartRatio = ratioR
+                                    )
+                                    changed = true
+                                }
+                                // Range trims clip tail
+                                cStart < rStart && cEnd > rStart -> {
+                                    val fracL = ((rStart - cStart).toFloat() / cEff.toFloat()).coerceIn(0.02f, 0.99f)
+                                    val ratioL = c.trimStartRatio + (c.trimEndRatio - c.trimStartRatio) * fracL
+                                    nextAud += c.copy(trimEndRatio = ratioL)
+                                    changed = true
+                                }
+                                // Range trims clip head
+                                else -> {
+                                    val fracR = ((rEnd - cStart).toFloat() / cEff.toFloat()).coerceIn(0.01f, 0.98f)
+                                    val ratioR = c.trimStartRatio + (c.trimEndRatio - c.trimStartRatio) * fracR
+                                    nextAud += c.copy(
+                                        startMs = if (op.ripple) rStart else rEnd,
+                                        trimStartRatio = ratioR
+                                    )
+                                    changed = true
+                                }
+                            }
+                        }
+                        if (changed) {
+                            audioClips = nextAud
+                            applied++
+                        }
+                    }
+                }
+                "shift_audio_start_ms" -> {
+                    for (idx in findTargetIndices(op)) {
+                        val c = audioClips[idx]
+                        val newStart = if (op.deltaMs != 0L) {
+                            (c.startMs + op.deltaMs).coerceAtLeast(0L)
+                        } else {
+                            op.startMs.coerceAtLeast(0L)
+                        }
+                        audioClips[idx] = c.copy(startMs = newStart)
+                        applied++
+                    }
+                }
+                "set_audio_volume" -> {
+                    for (idx in findTargetIndices(op)) {
+                        val c = audioClips[idx]
+                        audioClips[idx] = c.copy(
+                            volume = if (op.muted) 0f else op.volume.coerceIn(0f, 4.0f),
+                            isMuted = op.muted
+                        )
+                        applied++
+                    }
+                }
+                "set_audio_speed" -> {
+                    for (idx in findTargetIndices(op)) {
+                        val c = audioClips[idx]
+                        audioClips[idx] = c.copy(speed = op.speed.coerceIn(0.25f, 4.0f))
+                        applied++
+                    }
+                }
+                "sync_video_to_audio_duration" -> {
+                    val targetAudioDur = if (op.trackId.isNotBlank()) {
+                        audioClips.firstOrNull { it.id == op.trackId }?.endMs() ?: 0L
+                    } else {
+                        audioClips.filterNot { it.id.startsWith("ai_sfx_") }.maxOfOrNull { it.endMs() }
+                            ?: audioClips.maxOfOrNull { it.endMs() } ?: 0L
+                    }
+                    if (targetAudioDur > 100L && videoClips.isNotEmpty()) {
+                        val currentVideoDur = videoClips.sumOf { it.visibleDurationMs() }
+                        val photoIndices = videoClips.indices.filter { videoClips[it].isPhoto }
+                        if (photoIndices.isNotEmpty() && targetAudioDur != currentVideoDur) {
+                            if (photoIndices.size == 1) {
+                                val pi = photoIndices.first()
+                                val otherDur = currentVideoDur - videoClips[pi].visibleDurationMs()
+                                val desiredPhotoDur = (targetAudioDur - otherDur).coerceIn(100L, 600_000L)
+                                videoClips[pi] = videoClips[pi].copy(
+                                    durationMs = desiredPhotoDur,
+                                    trimStartRatio = 0f,
+                                    trimEndRatio = 1f,
+                                    sourceMinRatio = 0f,
+                                    sourceMaxRatio = 1f,
+                                    speed = 1.0f
+                                )
+                                applied++
+                            } else {
+                                val lastPi = photoIndices.last()
+                                val otherDur = currentVideoDur - videoClips[lastPi].visibleDurationMs()
+                                if (targetAudioDur > otherDur + 100L) {
+                                    val desired = (targetAudioDur - otherDur).coerceIn(100L, 600_000L)
+                                    videoClips[lastPi] = videoClips[lastPi].copy(
+                                        durationMs = desired,
+                                        trimStartRatio = 0f,
+                                        trimEndRatio = 1f,
+                                        sourceMinRatio = 0f,
+                                        sourceMaxRatio = 1f,
+                                        speed = 1.0f
+                                    )
+                                    applied++
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return snapshot.copy(videoClips = videoClips, audioClips = audioClips) to applied
     }
 
     private fun splitVideoListAtTime(

@@ -489,9 +489,13 @@ fun StudioVideoSurfacePlayer(
         }
     }
 
+    val stageBgColor = when (editState.canvasBgMode) {
+        "solid_color" -> Color(editState.canvasBgColorHex.toInt())
+        else -> Color.Black
+    }
     BoxWithConstraints(
         modifier = modifier
-            .background(Color.Black)
+            .background(stageBgColor)
             .clipToBounds()
     ) {
         val boxWpx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
@@ -500,8 +504,17 @@ fun StudioVideoSurfacePlayer(
         val videoRatio = (nativeVideoWidth.toFloat() / nativeVideoHeight.toFloat()).coerceIn(0.1f, 4.0f)
         val safeCanvasRatio = canvasAspectRatio.coerceIn(0.1f, 4.0f)
 
-        val fillScaleX = if (videoRatio > safeCanvasRatio) (videoRatio / safeCanvasRatio) else 1.0f
-        val fillScaleY = if (videoRatio < safeCanvasRatio) (safeCanvasRatio / videoRatio) else 1.0f
+        val isFitMode = editState.canvasFitMode == "fit"
+        val fillScaleX = if (isFitMode) {
+            if (videoRatio < safeCanvasRatio) (videoRatio / safeCanvasRatio) else 1.0f
+        } else {
+            if (videoRatio > safeCanvasRatio) (videoRatio / safeCanvasRatio) else 1.0f
+        }
+        val fillScaleY = if (isFitMode) {
+            if (videoRatio > safeCanvasRatio) (safeCanvasRatio / videoRatio) else 1.0f
+        } else {
+            if (videoRatio < safeCanvasRatio) (safeCanvasRatio / videoRatio) else 1.0f
+        }
         val userZoom = editState.canvasZoom.coerceIn(0.1f, 4.0f)
 
         val liveTimeMs = currentTimeMsState?.collectAsState()?.value ?: getCurrentGlobalTimeMs()

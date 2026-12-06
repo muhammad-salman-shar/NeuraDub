@@ -1538,8 +1538,17 @@ object StudioExportEngine {
             val outRatio = (width.toFloat() / height.coerceAtLeast(1).toFloat()).coerceIn(0.1f, 4.0f)
             val safeVidRatio = sourceVideoRatio.coerceIn(0.1f, 4.0f)
 
-            val fillScaleX = if (safeVidRatio > outRatio) (safeVidRatio / outRatio) else 1.0f
-            val fillScaleY = if (safeVidRatio < outRatio) (outRatio / safeVidRatio) else 1.0f
+            val isFitMode = state.canvasFitMode == "fit"
+            val fillScaleX = if (isFitMode) {
+                if (safeVidRatio < outRatio) (safeVidRatio / outRatio) else 1.0f
+            } else {
+                if (safeVidRatio > outRatio) (safeVidRatio / outRatio) else 1.0f
+            }
+            val fillScaleY = if (isFitMode) {
+                if (safeVidRatio > outRatio) (outRatio / safeVidRatio) else 1.0f
+            } else {
+                if (safeVidRatio < outRatio) (outRatio / safeVidRatio) else 1.0f
+            }
             val userZoom = state.canvasZoom.coerceIn(0.1f, 4.0f)
             val sx = fillScaleX * userZoom
             val sy = fillScaleY * userZoom
@@ -2084,8 +2093,17 @@ object StudioExportEngine {
             val rot = ((state.rotationDeg % 360) + 360) % 360
             val outRatio = (width.toFloat() / height.coerceAtLeast(1).toFloat()).coerceIn(0.1f, 4.0f)
             val safeVidRatio = newRatio.coerceIn(0.1f, 4.0f)
-            val fillScaleX = if (safeVidRatio > outRatio) (safeVidRatio / outRatio) else 1.0f
-            val fillScaleY = if (safeVidRatio < outRatio) (outRatio / safeVidRatio) else 1.0f
+            val isFitMode = state.canvasFitMode == "fit"
+            val fillScaleX = if (isFitMode) {
+                if (safeVidRatio < outRatio) (safeVidRatio / outRatio) else 1.0f
+            } else {
+                if (safeVidRatio > outRatio) (safeVidRatio / outRatio) else 1.0f
+            }
+            val fillScaleY = if (isFitMode) {
+                if (safeVidRatio > outRatio) (outRatio / safeVidRatio) else 1.0f
+            } else {
+                if (safeVidRatio < outRatio) (outRatio / safeVidRatio) else 1.0f
+            }
             val userZoom = state.canvasZoom.coerceIn(0.1f, 4.0f)
             val sx = fillScaleX * userZoom
             val sy = fillScaleY * userZoom
@@ -2120,7 +2138,17 @@ object StudioExportEngine {
         }
 
         fun drawFrame(stMatrix: FloatArray, globalTimeMs: Long = 0L, photoBitmap: Bitmap? = null) {
-            GLES20.glClearColor(0f, 0f, 0f, 1f)
+            if (state.canvasBgMode == "solid_color") {
+                val c = state.canvasBgColorHex.toInt()
+                GLES20.glClearColor(
+                    android.graphics.Color.red(c) / 255f,
+                    android.graphics.Color.green(c) / 255f,
+                    android.graphics.Color.blue(c) / 255f,
+                    1f
+                )
+            } else {
+                GLES20.glClearColor(0f, 0f, 0f, 1f)
+            }
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
             val isPhotoFrame = photoBitmap != null
             val activeProg = if (isPhotoFrame) photoProgramId else programId

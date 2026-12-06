@@ -133,7 +133,7 @@ object TextClipRenderer {
         }
 
         val minDim = minOf(stageWidth, stageHeight).coerceAtLeast(100f)
-        val maxTextW = (stageWidth * 0.88f).roundToInt().coerceAtLeast(64)
+        val maxTextW = (stageWidth * clip.maxWidthRatio.coerceIn(0.30f, 0.95f)).roundToInt().coerceAtLeast(64)
         val fillPaint = buildTextPaint(clip, minDim, eval.alpha, isStroke = false)
         val fullLayout = makeLayout(fullText, fillPaint, maxTextW, clip.alignment, clip.lineHeightMult)
 
@@ -151,8 +151,16 @@ object TextClipRenderer {
         val boxW = contentW + padX * 2f
         val boxH = contentH + padY * 2f
 
-        val cx = (clip.posX + eval.offsetXFraction) * stageWidth
-        val cy = (clip.posY + eval.offsetYFraction) * stageHeight
+        val rawCx = (clip.posX + eval.offsetXFraction) * stageWidth
+        val rawCy = (clip.posY + eval.offsetYFraction) * stageHeight
+        val halfBoxW = (boxW * eval.scale) * 0.5f
+        val safeMarginX = stageWidth * 0.03f
+        val cx = if (halfBoxW + safeMarginX < stageWidth * 0.5f && kotlin.math.abs(eval.offsetXFraction) < 0.001f) {
+            rawCx.coerceIn(halfBoxW + safeMarginX, stageWidth - halfBoxW - safeMarginX)
+        } else {
+            rawCx
+        }
+        val cy = rawCy
 
         canvas.save()
         canvas.translate(cx, cy)

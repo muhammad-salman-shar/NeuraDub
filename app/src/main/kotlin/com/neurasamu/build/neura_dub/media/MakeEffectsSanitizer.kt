@@ -15,7 +15,10 @@ import com.neurasamu.build.neura_dub.model.EffectsKineticTextSpec
 import com.neurasamu.build.neura_dub.audio.ProceduralSfxSynthesizer
 import com.neurasamu.build.neura_dub.model.EffectsMotionGraphicItem
 import com.neurasamu.build.neura_dub.model.EffectsOverlayLayer
+import com.neurasamu.build.neura_dub.model.EditSnapshot
 import com.neurasamu.build.neura_dub.model.EffectsAudioAutomation
+import com.neurasamu.build.neura_dub.model.EffectsAudioOp
+import com.neurasamu.build.neura_dub.model.EffectsCanvasOps
 import com.neurasamu.build.neura_dub.model.EffectsMaskLayer
 import com.neurasamu.build.neura_dub.model.EffectsSfxItem
 import com.neurasamu.build.neura_dub.model.EffectsSpeedRampPoint
@@ -66,9 +69,90 @@ object MakeEffectsSanitizer {
 
     private val VALID_TIMELINE_OPS = setOf(
         "set_photo_duration", "apply_all_photo_duration", "trim_clip", "split_at_ms",
-        "delete_clip_index", "duplicate_clip_index", "reorder_clips", "set_clip_speed",
+        "delete_clip_index", "delete_range_ms", "duplicate_clip_index", "reorder_clips", "set_clip_speed",
         "set_clip_transition", "apply_all_transitions", "set_clip_volume"
     )
+
+    private val VALID_AUDIO_OPS = setOf(
+        "split_audio_at_ms", "trim_audio", "delete_audio_range", "shift_audio_start_ms",
+        "set_audio_volume", "set_audio_speed", "sync_video_to_audio_duration"
+    )
+
+    private val VALID_CANVAS_RATIOS = setOf(
+        "16:9", "9:16", "1:1", "4:5", "3:4", "4:3", "2:3", "3:2", "2.35:1", "2:1", "1:2", "original", "fit"
+    )
+
+    private val VALID_CANVAS_BG_MODES = setOf("solid_color", "blur", "black")
+    private val VALID_CANVAS_FIT_MODES = setOf("fit", "fill", "crop")
+
+    /**
+     * Simulates timeline_ops & audio_ops against current EditSnapshot to compute the true
+     * post-op effective timeline duration BEFORE any beat detection or timestamp clamping.
+     */
+    fun projectEffectiveDurationMs(
+        current: EditSnapshot,
+        spec: MakeEffectsSpec,
+        fallbackDurationMs: Long = 1_000L
+    ): Long {
+        val clips = current.videoClips.toMutableList()
+        for (op in spec.timelineOps) {
+            when (op.op) {
+                "set_photo_duration" -> {
+                    if (op.clipIndex in clips.indices && clips[op.clipIndex].isPhoto) {
+                        clips[op.clipIndex] = clips[op.clipIndex].copy(
+                            durationMs = op.durationMs.coerceIn(100L, 600_000L),
+                            trimStartRatio = 0f,
+                            trimEndRatio = 1f,
+                            sourceMinRatio = 0f,
+                            sourceMaxRatio = 1f
+                        )
+                    }
+                }
+                "apply_all_photo_duration" -> {
+                    val dur = op.durationMs.coerceIn(100L, 600_000L)
+                    for (i in clips.indices) {
+                        if (clips[i].isPhoto) {
+                            clips[i] = clips[i].copy(
+                                durationMs = dur,
+                                trimStartRatio = 0f,
+                                trimEndRatio = 1f,
+                                sourceMinRatio = 0f,
+                                sourceMaxRatio = 1f
+                            )
+                        }
+                    }
+                }
+                "trim_clip" -> {
+                    if (op.clipIndex in clips.indices) {
+                        val c = clips[op.clipIndex]
+                        val sR = op.startRatio.coerceIn(c.sourceMinRatio, c.sourceMaxRatio)
+                        val eR = op.endRatio.coerceIn((sR + 0.02f).coerceAtMost(c.sourceMaxRatio), c.sourceMaxRatio)
+                        clips[op.clipIndex] = c.copy(trimStartRatio = sR, trimEndRatio = eR)
+                    }
+                }
+                "delete_clip_index" -> {
+                    if (clips.size > 1 && op.clipIndex in clips.indices) {
+                        clips.removeAt(op.clipIndex)
+                    }
+                }
+                "duplicate_clip_index" -> {
+                    if (op.clipIndex in clips.indices && clips.size < 40) {
+                        clips.add(op.clipIndex + 1, clips[op.clipIndex])
+                    }
+                }
+                "set_clip_speed" -> {
+                    if (op.clipIndex in clips.indices) {
+                        clips[op.clipIndex] = clips[op.clipIndex].copy(speed = op.speed.coerceIn(0.1f, 4.0f))
+                    }
+                }
+            }
+        }
+        val videoDur = clips.sumOf { it.visibleDurationMs() }
+        val audioMaxEnd = current.audioClips.maxOfOrNull { it.endMs() } ?: 0L
+        val wantsAudioSync = spec.audioOps.any { it.op == "sync_video_to_audio_duration" }
+        val base = if (wantsAudioSync && audioMaxEnd > 0L) maxOf(videoDur, audioMaxEnd) else maxOf(videoDur, audioMaxEnd, fallbackDurationMs)
+        return base.coerceAtLeast(1_000L)
+    }
 
     private val VALID_TRANSITIONS = setOf(
         "whip_pan", "zoom_through", "glitch_cut", "light_leak",
@@ -99,13 +183,14 @@ object MakeEffectsSanitizer {
         val cleaned = extractJsonObjectString(rawInput)
             ?: return SanitizeResult.Failure("Code incomplete: paste a valid JSON block starting with { and ending with }.")
 
-        val root = try {
+        val rawRoot = try {
             val elem = lenientJson.parseToJsonElement(cleaned)
             elem as? JsonObject
                 ?: return SanitizeResult.Failure("Code format invalid: root must be a JSON object.")
         } catch (_: Exception) {
             return SanitizeResult.Failure("Code incomplete or syntax error: check commas, quotes, and closing braces.")
         }
+        val root = unwrapRootObject(rawRoot)
 
         val warnings = mutableListOf<String>()
         val schemaVer = root.intAny("schema_version", "schemaVersion") ?: 2
@@ -123,27 +208,107 @@ object MakeEffectsSanitizer {
             ?: emptyList()
         val smoothSlowMo = root.boolAny("smooth_slow_mo", "smoothSlowMo", "optical_flow", "smooth_slowmo") ?: false
 
-        // 0. Full-Control Timeline Operations (Zero-Touch Commander)
+        // 0A. Canvas Operations (Aspect Ratio, Background Fill / Green Screen, Fit/Fill/Crop)
+        val canvasObj = root.objAny("canvas_ops", "canvasOps", "canvas")
+        val canvasOps = if (canvasObj != null) {
+            val rawAr = (canvasObj.strAny("aspect_ratio", "aspectRatio", "ratio") ?: "").trim().lowercase()
+            val normAr = when (rawAr) {
+                "16_9", "landscape", "youtube" -> "16:9"
+                "9_16", "vertical", "portrait", "reel", "reels", "tiktok", "shorts" -> "9:16"
+                "1_1", "square" -> "1:1"
+                "4_5" -> "4:5"
+                "3_4" -> "3:4"
+                "4_3" -> "4:3"
+                "235_1", "cinema", "cinematic" -> "2.35:1"
+                else -> if (rawAr in VALID_CANVAS_RATIOS) rawAr else ""
+            }
+            val rawBg = normalizeToken(canvasObj.strAny("background_fill", "bg_mode", "bgMode", "background", "bg_fill") ?: "")
+            val normBg = when (rawBg) {
+                "solid", "color", "solid_color", "green_screen", "chroma" -> "solid_color"
+                "blur", "blurred", "blur_bg" -> "blur"
+                "black", "none", "default" -> "black"
+                else -> if (rawBg in VALID_CANVAS_BG_MODES) rawBg else ""
+            }
+            val parsedBgHex = parseColorHex(canvasObj.strAny("bg_color", "background_color", "bgColor", "color", "hex"))
+            val effectiveBgMode = if (normBg.isNotEmpty()) normBg else if (parsedBgHex != null) "solid_color" else ""
+            val rawFit = normalizeToken(canvasObj.strAny("fit_mode", "fitMode", "clip_fit", "scale_mode") ?: "")
+            val normFit = if (rawFit in VALID_CANVAS_FIT_MODES) rawFit else ""
+            EffectsCanvasOps(
+                enabled = normAr.isNotEmpty() || effectiveBgMode.isNotEmpty() || parsedBgHex != null || normFit.isNotEmpty(),
+                aspectRatio = normAr,
+                bgMode = effectiveBgMode,
+                bgColorHex = parsedBgHex ?: if (rawBg == "green_screen" || rawBg == "chroma") 0xFF00FF00 else 0xFF000000,
+                hasBgColor = parsedBgHex != null || rawBg == "green_screen" || rawBg == "chroma",
+                fitMode = normFit
+            )
+        } else {
+            EffectsCanvasOps(enabled = false)
+        }
+
+        // 0B. Full-Control Timeline Operations (Zero-Touch Commander)
         val timelineOps = mutableListOf<EffectsTimelineOp>()
         root.arrAny("timeline_ops", "timelineOps", "clip_ops", "clipOps")?.forEach { el ->
             val o = el as? JsonObject ?: return@forEach
-            val rawOp = normalizeToken(o.strAny("op", "action", "type") ?: "")
-            if (rawOp !in VALID_TIMELINE_OPS) return@forEach
+            val rawOp = normalizeToken(o.strAny("op", "action", "type", "command") ?: "")
+            val resolvedOp = resolveTimelineOp(rawOp)
+            if (resolvedOp == null) {
+                if (rawOp.isNotEmpty()) warnings += "Skipped unsupported timeline_op: $rawOp"
+                return@forEach
+            }
+            if (resolvedOp != rawOp) warnings += "Auto-mapped timeline_op '$rawOp' -> '$resolvedOp'."
             val rawTrans = normalizeToken(o.strAny("transition_type", "transitionType", "transition") ?: "none")
-            val safeTrans = if (rawTrans == "none" || rawTrans in VALID_TRANSITIONS) rawTrans else "cross_dissolve"
+            val safeTrans = if (rawTrans == "none") "none" else (resolveTransition(rawTrans) ?: "cross_dissolve")
+            val stMs = (o.timeMsAny("start_ms", "startMs", "from_ms", secKeys = arrayOf("start_sec", "from_sec")) ?: 0L).coerceIn(0L, 3_600_000L)
+            val enMs = (o.timeMsAny("end_ms", "endMs", "to_ms", secKeys = arrayOf("end_sec", "to_sec")) ?: 0L).coerceIn(0L, 3_600_000L)
+            val durOpMs = (o.timeMsAny("duration_ms", "durationMs", secKeys = arrayOf("duration_sec", "duration_s", "seconds")) ?: 2_000L).coerceIn(100L, 600_000L)
+            val atOpMs = (o.timeMsAny("at_ms", "atMs", "timestamp_ms", "time_ms", secKeys = arrayOf("at_sec", "time_sec")) ?: 0L).coerceIn(0L, 3_600_000L)
             timelineOps += EffectsTimelineOp(
-                op = rawOp,
+                op = resolvedOp,
                 clipIndex = (o.intAny("clip_index", "clipIndex", "index", "from_index") ?: 0).coerceIn(0, 64),
                 toIndex = (o.intAny("to_index", "toIndex", "target_index") ?: 0).coerceIn(0, 64),
-                durationMs = (o.longAny("duration_ms", "durationMs") ?: 2_000L).coerceIn(100L, 120_000L),
+                durationMs = durOpMs,
                 startRatio = (o.floatAny("start_ratio", "startRatio", "trim_start") ?: 0f).coerceIn(0f, 0.98f),
                 endRatio = (o.floatAny("end_ratio", "endRatio", "trim_end") ?: 1f).coerceIn(0.02f, 1f),
-                atMs = (o.longAny("at_ms", "atMs", "timestamp_ms", "time_ms") ?: 0L).coerceIn(100L, 3_600_000L),
+                atMs = atOpMs,
+                startMs = stMs,
+                endMs = enMs,
                 speed = (o.floatAny("speed", "rate") ?: 1.0f).coerceIn(0.1f, 4.0f),
                 transitionType = safeTrans,
                 transitionMs = (o.longAny("transition_ms", "transitionMs", "duration_ms") ?: 350L).coerceIn(150L, 1200L),
                 volume = (o.floatAny("volume", "gain") ?: 1.0f).coerceIn(0f, 2.0f),
                 muted = o.boolAny("muted", "is_muted", "mute") ?: false
+            )
+        }
+
+        // 0C. Audio Track Operations (Split, Trim, Delete Range, Shift, Volume, Speed, Sync Video to Audio)
+        val audioOps = mutableListOf<EffectsAudioOp>()
+        root.arrAny("audio_ops", "audioOps", "voiceover_ops")?.forEach { el ->
+            val o = el as? JsonObject ?: return@forEach
+            val rawOp = normalizeToken(o.strAny("op", "action", "type", "command") ?: "")
+            val resolvedOp = resolveAudioOp(rawOp)
+            if (resolvedOp == null) {
+                if (rawOp.isNotEmpty()) warnings += "Skipped unsupported audio_op: $rawOp"
+                return@forEach
+            }
+            if (resolvedOp != rawOp) warnings += "Auto-mapped audio_op '$rawOp' -> '$resolvedOp'."
+            val rawVol = o.floatAny("volume", "gain") ?: 1.0f
+            val normVol = if (rawVol > 4.0f) (rawVol / 100f).coerceIn(0f, 4.0f) else rawVol.coerceIn(0f, 4.0f)
+            val sRatio = o.floatAny("start_ratio", "startRatio", "trim_start")?.coerceIn(0f, 0.98f) ?: -1f
+            val eRatio = o.floatAny("end_ratio", "endRatio", "trim_end")?.coerceIn(0.02f, 1f) ?: -1f
+            audioOps += EffectsAudioOp(
+                op = resolvedOp,
+                trackId = o.strAny("track_id", "trackId", "clip_id", "id")?.take(64) ?: "",
+                clipIndex = (o.intAny("clip_index", "clipIndex", "track_index", "index") ?: 0).coerceIn(0, 64),
+                atMs = (o.timeMsAny("at_ms", "atMs", "timestamp_ms", "time_ms", secKeys = arrayOf("at_sec", "time_sec")) ?: 0L).coerceIn(0L, 3_600_000L),
+                startMs = (o.timeMsAny("start_ms", "startMs", "in_ms", "from_ms", secKeys = arrayOf("start_sec", "from_sec")) ?: 0L).coerceIn(0L, 3_600_000L),
+                endMs = (o.timeMsAny("end_ms", "endMs", "out_ms", "to_ms", secKeys = arrayOf("end_sec", "to_sec")) ?: 0L).coerceIn(0L, 3_600_000L),
+                deltaMs = (o.timeMsAny("delta_ms", "deltaMs", "shift_ms", secKeys = arrayOf("delta_sec", "shift_sec")) ?: 0L).coerceIn(-600_000L, 600_000L),
+                startRatio = sRatio,
+                endRatio = eRatio,
+                volume = normVol,
+                muted = o.boolAny("muted", "is_muted", "mute") ?: false,
+                speed = (o.floatAny("speed", "rate") ?: 1.0f).coerceIn(0.25f, 4.0f),
+                ripple = o.boolAny("ripple", "close_gap") ?: true
             )
         }
 
@@ -221,11 +386,13 @@ object MakeEffectsSanitizer {
         val comboAnims = mutableListOf<EffectsComboAnim>()
         root.arrAny("combo_animations", "animations", "comboAnimations")?.forEach { el ->
             val o = el as? JsonObject ?: return@forEach
-            val rawType = normalizeToken(o.strAny("type", "name") ?: return@forEach)
-            if (rawType !in VALID_COMBO_ANIMS) {
-                warnings += "Skipped unsupported animation: $rawType"
+            val origType = normalizeToken(o.strAny("type", "name") ?: return@forEach)
+            val rawType = resolveComboAnim(origType)
+            if (rawType == null) {
+                warnings += "Skipped unsupported animation: $origType"
                 return@forEach
             }
+            if (rawType != origType) warnings += "Auto-mapped animation '$origType' -> '$rawType'."
             val phase = normalizeToken(o.strAny("phase", "mode") ?: "combo")
             val startMs = (o.longAny("start_ms", "time_ms", "startMs") ?: 0L).coerceIn(0L, 3_600_000L)
             val durMs = (o.longAny("duration_ms", "durationMs") ?: 500L).coerceIn(120L, 5000L)
@@ -242,26 +409,65 @@ object MakeEffectsSanitizer {
             )
         }
 
-        // 3. Visual Effects & GPU Shaders (v1 + v2 CapCut Shaders)
+        // 3. Visual Effects & GPU Shaders (with Smart Fuzzy Alias & Auto-Routing Rescue)
         val visualFx = mutableListOf<EffectsVisualItem>()
+        val autoRoutedOverlays = mutableListOf<EffectsOverlayLayer>()
+        val autoRoutedAdjustments = mutableListOf<EffectsAdjustmentLayer>()
         root.arrAny("visual_effects", "effects", "shaders", "visualEffects")?.forEach { el ->
             val o = el as? JsonObject ?: return@forEach
-            var rawType = normalizeToken(o.strAny("type", "name", "effect") ?: return@forEach)
+            val origType = normalizeToken(o.strAny("type", "name", "effect") ?: return@forEach)
+            val startMs = (o.timeMsAny("start_ms", "time_ms", "startMs", secKeys = arrayOf("start_sec", "time_sec")) ?: 0L).coerceIn(0L, 3_600_000L)
+            val endOptFx = o.timeMsAny("end_ms", "endMs", secKeys = arrayOf("end_sec"))
+            val durMs = (o.timeMsAny("duration_ms", "durationMs", secKeys = arrayOf("duration_sec")) ?: if (endOptFx != null) (endOptFx - startMs) else 1200L)
+                .coerceIn(80L, 3_600_000L)
+            val rawIntensityPre = o.floatAny("intensity", "strength", "amount") ?: 50f
+            val normAmpPre = if (rawIntensityPre > 1.5f) (rawIntensityPre / 100f).coerceIn(0.05f, 1f) else rawIntensityPre.coerceIn(0.05f, 1f)
+            val fxIdPre = o.strAny("id")?.take(48)?.ifBlank { null } ?: "fx_${visualFx.size}"
+
+            var rawType = origType
             if (rawType == "particles") {
                 val sub = normalizeToken(o.strAny("particle_type", "style") ?: "embers")
                 rawType = if (sub in setOf("embers", "dust", "rain", "snow")) sub else "embers"
             }
-            if (rawType == "chromatic_aberration") rawType = "rgb_split"
-            if (rawType == "scanlines") rawType = "vhs"
-            if (rawType == "glow") rawType = "bloom"
-            if (rawType == "cartoon") rawType = "toon_shade"
-            if (rawType == "solarize") rawType = "invert_flash"
-            if (rawType !in VALID_VISUAL_TYPES) {
-                warnings += "Skipped unknown effect: $rawType"
+            val resolvedVis = resolveVisualEffect(rawType)
+            if (resolvedVis == null) {
+                // Smart Auto-Routing: rescue overlay or color-grade effects placed inside visual_effects
+                val routedOverlay = resolveOverlayType(rawType)
+                if (routedOverlay != null) {
+                    autoRoutedOverlays += EffectsOverlayLayer(
+                        id = "ov_auto_$fxIdPre",
+                        type = routedOverlay,
+                        blendMode = normalizeToken(o.strAny("blend_mode", "blendMode", "blend") ?: "screen")
+                            .let { if (it in ProceduralOverlayRenderer.SUPPORTED_BLEND_MODES) it else "screen" },
+                        startMs = startMs,
+                        durationMs = durMs,
+                        opacity = normAmpPre,
+                        colorHex = parseColorHex(o.strAny("color", "color_hex", "colorHex")) ?: 0xFFFFFFFF
+                    )
+                    warnings += "Auto-routed '$origType' -> overlay_layers.$routedOverlay."
+                    return@forEach
+                }
+                if (rawType in setOf("grain", "film_grain", "noise", "vignette", "fade", "bw", "black_and_white", "grayscale", "monochrome")) {
+                    autoRoutedAdjustments += EffectsAdjustmentLayer(
+                        id = "adj_auto_$fxIdPre",
+                        startMs = startMs,
+                        durationMs = durMs,
+                        opacity = 1.0f,
+                        selectiveColorMode = if (rawType in setOf("bw", "black_and_white", "grayscale", "monochrome")) "bw" else "none",
+                        grain = if (rawType in setOf("grain", "film_grain", "noise")) normAmpPre else 0f,
+                        vignette = if (rawType == "vignette") normAmpPre else 0f,
+                        fade = if (rawType == "fade") normAmpPre else 0f
+                    )
+                    warnings += "Auto-routed '$origType' -> adjustment_layers."
+                    return@forEach
+                }
+                warnings += "Skipped unknown effect: $origType"
                 return@forEach
             }
-            val startMs = (o.longAny("start_ms", "time_ms", "startMs") ?: 0L).coerceIn(0L, 3_600_000L)
-            val durMs = (o.longAny("duration_ms", "durationMs") ?: 1200L).coerceIn(80L, 3_600_000L)
+            if (resolvedVis != origType && origType !in setOf("chromatic_aberration", "scanlines", "glow", "cartoon", "solarize", "particles")) {
+                warnings += "Auto-mapped effect '$origType' -> '$resolvedVis'."
+            }
+            rawType = resolvedVis
             val rawIntensity = o.floatAny("intensity", "strength", "amount") ?: 50f
             val clampedIntensity = rawIntensity.coerceIn(0f, 100f)
             if (rawIntensity > 100f) {
@@ -297,11 +503,14 @@ object MakeEffectsSanitizer {
         val transitions = mutableListOf<EffectsTransitionItem>()
         root.arrAny("transitions")?.forEach { el ->
             val o = el as? JsonObject ?: return@forEach
-            var rawType = normalizeToken(o.strAny("type", "name") ?: return@forEach)
-            if (rawType == "light_leak_flash") rawType = "light_leak"
-            if (rawType !in VALID_TRANSITIONS) {
-                warnings += "Skipped unknown transition: $rawType"
+            val origType = normalizeToken(o.strAny("type", "name") ?: return@forEach)
+            val rawType = resolveTransition(origType)
+            if (rawType == null) {
+                warnings += "Skipped unknown transition: $origType"
                 return@forEach
+            }
+            if (rawType != origType && origType != "light_leak_flash") {
+                warnings += "Auto-mapped transition '$origType' -> '$rawType'."
             }
             val atMs = (o.longAny("at_ms", "timestamp_ms", "time_ms", "atMs") ?: 0L).coerceIn(0L, 3_600_000L)
             val durMs = (o.longAny("duration_ms", "durationMs") ?: 350L).coerceIn(100L, 2000L)
@@ -445,13 +654,15 @@ object MakeEffectsSanitizer {
 
         // 6E. Procedural Motion Graphics (Dashed Ring, Light Ribbon, Shockwave, Viewfinder, Glow Rays)
         val motionGraphics = mutableListOf<EffectsMotionGraphicItem>()
-        root.arrAny("motion_graphics", "graphics", "overlays", "motionGraphics")?.forEach { el ->
+        root.arrAny("motion_graphics", "graphics", "motionGraphics")?.forEach { el ->
             val o = el as? JsonObject ?: return@forEach
-            val rawType = normalizeToken(o.strAny("type", "name") ?: return@forEach)
-            if (rawType !in VALID_MOTION_GRAPHICS) {
-                warnings += "Skipped unknown motion graphic: $rawType"
+            val origType = normalizeToken(o.strAny("type", "name") ?: return@forEach)
+            val rawType = resolveMotionGraphic(origType)
+            if (rawType == null) {
+                warnings += "Skipped unknown motion graphic: $origType"
                 return@forEach
             }
+            if (rawType != origType) warnings += "Auto-mapped motion_graphic '$origType' -> '$rawType'."
             val startMs = (o.longAny("start_ms", "time_ms", "startMs") ?: 0L).coerceIn(0L, 3_600_000L)
             val durMs = (o.longAny("duration_ms", "durationMs") ?: 700L).coerceIn(150L, 20_000L)
             val rawInt = o.floatAny("intensity", "opacity") ?: 85f
@@ -476,28 +687,40 @@ object MakeEffectsSanitizer {
             val o = el as? JsonObject ?: return@forEach
             val txt = o.strAny("text", "content", "label")?.trim()?.take(120) ?: return@forEach
             if (txt.isEmpty()) return@forEach
-            val font = normalizeToken(o.strAny("font", "font_id", "fontId") ?: "bold")
-                .let { if (it in VALID_FONTS) it else "bold" }
-            val animIn = normalizeToken(o.strAny("anim_in", "animation", "animIn") ?: "pop")
-                .let { if (it in VALID_TEXT_ANIMS) it else "pop" }
-            val animOut = normalizeToken(o.strAny("anim_out", "animOut") ?: "fade")
-                .let { if (it in VALID_TEXT_ANIMS) it else "fade" }
+            val font = resolveFont(normalizeToken(o.strAny("font", "font_id", "fontId") ?: "bold"))
+            val animIn = resolveTextAnim(normalizeToken(o.strAny("anim_in", "animation", "animIn") ?: "pop"), "pop")
+            val animOut = resolveTextAnim(normalizeToken(o.strAny("anim_out", "animOut") ?: "fade"), "fade")
             val txtId = o.strAny("id")?.take(48)?.ifBlank { null } ?: "txt_${kineticTexts.size}"
+            val ktStart = (o.timeMsAny("start_ms", "time_ms", "startMs", secKeys = arrayOf("start_sec", "time_sec")) ?: 0L).coerceIn(0L, 3_600_000L)
+            val ktEndOpt = o.timeMsAny("end_ms", "endMs", secKeys = arrayOf("end_sec"))
+            val ktDur = (o.timeMsAny("duration_ms", "durationMs", secKeys = arrayOf("duration_sec")) ?: if (ktEndOpt != null) (ktEndOpt - ktStart) else 2000L)
+                .coerceIn(300L, 600_000L)
+            val rawAlignStr = normalizeToken(o.strAny("alignment", "align", "text_align") ?: "")
+            val alignInt = when (rawAlignStr) {
+                "left", "start" -> 0
+                "right", "end" -> 2
+                "center", "middle" -> 1
+                else -> (o.intAny("alignment", "align") ?: 1).coerceIn(0, 2)
+            }
+            val rawMaxW = o.floatAny("max_width_ratio", "maxWidthRatio", "max_width", "wrap_width") ?: 0.88f
+            val normMaxW = if (rawMaxW > 1.5f) (rawMaxW / 100f).coerceIn(0.30f, 0.95f) else rawMaxW.coerceIn(0.30f, 0.95f)
             kineticTexts += EffectsKineticTextSpec(
                 id = txtId,
                 text = txt,
-                startMs = (o.longAny("start_ms", "time_ms", "startMs") ?: 0L).coerceIn(0L, 3_600_000L),
-                durationMs = (o.longAny("duration_ms", "durationMs") ?: 2000L).coerceIn(300L, 60_000L),
-                syncToBeatIndex = (o.intAny("beat_index", "sync_to_beat", "syncToBeatIndex") ?: -1).coerceIn(-1, 64),
-                posX = (o.floatAny("x", "pos_x", "posX") ?: 0.5f).coerceIn(0.1f, 0.9f),
-                posY = (o.floatAny("y", "pos_y", "posY") ?: 0.78f).coerceIn(0.1f, 0.92f),
+                startMs = ktStart,
+                durationMs = ktDur,
+                syncToBeatIndex = (o.intAny("beat_index", "sync_to_beat", "syncToBeatIndex") ?: -1).coerceIn(-1, 128),
+                posX = (o.floatAny("x", "pos_x", "posX") ?: 0.5f).coerceIn(0.08f, 0.92f),
+                posY = (o.floatAny("y", "pos_y", "posY") ?: 0.78f).coerceIn(0.08f, 0.92f),
                 fontId = font,
-                fontSizeSp = (o.floatAny("size", "font_size", "fontSizeSp") ?: 26f).coerceIn(14f, 54f),
+                fontSizeSp = (o.floatAny("size", "font_size", "fontSizeSp") ?: 26f).coerceIn(14f, 64f),
                 textColorHex = parseColorHex(o.strAny("color", "text_color", "textColor")) ?: 0xFFFFFFFF,
                 borderColorHex = parseColorHex(o.strAny("border_color", "stroke_color")) ?: 0xFF000000,
                 borderWidthDp = (o.floatAny("border_width", "stroke_width") ?: 2.8f).coerceIn(0f, 8f),
                 labelBgColorHex = parseColorHex(o.strAny("bg_color", "label_bg", "background")) ?: 0x00000000,
                 shadowEnabled = o.boolAny("shadow", "glow") ?: true,
+                alignment = alignInt,
+                maxWidthRatio = normMaxW,
                 animIn = animIn,
                 animOut = animOut,
                 zOrder = normalizeToken(o.strAny("z_order", "zOrder", "depth") ?: "front")
@@ -530,7 +753,7 @@ object MakeEffectsSanitizer {
         }
 
         // 6B. Time-Ranged / Per-Clip Adjustment Layers & Subject FX Layers
-        val adjustmentLayers = mutableListOf<EffectsAdjustmentLayer>()
+        val adjustmentLayers = autoRoutedAdjustments.toMutableList()
         root.arrAny("adjustment_layers", "adjustmentLayers", "color_layers", "colorLayers")?.forEach { el ->
             val o = el as? JsonObject ?: return@forEach
             val st = (o.longAny("start_ms", "startMs", "time_ms") ?: 0L).coerceIn(0L, 3_600_000L)
@@ -585,27 +808,16 @@ object MakeEffectsSanitizer {
             )
         }
 
-        val overlayLayers = mutableListOf<EffectsOverlayLayer>()
+        val overlayLayers = autoRoutedOverlays.toMutableList()
         root.arrAny("overlay_layers", "overlayLayers", "overlays")?.forEach { el ->
             val o = el as? JsonObject ?: return@forEach
             val rawType = normalizeToken(o.strAny("type", "overlay", "asset", "name") ?: return@forEach)
-            val mappedType = when (rawType) {
-                "speedlines", "speed_lines_overlay", "manga_speedlines" -> "anime_speedlines"
-                "eye_glow", "eye_flare", "red_eyes", "red_eye_glow" -> "red_eye_flare"
-                "burn", "film_overlay", "fire_burn" -> "film_burn"
-                "light_leak", "gold_leak" -> "light_leak_gold"
-                "red_leak", "crimson_leak" -> "light_leak_crimson"
-                "bokeh", "orbs" -> "bokeh_orbs"
-                "tear", "ripped_paper" -> "paper_tear"
-                "flare", "lens_flash" -> "flash_flare"
-                "solid", "color_fill" -> "solid_color"
-                "gradient", "color_wash" -> "gradient_wash"
-                else -> rawType
-            }
-            if (mappedType !in ProceduralOverlayRenderer.SUPPORTED_OVERLAY_TYPES) {
+            val mappedType = resolveOverlayType(rawType)
+            if (mappedType == null) {
                 warnings += "Skipped unsupported overlay_layer type: $rawType"
                 return@forEach
             }
+            if (mappedType != rawType) warnings += "Auto-mapped overlay '$rawType' -> '$mappedType'."
             val rawBlend = normalizeToken(o.strAny("blend_mode", "blendMode", "blend") ?: "screen")
             val blend = if (rawBlend in ProceduralOverlayRenderer.SUPPORTED_BLEND_MODES) rawBlend else "screen"
             val st = (o.longAny("start_ms", "startMs", "at_ms") ?: 0L).coerceIn(0L, 3_600_000L)
@@ -741,7 +953,9 @@ object MakeEffectsSanitizer {
             deleteIds = deleteIds,
             name = name,
             smoothSlowMo = autoSmoothSlowMo,
-            timelineOps = timelineOps.take(48),
+            canvasOps = canvasOps,
+            timelineOps = timelineOps.take(64),
+            audioOps = audioOps.take(64),
             cuts = cuts.take(32),
             speedRamps = speedRamps.sortedBy { it.timeMs }.take(24),
             freezeFrames = freezeFrames.sortedBy { it.timestampMs }.take(12),
@@ -759,15 +973,15 @@ object MakeEffectsSanitizer {
             cutoutReveals = cutoutReveals.take(6),
             motionGraphics = motionGraphics.take(24),
             overlayLayers = overlayLayers.take(24),
-            sfxLayers = sfxLayers.take(24),
+            sfxLayers = sfxLayers.take(64),
             maskLayers = maskLayers.take(16),
             audioAutomations = audioAutomations.take(16),
-            kineticTexts = kineticTexts.take(24),
+            kineticTexts = kineticTexts.take(120),
             audioFx = audioFx
         )
 
         var activeModules = 0
-        if (timelineOps.isNotEmpty() || cuts.isNotEmpty() || speedRamps.isNotEmpty() || freezeFrames.isNotEmpty() || smoothSlowMo) activeModules++
+        if (canvasOps.enabled || timelineOps.isNotEmpty() || audioOps.isNotEmpty() || cuts.isNotEmpty() || speedRamps.isNotEmpty() || freezeFrames.isNotEmpty() || smoothSlowMo) activeModules++
         if (keyframes.isNotEmpty() || comboAnims.isNotEmpty()) activeModules++
         if (visualFx.isNotEmpty()) activeModules++
         if (transitions.isNotEmpty()) activeModules++
@@ -822,6 +1036,211 @@ object MakeEffectsSanitizer {
             nums[2].coerceIn(0f, 1f),
             nums[3].coerceIn(-1.5f, 2.5f)
         )
+    }
+
+    private fun unwrapRootObject(raw: JsonObject): JsonObject {
+        val knownTopKeys = setOf(
+            "schema_version", "schemaVersion", "canvas_ops", "canvasOps", "canvas",
+            "timeline_ops", "timelineOps", "audio_ops", "audioOps", "visual_effects", "effects",
+            "kinetic_texts", "texts", "captions", "sfx_layers", "sfx", "camera_keyframes",
+            "speed_ramps", "transitions", "adjustment_layers", "overlay_layers", "mask_layers",
+            "audio_automation", "color_grade", "audio_fx", "beat_sync", "cuts"
+        )
+        if (raw.keys.any { it in knownTopKeys }) return raw
+        for (wrapper in listOf("preset", "edit", "plan", "effects_plan", "data", "config", "project")) {
+            val nested = raw[wrapper] as? JsonObject
+            if (nested != null && nested.keys.any { it in knownTopKeys }) return nested
+        }
+        return raw
+    }
+
+    private fun resolveTimelineOp(raw: String): String? {
+        if (raw in VALID_TIMELINE_OPS) return raw
+        return when {
+            raw in setOf("extend_photo", "photo_duration", "set_duration", "resize_photo", "stretch_photo", "set_clip_duration") -> "set_photo_duration"
+            raw in setOf("set_all_photo_duration", "all_photo_duration", "all_photos_duration") -> "apply_all_photo_duration"
+            raw in setOf("trim", "crop_time", "trim_video") -> "trim_clip"
+            raw in setOf("split", "cut", "cut_at_ms", "split_clip", "split_video") -> "split_at_ms"
+            raw in setOf("delete_clip", "remove_clip", "delete_index", "remove_clip_index") -> "delete_clip_index"
+            raw in setOf("delete_range", "cut_range", "remove_range", "delete_time_range", "cut_out") -> "delete_range_ms"
+            raw in setOf("duplicate", "duplicate_clip", "copy_clip", "clone_clip") -> "duplicate_clip_index"
+            raw in setOf("reorder", "move_clip", "swap_clips") -> "reorder_clips"
+            raw in setOf("speed", "clip_speed", "set_speed") -> "set_clip_speed"
+            raw in setOf("transition", "clip_transition", "set_transition") -> "set_clip_transition"
+            raw in setOf("all_transitions", "set_all_transitions") -> "apply_all_transitions"
+            raw in setOf("volume", "clip_volume", "mute_clip", "set_volume") -> "set_clip_volume"
+            else -> null
+        }
+    }
+
+    private fun resolveAudioOp(raw: String): String? {
+        if (raw in VALID_AUDIO_OPS) return raw
+        return when {
+            raw in setOf("split_audio", "cut_audio", "split_at_ms", "split_voiceover") -> "split_audio_at_ms"
+            raw in setOf("trim", "trim_voiceover", "trim_track") -> "trim_audio"
+            raw in setOf("delete_range", "cut_range", "remove_range", "cut_pause", "remove_silence", "delete_pause", "cut_audio_range") -> "delete_audio_range"
+            raw in setOf("shift_audio", "move_audio", "offset_audio", "delay_audio", "set_audio_start_ms") -> "shift_audio_start_ms"
+            raw in setOf("audio_volume", "volume", "mute_audio", "gain") -> "set_audio_volume"
+            raw in setOf("audio_speed", "speed") -> "set_audio_speed"
+            raw in setOf("sync_to_audio", "match_audio_duration", "extend_to_audio", "fit_video_to_audio", "match_voiceover") -> "sync_video_to_audio_duration"
+            else -> null
+        }
+    }
+
+    private fun resolveVisualEffect(raw: String): String? {
+        if (raw in VALID_VISUAL_TYPES) {
+            return when (raw) {
+                "chromatic_aberration" -> "rgb_split"
+                "scanlines" -> "vhs"
+                "glow" -> "bloom"
+                "cartoon" -> "toon_shade"
+                "solarize" -> "invert_flash"
+                else -> raw
+            }
+        }
+        return when {
+            raw in setOf("screen_shake", "camera_shake", "impact_shake", "hit_shake", "quake", "jitter", "micro_shake") -> "shake"
+            raw in setOf("rotate_shake", "spin_shake", "tilt_shake", "roll_shake") -> "rotational_shake"
+            raw in setOf("white_flash", "black_flash", "beat_flash", "impact_flash", "exposure_flash") -> "flash"
+            raw in setOf("flicker", "strobe_flash", "blink") -> "strobe"
+            raw in setOf("zoom_blur", "spin_blur", "center_blur", "punch_blur") -> "radial_blur"
+            raw in setOf("directional_blur", "dir_blur", "linear_blur", "whip_blur", "speed_blur") -> "motion_blur"
+            raw in setOf("blur", "gaussian_blur", "soft_blur", "out_of_focus", "focus_blur") -> "defocus"
+            raw in setOf("focus_in", "blur_reveal", "focus_pull_in") -> "blur_in"
+            raw in setOf("focus_out", "focus_pull_out") -> "blur_out"
+            raw in setOf("rgb", "chromatic", "chroma_split", "color_split", "aberration") -> "rgb_split"
+            raw in setOf("glitch_burst", "digital_glitch", "pixel_glitch", "datamosh", "distortion", "static") -> "glitch"
+            raw in setOf("negative", "invert", "negative_flash") -> "invert_flash"
+            raw in setOf("echo", "ghost", "afterimage", "double_exposure", "trail") -> "ghost_echo"
+            raw in setOf("stretch", "wave_reveal", "elastic_reveal") -> "stretch_reveal"
+            raw in setOf("crt", "tv_bars", "vertical_glitch", "pixel_bars") -> "crt_bars"
+            raw in setOf("cel_shade", "anime_outline", "comic", "sketch") -> "toon_shade"
+            raw in setOf("dream_glow", "soft_glow", "halation", "highlight_glow") -> "bloom"
+            raw in setOf("flare", "anamorphic_flare", "sun_flare") -> "lens_flare"
+            raw in setOf("retro", "tape", "vcr", "analog", "crt_scanlines") -> "vhs"
+            raw in setOf("wave", "water_ripple", "shockwave", "distort_wave") -> "ripple"
+            raw in setOf("sparks", "fire_sparks", "cinders", "ash") -> "embers"
+            raw in setOf("motes", "floating_dust", "film_dust") -> "dust"
+            raw in setOf("rainfall", "drizzle") -> "rain"
+            raw in setOf("snowfall", "flakes") -> "snow"
+            raw in setOf("dots", "manga_dots", "comic_dots") -> "halftone"
+            raw in setOf("stars", "galaxy", "anime_lines") -> "starfield"
+            raw in setOf("red_leak", "crimson_leak", "red_flash") -> "red_light_leak"
+            "shake" in raw -> "shake"
+            "blur" in raw -> if ("radial" in raw || "zoom" in raw) "radial_blur" else "motion_blur"
+            "glitch" in raw -> "glitch"
+            "flash" in raw -> "flash"
+            "rgb" in raw || "chroma" in raw -> "rgb_split"
+            "glow" in raw || "bloom" in raw -> "bloom"
+            else -> null
+        }
+    }
+
+    private fun resolveOverlayType(raw: String): String? {
+        if (raw in ProceduralOverlayRenderer.SUPPORTED_OVERLAY_TYPES) return raw
+        return when {
+            raw in setOf("speedlines", "speed_lines_overlay", "manga_speedlines", "anime_lines") -> "anime_speedlines"
+            raw in setOf("eye_glow", "eye_flare", "red_eyes", "red_eye_glow") -> "red_eye_flare"
+            raw in setOf("burn", "film_overlay", "fire_burn", "fire", "flame") -> "film_burn"
+            raw in setOf("light_leak", "gold_leak", "warm_leak", "golden_leak") -> "light_leak_gold"
+            raw in setOf("red_leak", "crimson_leak") -> "light_leak_crimson"
+            raw in setOf("bokeh", "orbs", "light_orbs", "particles_bokeh") -> "bokeh_orbs"
+            raw in setOf("tear", "ripped_paper", "paper_rip") -> "paper_tear"
+            raw in setOf("flare", "lens_flash", "optical_flare") -> "flash_flare"
+            raw in setOf("solid", "color_fill", "matte", "green_screen") -> "solid_color"
+            raw in setOf("gradient", "color_wash", "tint_wash") -> "gradient_wash"
+            raw in setOf("fog", "mist", "haze", "clouds", "steam") -> "smoke"
+            raw in setOf("dark_vignette", "pulse_vignette") -> "vignette_pulse"
+            else -> null
+        }
+    }
+
+    private fun resolveTransition(raw: String): String? {
+        if (raw == "light_leak_flash") return "light_leak"
+        if (raw in VALID_TRANSITIONS) return raw
+        return when {
+            raw in setOf("fade", "dissolve", "crossfade", "cross_fade", "mix", "smooth_cut") -> "cross_dissolve"
+            raw in setOf("whip", "swish_pan", "pan", "fast_pan") -> "whip_pan"
+            raw in setOf("zoom", "zoom_in", "zoom_out", "crash_zoom", "pull_in") -> "zoom_through"
+            raw in setOf("glitch", "digital_cut", "static_cut") -> "glitch_cut"
+            raw in setOf("blur", "blur_cut", "gaussian_transition", "focus_transition") -> "blur_transition"
+            raw in setOf("invert", "flash_cut", "white_cut") -> "invert_cut"
+            raw in setOf("push", "wipe", "slide_left", "slide_right", "slide_up") -> "slide"
+            raw in setOf("luma", "fade_black", "dip_to_black", "black_fade") -> "luma_fade"
+            raw in setOf("film_roll", "filmstrip", "reel_roll") -> "filmstrip_roll"
+            "zoom" in raw -> "zoom_through"
+            "whip" in raw || "pan" in raw -> "whip_pan"
+            "glitch" in raw -> "glitch_cut"
+            "blur" in raw -> "blur_transition"
+            "leak" in raw || "burn" in raw -> "light_leak"
+            "fade" in raw || "dissolve" in raw -> "cross_dissolve"
+            "slide" in raw || "wipe" in raw -> "slide"
+            else -> null
+        }
+    }
+
+    private fun resolveComboAnim(raw: String): String? {
+        if (raw in VALID_COMBO_ANIMS) return raw
+        return when {
+            raw in setOf("zoom", "zoom_in", "punch", "zoom_punch", "pop_in", "impact") -> "zoom_burst"
+            raw in setOf("shake", "shake_hit", "bounce_in") -> "shake_in"
+            raw in setOf("rotate", "spin_in", "twirl") -> "spin"
+            raw in setOf("pendulum", "sway", "rock") -> "swing"
+            "slide" in raw -> if ("right" in raw) "slide_right" else "slide_left"
+            "zoom" in raw -> "zoom_burst"
+            "shake" in raw -> "shake_in"
+            "spin" in raw -> "spin"
+            "pop" in raw -> "pop"
+            else -> null
+        }
+    }
+
+    private fun resolveMotionGraphic(raw: String): String? {
+        if (raw in VALID_MOTION_GRAPHICS) return raw
+        return when {
+            raw in setOf("ring", "circle_ring", "hud_ring", "dashed_circle") -> "dashed_ring"
+            raw in setOf("ribbon", "streak", "neon_line", "light_streak") -> "light_ribbon"
+            raw in setOf("shockwave", "pulse_ring", "ripple_ring", "sonic_ring") -> "shockwave_ring"
+            raw in setOf("viewfinder", "camera_frame", "rec_frame", "hud_frame") -> "viewfinder_frame"
+            raw in setOf("rays", "sun_rays", "light_rays", "god_rays") -> "glow_rays"
+            else -> null
+        }
+    }
+
+    private fun resolveFont(raw: String): String {
+        if (raw in VALID_FONTS) return raw
+        return when {
+            raw in setOf("impact", "heavy", "black", "montserrat", "bebas", "anton") -> "bold"
+            raw in setOf("narrow", "tall", "oswald", "compact") -> "condensed"
+            raw in setOf("code", "monospace", "courier", "terminal", "tech") -> "mono"
+            raw in setOf("georgia", "times", "cinematic", "editorial", "elegant") -> "serif"
+            raw in setOf("title", "poster", "headline") -> "display"
+            raw in setOf("clean", "regular", "roboto", "inter", "arial") -> "sans"
+            else -> "bold"
+        }
+    }
+
+    private fun resolveTextAnim(raw: String, fallback: String): String {
+        if (raw in VALID_TEXT_ANIMS) return raw
+        return when {
+            raw in setOf("pop_in", "bounce", "scale", "zoom", "zoom_in", "spring", "punch") -> "pop"
+            raw in setOf("fade_in", "fade_out", "dissolve", "opacity") -> "fade"
+            raw in setOf("type", "typing", "karaoke", "word_by_word", "reveal") -> "typewriter"
+            "up" in raw || "rise" in raw -> "slide_up"
+            "down" in raw || "drop" in raw -> "slide_down"
+            "left" in raw -> "slide_left"
+            "right" in raw -> "slide_right"
+            else -> fallback
+        }
+    }
+
+    private fun JsonObject.timeMsAny(vararg msKeys: String, secKeys: Array<String> = emptyArray()): Long? {
+        longAny(*msKeys)?.let { return it }
+        for (sk in secKeys) {
+            val sec = floatAny(sk)
+            if (sec != null) return (sec * 1000f).toLong()
+        }
+        return null
     }
 
     private fun parseColorHex(raw: String?): Long? {

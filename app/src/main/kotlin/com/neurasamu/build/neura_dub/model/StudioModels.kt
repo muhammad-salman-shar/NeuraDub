@@ -176,6 +176,7 @@ data class TextClipItem(
     val labelCornerDp: Float = 8f,
     val opacity: Float = 1.0f,
     val alignment: Int = 1,
+    val maxWidthRatio: Float = 0.88f,
     val isBold: Boolean = true,
     val isItalic: Boolean = false,
     val isUnderline: Boolean = false,
@@ -205,6 +206,9 @@ data class EditSnapshot(
     val canvasZoom: Float = 1.0f,
     val canvasPanX: Float = 0f,
     val canvasPanY: Float = 0f,
+    val canvasBgMode: String = "black",
+    val canvasBgColorHex: Long = 0xFF000000,
+    val canvasFitMode: String = "fill",
 
     val rotationDeg: Int = 0,
     val flipHorizontal: Boolean = false,

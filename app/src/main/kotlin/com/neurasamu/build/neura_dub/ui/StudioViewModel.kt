@@ -2508,8 +2508,17 @@ class StudioViewModel @Inject constructor(
                 statusLine = if (spec.beatSync.enabled) "Loading Effects & Detecting Audio Beats..." else "Loading Effects..."
             )
 
-            val totalDurMs = current.effectiveVideoClips().sumOf { it.visibleDurationMs() }
-                .coerceAtLeast(current.durationMs.coerceAtLeast(1000L))
+            val preOpDurMs = maxOf(
+                current.effectiveVideoClips().sumOf { it.visibleDurationMs() },
+                current.editState.audioClips.maxOfOrNull { it.endMs() } ?: 0L,
+                current.durationMs,
+                1000L
+            )
+            val totalDurMs = MakeEffectsSanitizer.projectEffectiveDurationMs(
+                current = current.editState.copy(videoClips = current.effectiveVideoClips()),
+                spec = spec,
+                fallbackDurationMs = preOpDurMs
+            )
 
             val needsBeats = spec.beatSync.enabled ||
                 spec.visualEffects.any { it.syncToBeats } ||
@@ -2617,11 +2626,9 @@ class StudioViewModel @Inject constructor(
             _undoStack.value = (_undoStack.value + oldSnap).takeLast(40)
             _redoStack.value = emptyList()
 
-            val newDur = if (summary.updatedSnapshot.videoClips.isNotEmpty()) {
-                summary.updatedSnapshot.videoClips.sumOf { it.visibleDurationMs() }.coerceAtLeast(100L)
-            } else {
-                latestProject.durationMs
-            }
+            val videoDurAfter = summary.updatedSnapshot.videoClips.sumOf { it.visibleDurationMs() }
+            val audioDurAfter = summary.updatedSnapshot.audioClips.maxOfOrNull { it.endMs() } ?: 0L
+            val newDur = maxOf(videoDurAfter, audioDurAfter, if (videoDurAfter > 0L) 100L else latestProject.durationMs)
 
             val updatedProject = latestProject.copy(
                 durationMs = newDur,
@@ -2631,13 +2638,15 @@ class StudioViewModel @Inject constructor(
             _activeProject.value = updatedProject
             scheduleDebouncedDraftSave(updatedProject)
 
-            if (spec.audioFx.enabled || summary.appliedCuts > 0 || summary.appliedTimelineOps > 0 || spec.speedRamps.isNotEmpty() || summary.addedSfxCount > 0 || spec.sfxLayers.isNotEmpty() || spec.audioAutomations.isNotEmpty()) {
+            if (spec.audioFx.enabled || summary.appliedCuts > 0 || summary.appliedTimelineOps > 0 || summary.appliedAudioOps > 0 || spec.audioOps.isNotEmpty() || spec.speedRamps.isNotEmpty() || summary.addedSfxCount > 0 || spec.sfxLayers.isNotEmpty() || spec.audioAutomations.isNotEmpty()) {
                 scheduleAudioCacheRebuild(updatedProject)
             }
 
             val parts = mutableListOf<String>()
             if (summary.detectedBeatCount > 0) parts += "${summary.detectedBeatCount} beats"
+            if (summary.appliedCanvasOps) parts += "canvas"
             if (summary.appliedTimelineOps > 0) parts += "${summary.appliedTimelineOps} ops"
+            if (summary.appliedAudioOps > 0) parts += "${summary.appliedAudioOps} audio ops"
             if (summary.appliedCuts > 0) parts += "${summary.appliedCuts} cuts"
             if (summary.totalFxCount > 0) parts += "${summary.totalFxCount} FX"
             if (summary.addedSfxCount > 0) parts += "${summary.addedSfxCount} SFX"
