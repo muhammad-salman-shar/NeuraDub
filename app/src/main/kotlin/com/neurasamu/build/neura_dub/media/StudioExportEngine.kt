@@ -1582,22 +1582,29 @@ object StudioExportEngine {
             val outRatio = (width.toFloat() / height.coerceAtLeast(1).toFloat()).coerceIn(0.1f, 4.0f)
             val safeVidRatio = sourceVideoRatio.coerceIn(0.1f, 4.0f)
 
+            val hasCrop = state.hasActiveCrop()
+            val cw = if (hasCrop) (state.cropRight - state.cropLeft).coerceIn(0.05f, 1f) else 1f
+            val ch = if (hasCrop) (state.cropBottom - state.cropTop).coerceIn(0.05f, 1f) else 1f
+            val cx = if (hasCrop) ((state.cropLeft + state.cropRight) * 0.5f) - 0.5f else 0f
+            val cy = if (hasCrop) ((state.cropTop + state.cropBottom) * 0.5f) - 0.5f else 0f
+            val effVidRatio = (safeVidRatio * (cw / ch)).coerceIn(0.1f, 4.0f)
+
             val isFitMode = state.canvasFitMode == "fit"
             val fillScaleX = if (isFitMode) {
-                if (safeVidRatio < outRatio) (safeVidRatio / outRatio) else 1.0f
+                if (effVidRatio < outRatio) (effVidRatio / outRatio) else 1.0f
             } else {
-                if (safeVidRatio > outRatio) (safeVidRatio / outRatio) else 1.0f
+                if (effVidRatio > outRatio) (effVidRatio / outRatio) else 1.0f
             }
             val fillScaleY = if (isFitMode) {
-                if (safeVidRatio > outRatio) (outRatio / safeVidRatio) else 1.0f
+                if (effVidRatio > outRatio) (outRatio / effVidRatio) else 1.0f
             } else {
-                if (safeVidRatio < outRatio) (outRatio / safeVidRatio) else 1.0f
+                if (effVidRatio < outRatio) (outRatio / effVidRatio) else 1.0f
             }
             val userZoom = state.canvasZoom.coerceIn(0.1f, 4.0f)
-            val sx = fillScaleX * userZoom
-            val sy = fillScaleY * userZoom
-            val tx = (state.canvasPanX.coerceIn(-1.2f, 1.2f) * 2f)
-            val ty = (-state.canvasPanY.coerceIn(-1.2f, 1.2f) * 2f)
+            val sx = (fillScaleX * userZoom) / cw
+            val sy = (fillScaleY * userZoom) / ch
+            val tx = (state.canvasPanX.coerceIn(-1.2f, 1.2f) * 2f) + (-cx * 2f * sx * flipX)
+            val ty = (-state.canvasPanY.coerceIn(-1.2f, 1.2f) * 2f) + (cy * 2f * sy)
 
             fun transformPos(rawX: Float, rawY: Float): Pair<Float, Float> {
                 val fx = (rawX * flipX * sx) + tx
@@ -2137,22 +2144,29 @@ object StudioExportEngine {
             val rot = ((state.rotationDeg % 360) + 360) % 360
             val outRatio = (width.toFloat() / height.coerceAtLeast(1).toFloat()).coerceIn(0.1f, 4.0f)
             val safeVidRatio = newRatio.coerceIn(0.1f, 4.0f)
+            val hasCrop = state.hasActiveCrop()
+            val cw = if (hasCrop) (state.cropRight - state.cropLeft).coerceIn(0.05f, 1f) else 1f
+            val ch = if (hasCrop) (state.cropBottom - state.cropTop).coerceIn(0.05f, 1f) else 1f
+            val cx = if (hasCrop) ((state.cropLeft + state.cropRight) * 0.5f) - 0.5f else 0f
+            val cy = if (hasCrop) ((state.cropTop + state.cropBottom) * 0.5f) - 0.5f else 0f
+            val effVidRatio = (safeVidRatio * (cw / ch)).coerceIn(0.1f, 4.0f)
+
             val isFitMode = state.canvasFitMode == "fit"
             val fillScaleX = if (isFitMode) {
-                if (safeVidRatio < outRatio) (safeVidRatio / outRatio) else 1.0f
+                if (effVidRatio < outRatio) (effVidRatio / outRatio) else 1.0f
             } else {
-                if (safeVidRatio > outRatio) (safeVidRatio / outRatio) else 1.0f
+                if (effVidRatio > outRatio) (effVidRatio / outRatio) else 1.0f
             }
             val fillScaleY = if (isFitMode) {
-                if (safeVidRatio > outRatio) (outRatio / safeVidRatio) else 1.0f
+                if (effVidRatio > outRatio) (outRatio / effVidRatio) else 1.0f
             } else {
-                if (safeVidRatio < outRatio) (outRatio / safeVidRatio) else 1.0f
+                if (effVidRatio < outRatio) (outRatio / effVidRatio) else 1.0f
             }
             val userZoom = state.canvasZoom.coerceIn(0.1f, 4.0f)
-            val sx = fillScaleX * userZoom
-            val sy = fillScaleY * userZoom
-            val tx = (state.canvasPanX.coerceIn(-1.2f, 1.2f) * 2f)
-            val ty = (-state.canvasPanY.coerceIn(-1.2f, 1.2f) * 2f)
+            val sx = (fillScaleX * userZoom) / cw
+            val sy = (fillScaleY * userZoom) / ch
+            val tx = (state.canvasPanX.coerceIn(-1.2f, 1.2f) * 2f) + (-cx * 2f * sx * flipX)
+            val ty = (-state.canvasPanY.coerceIn(-1.2f, 1.2f) * 2f) + (cy * 2f * sy)
 
             fun tPos(rawX: Float, rawY: Float): Pair<Float, Float> {
                 val fx = (rawX * flipX * sx) + tx

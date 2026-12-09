@@ -20,6 +20,8 @@ import com.neurasamu.build.neura_dub.ui.components.MakeEffectsUiState
 import com.neurasamu.build.neura_dub.ui.components.MakeEffectsBottomSheetContent
 import com.neurasamu.build.neura_dub.ui.components.AnimationActionToolbar
 import com.neurasamu.build.neura_dub.ui.components.EffectsActionToolbar
+import com.neurasamu.build.neura_dub.ui.components.CropToolBottomPanel
+import com.neurasamu.build.neura_dub.ui.components.computeCenteredCropForPreset
 import com.neurasamu.build.neura_dub.ui.components.ManualAnimationStudioSheet
 import com.neurasamu.build.neura_dub.ui.components.ManualAudioSfxSheet
 import com.neurasamu.build.neura_dub.ui.components.ManualAudioSweepSheet
@@ -378,6 +380,7 @@ fun EditorScreen(
     var isWatermarkEditorOpen by remember { mutableStateOf(false) }
     var activeTransitionDotIndex by remember { mutableStateOf<Int?>(null) }
     val isFilterAdjustMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.FILTER
+    val isCropToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.CROP
     val isTextToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.TEXT
     var selectedTextClipId by remember { mutableStateOf<String?>(null) }
     var isTextStyleEditorOpen by remember { mutableStateOf(false) }
@@ -481,6 +484,10 @@ fun EditorScreen(
                 countdownSeconds = countdownSeconds,
                 isVideoClipSelected = isVideoClipSelected,
                 isCanvasToolActive = (dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.CANVAS),
+                isCropToolActive = isCropToolMode,
+                onUpdateCrop = { l, t, r, b ->
+                    onUpdateEdit { s -> s.copy(cropLeft = l, cropTop = t, cropRight = r, cropBottom = b) }
+                },
                 bypassColorAdjust = isCompareOriginalHeld,
                 isTextToolMode = isTextToolMode,
                 selectedTextClipId = selectedTextClipId,
@@ -569,6 +576,44 @@ fun EditorScreen(
                     clip = activeVideoClip,
                     onVolumeChange = { vol -> onSetVideoClipVolume(activeVideoClip.id, vol) },
                     onExtractAudio = { onExtractAudioFromVideoClip(activeVideoClip.id) }
+                )
+            } else if (isCropToolMode) {
+                val cropClipW = (activeVideoClip?.width ?: 1920).coerceAtLeast(1)
+                val cropClipH = (activeVideoClip?.height ?: 1080).coerceAtLeast(1)
+                val cropClipRatio = cropClipW.toFloat() / cropClipH.toFloat()
+                CropToolBottomPanel(
+                    state = project.editState,
+                    sourceWidth = cropClipW,
+                    sourceHeight = cropClipH,
+                    onSelectAspectPreset = { presetId ->
+                        onUpdateEdit { s ->
+                            if (presetId == "free") {
+                                s.copy(cropAspectPreset = "free")
+                            } else {
+                                val box = computeCenteredCropForPreset(presetId, cropClipRatio)
+                                s.copy(
+                                    cropAspectPreset = presetId,
+                                    cropLeft = box[0],
+                                    cropTop = box[1],
+                                    cropRight = box[2],
+                                    cropBottom = box[3]
+                                )
+                            }
+                        }
+                    },
+                    onResetCrop = {
+                        onUpdateEdit { s ->
+                            s.copy(
+                                cropLeft = 0f,
+                                cropTop = 0f,
+                                cropRight = 1f,
+                                cropBottom = 1f,
+                                cropAspectPreset = "free"
+                            )
+                        }
+                    },
+                    onCancel = onCancelToolEditSession,
+                    onConfirm = onConfirmToolEditSession
                 )
             } else if (isTextToolMode) {
                 val selTextClip = project.editState.textClips.find { it.id == selectedTextClipId }
@@ -1009,6 +1054,7 @@ fun EditorScreen(
         AudioTool.SFX, AudioTool.SWEEP
     )
     if (isManualVideoSheet || isManualAudioSheet) {
+        androidx.compose.runtime.key(activeVideoTool, activeAudioTool) {
         val manualSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
             onDismissRequest = {
@@ -1099,6 +1145,7 @@ fun EditorScreen(
                     onDone = onConfirmToolEditSession
                 )
             }
+        }
         }
     }
 
@@ -1453,6 +1500,8 @@ private fun StudioStagePreview(
     countdownSeconds: Int,
     isVideoClipSelected: Boolean,
     isCanvasToolActive: Boolean,
+    isCropToolActive: Boolean = false,
+    onUpdateCrop: (Float, Float, Float, Float) -> Unit = { _, _, _, _ -> },
     bypassColorAdjust: Boolean = false,
     isTextToolMode: Boolean = false,
     selectedTextClipId: String? = null,
@@ -1475,7 +1524,7 @@ private fun StudioStagePreview(
     val clips = project.effectiveVideoClips()
     val hasRealVideo = !isAudioOnly && clips.any { !it.uriString.isNullOrBlank() }
 
-    val resolvedRatioFloat = project.resolvedCanvasAspectRatio()
+    val resolvedRatioFloat = if (isCropToolActive) project.primaryNativeAspectRatio() else project.resolvedCanvasAspectRatio()
     val stageModifier = if (isAudioOnly) {
         Modifier
             .fillMaxWidth()
@@ -1503,6 +1552,8 @@ private fun StudioStagePreview(
                 canvasAspectRatio = resolvedRatioFloat,
                 editState = state,
                 isCanvasGestureEnabled = isCanvasToolActive,
+                isCropToolActive = isCropToolActive,
+                onUpdateCrop = onUpdateCrop,
                 isPlaying = isPlaying,
                 isProxyReady = perfTelemetry.isProxyReady,
                 bypassColorAdjust = bypassColorAdjust,
@@ -2227,6 +2278,7 @@ private fun StudioToolsRibbon(
                             onSetVideoClipSpeed = onSetVideoClipSpeed,
                             onSetVideoClipKeepPitch = onSetVideoClipKeepPitch,
             onSetVideoClipSmoothSlowMo = onSetVideoClipSmoothSlowMo,
+                            onOpenCropTool = { onSelectVideoTool(VideoTool.CROP) },
                             onCloseToolDetail = onConfirmToolEditSession,
                             onCancelToolDetail = onCancelToolEditSession,
                             onUpdateEdit = onUpdateEdit
@@ -2372,6 +2424,7 @@ private fun VideoToolDetailPanel(
     onSetPhotoDurationMs: (Long) -> Unit = {},
     onApplyAllPhotoDurationMs: (Long) -> Unit = {},
     onCloseToolDetail: () -> Unit,
+    onOpenCropTool: () -> Unit = {},
     onCancelToolDetail: () -> Unit = onCloseToolDetail,
     onUpdateEdit: ((EditSnapshot) -> EditSnapshot) -> Unit
 ) {
@@ -2403,6 +2456,7 @@ private fun VideoToolDetailPanel(
                             s.copy(canvasFitMode = nextMode)
                         }
                     },
+                    onOpenCropBox = onOpenCropTool,
                     onConfirmDone = onCloseToolDetail
                 )
             }
@@ -2941,6 +2995,7 @@ private fun formatEstimatedMbSize(bytes: Long): String {
 
 private fun videoToolIcon(tool: VideoTool): ImageVector = when (tool) {
     VideoTool.CANVAS -> StudioIcons.CropFrame
+    VideoTool.CROP -> StudioIcons.CropFrame
     VideoTool.ANIMATION -> StudioIcons.MotionBlurAnim
     VideoTool.EFFECTS -> StudioIcons.SparklesMagic
     VideoTool.OVERLAYS -> StudioIcons.LayersPip
