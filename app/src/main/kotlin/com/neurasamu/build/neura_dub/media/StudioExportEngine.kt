@@ -2068,7 +2068,7 @@ object StudioExportEngine {
                         canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), gp)
                     }
                     "image" -> {
-                        val bgBmp = SubjectCutoutEngine.loadBackgroundBitmap(context, state.canvasBgImageUri)
+                        val bgBmp = SubjectCutoutEngine.loadBackgroundBitmap(null, state.canvasBgImageUri)
                         if (bgBmp != null) {
                             val bgScale = maxOf(w.toFloat() / bgBmp.width.coerceAtLeast(1), h.toFloat() / bgBmp.height.coerceAtLeast(1))
                             val dw = bgBmp.width * bgScale

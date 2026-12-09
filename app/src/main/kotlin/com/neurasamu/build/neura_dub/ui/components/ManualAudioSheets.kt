@@ -13,11 +13,22 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
+import androidx.compose.ui.graphics.vector.ImageVector
+import com.neurasamu.build.neura_dub.ui.theme.StudioBg
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -30,44 +41,95 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.neurasamu.build.neura_dub.audio.ProceduralSfxSynthesizer
+import com.neurasamu.build.neura_dub.media.MakeEffectsSanitizer
+import com.neurasamu.build.neura_dub.media.SanitizeResult
+import com.neurasamu.build.neura_dub.media.SubjectCutoutEngine
 import com.neurasamu.build.neura_dub.model.AudioClipItem
 import com.neurasamu.build.neura_dub.model.ClipKind
+import com.neurasamu.build.neura_dub.model.EffectsCutoutRevealItem
 import com.neurasamu.build.neura_dub.model.CompiledEffectsPlan
 import com.neurasamu.build.neura_dub.model.EditSnapshot
 import com.neurasamu.build.neura_dub.model.EffectsAudioAutomation
+import com.neurasamu.build.neura_dub.model.EffectsComboAnim
+import com.neurasamu.build.neura_dub.model.EffectsMaskLayer
+import com.neurasamu.build.neura_dub.model.EffectsOverlayLayer
+import com.neurasamu.build.neura_dub.model.EffectsSfxItem
+import com.neurasamu.build.neura_dub.model.EffectsSubjectFxSpec
+import com.neurasamu.build.neura_dub.model.EffectsVisualItem
+import com.neurasamu.build.neura_dub.model.SavedEffectsPreset
 import com.neurasamu.build.neura_dub.model.StudioProject
 import com.neurasamu.build.neura_dub.ui.theme.StudioBorder
 import com.neurasamu.build.neura_dub.ui.theme.StudioCyan
 import com.neurasamu.build.neura_dub.ui.theme.StudioRose
+import com.neurasamu.build.neura_dub.ui.theme.StudioSurface
+import com.neurasamu.build.neura_dub.ui.theme.StudioSurfaceElevated
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import java.util.UUID
 
-private fun EditSnapshot.ensureAudioPlan(): CompiledEffectsPlan =
+private fun EditSnapshot.ensurePlan(): CompiledEffectsPlan =
     activeEffectsPlan ?: CompiledEffectsPlan(schemaVersion = 3, name = "Manual Studio Edit")
 
 @Composable
-private fun AudioActionPill(
+private fun CategoryPill(
     label: String,
+    selected: Boolean,
     accent: Color = StudioCyan,
     onClick: () -> Unit
 ) {
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(Color(0xFF222228))
-            .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (selected) accent.copy(alpha = 0.20f) else Color(0xFF1B1B1F))
+            .border(1.dp, if (selected) accent else Color(0xFF2D2D34), RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 7.dp)
+    ) {
+        Text(
+            text = label,
+            color = if (selected) accent else Color(0xFFBDBDC4),
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+        )
+    }
+}
+
+@Composable
+private fun ClipActionPill(
+    label: String,
+    enabled: Boolean = true,
+    accent: Color = Color.White,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (enabled) Color(0xFF222228) else Color(0xFF151519))
+            .border(
+                1.dp,
+                if (enabled) accent.copy(alpha = 0.45f) else Color(0xFF26262C),
+                RoundedCornerShape(8.dp)
+            )
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 6.dp)
     ) {
-        Text(label, color = accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+        Text(
+            text = label,
+            color = if (enabled) accent else Color(0xFF55555D),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold
+        )
     }
 }
 
@@ -80,41 +142,30 @@ fun ManualAudioSfxSheet(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val sfxAssets = remember {
-        listOf(
-            "whoosh", "whoosh_heavy", "whoosh_fast", "riser", "cinematic_riser",
-            "bass_drop", "sub_boom", "impact_hit", "punch_hit", "glitch_zap",
-            "camera_shutter", "tape_stop", "heartbeat"
-        )
-    }
+    val sfxAssets = listOf(
+        "whoosh", "whoosh_heavy", "whoosh_fast", "riser", "cinematic_riser",
+        "bass_drop", "sub_boom", "impact_hit", "punch_hit", "glitch_zap",
+        "camera_shutter", "tape_stop", "heartbeat"
+    )
     var volume by remember { mutableFloatStateOf(0.85f) }
     var status by remember { mutableStateOf<String?>(null) }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(max = 460.dp)
+            .heightIn(max = 580.dp)
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("Offline SFX Studio", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-            AudioActionPill("Done", accent = StudioCyan, onClick = onDone)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("Sound Effects (48kHz Offline)", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            ClipActionPill("Done", accent = StudioCyan, onClick = onDone)
         }
         if (!status.isNullOrBlank()) {
             Text(status!!, color = StudioCyan, fontSize = 11.sp)
         }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             sfxAssets.forEach { asset ->
                 Box(
                     modifier = Modifier
@@ -122,30 +173,49 @@ fun ManualAudioSfxSheet(
                         .background(Color(0xFF1D1D24))
                         .border(1.dp, StudioBorder, RoundedCornerShape(10.dp))
                         .clickable {
+                            status = "Synthesizing ${asset.replace('_', ' ')}..."
                             scope.launch {
-                                try {
-                                    val wavFile = withContext(Dispatchers.IO) {
-                                        ProceduralSfxSynthesizer.getOrGenerateSfxWav(context, asset)
-                                    }
-                                    if (wavFile != null && wavFile.exists()) {
-                                        val dur = ProceduralSfxSynthesizer.durationMsFor(asset)
+                                val dur = ProceduralSfxSynthesizer.defaultDurationMs(asset)
+                                val wavFile = withContext(Dispatchers.IO) {
+                                    ProceduralSfxSynthesizer.getOrSynthesizeWav(
+                                        context = context,
+                                        asset = asset,
+                                        durationMs = dur,
+                                        pitchSemitones = 0f
+                                    )
+                                }
+                                if (wavFile != null && wavFile.exists()) {
+                                    val id = "man_sfx_${UUID.randomUUID().toString().take(8)}"
+                                    onUpdateEdit { snap ->
+                                        val sfxLane = (snap.audioClips.filterNot { it.id.startsWith("ai_sfx_") || it.id.startsWith("man_sfx_") }
+                                            .maxOfOrNull { it.laneIndex } ?: -1) + 1
                                         val clip = AudioClipItem(
-                                            id = "sfx_${UUID.randomUUID().toString().take(8)}",
+                                            id = id,
                                             kind = ClipKind.MUSIC,
-                                            label = "SFX: ${asset.replace('_', ' ')}",
+                                            title = "SFX: ${asset.replace('_', ' ')}",
                                             sourcePathOrUri = wavFile.absolutePath,
                                             isUri = false,
-                                            startTimeMs = currentTimeMs.coerceAtLeast(0L),
-                                            sourceDurationMs = dur,
-                                            volume = volume
+                                            startMs = currentTimeMs.coerceAtLeast(0L),
+                                            durationMs = dur,
+                                            laneIndex = sfxLane,
+                                            volume = volume,
+                                            enhanceEngineEnabled = false,
+                                            voicePreset = "Raw",
+                                            noiseGate = 0f,
+                                            deReverb = 0f,
+                                            eqBass = 0f,
+                                            eqPresence = 0f,
+                                            compressorDrive = 0f,
+                                            pitchSemitones = 0f
                                         )
-                                        onUpdateEdit { snap ->
-                                            snap.copy(audioClips = snap.audioClips + clip)
-                                        }
-                                        status = "Added ${asset.replace('_', ' ')} at ${String.format(Locale.US, "%.2fs", currentTimeMs / 1000f)}"
+                                        val p = snap.ensurePlan()
+                                        val sfxSpec = EffectsSfxItem(id = id, asset = asset, startMs = currentTimeMs, durationMs = dur, volume = volume)
+                                        snap.copy(
+                                            audioClips = snap.audioClips + clip,
+                                            activeEffectsPlan = p.copy(sfxLayers = p.sfxLayers + sfxSpec)
+                                        )
                                     }
-                                } catch (e: Throwable) {
-                                    status = "SFX error: ${e.message ?: "failed"}"
+                                    status = "Added ${asset.replace('_', ' ')} at ${String.format(Locale.US, "%.2fs", currentTimeMs / 1000f)}"
                                 }
                             }
                         }
@@ -156,16 +226,15 @@ fun ManualAudioSfxSheet(
             }
         }
         Text("SFX Volume: ${(volume * 100).toInt()}%", color = Color(0xFFA0A0AA), fontSize = 11.sp)
-        Slider(
-            value = volume.coerceIn(0.1f, 2.0f),
-            onValueChange = { volume = it },
-            valueRange = 0.1f..2.0f,
-            colors = SliderDefaults.colors(thumbColor = StudioCyan, activeTrackColor = StudioCyan)
-        )
+        Slider(value = volume, onValueChange = { volume = it }, valueRange = 0.1f..2.0f,
+            colors = SliderDefaults.colors(thumbColor = StudioCyan, activeTrackColor = StudioCyan))
         Spacer(Modifier.height(10.dp))
     }
 }
 
+/**
+ * Manual Audio Sweep Sheet (Muffled Lowpass Buildup & Volume Ramp)
+ */
 @Composable
 fun ManualAudioSweepSheet(
     project: StudioProject,
@@ -173,77 +242,78 @@ fun ManualAudioSweepSheet(
     onUpdateEdit: ((EditSnapshot) -> EditSnapshot) -> Unit,
     onDone: () -> Unit
 ) {
-    val totalDurMs = project.effectiveTotalDurationMs().coerceAtLeast(1000L)
     val activeSweeps = project.editState.activeEffectsPlan?.audioAutomations.orEmpty()
     var durMs by remember { mutableFloatStateOf(1600f) }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(max = 460.dp)
+            .heightIn(max = 580.dp)
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Text("Audio Sweeps (${activeSweeps.size})", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-            AudioActionPill("Done", accent = StudioCyan, onClick = onDone)
+            ClipActionPill("Done", accent = StudioCyan, onClick = onDone)
         }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            listOf(
-                "lowpass_in" to "Muffled → Clear",
-                "lowpass_out" to "Clear → Muffled",
-                "volume_fade_in" to "Volume Swell In",
-                "volume_fade_out" to "Volume Fade Out"
-            ).forEach { (kind, label) ->
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF1D1D24))
-                        .border(1.dp, StudioBorder, RoundedCornerShape(10.dp))
-                        .clickable {
-                            val start = currentTimeMs.coerceIn(0L, (totalDurMs - 300L).coerceAtLeast(0L))
-                            val span = durMs.toLong().coerceIn(300L, (totalDurMs - start).coerceAtLeast(300L))
-                            val auto = EffectsAudioAutomation(
-                                id = "swp_${UUID.randomUUID().toString().take(8)}",
-                                type = kind,
-                                startMs = start,
-                                durationMs = span
-                            )
-                            onUpdateEdit { snap ->
-                                val plan = snap.ensureAudioPlan()
-                                snap.copy(activeEffectsPlan = plan.copy(audioAutomations = plan.audioAutomations + auto))
-                            }
-                        }
-                        .padding(horizontal = 12.dp, vertical = 10.dp)
-                ) {
-                    Text(label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ClipActionPill("Muffled -> Clear (Drop)", accent = StudioCyan) {
+                val item = EffectsAudioAutomation(
+                    id = "swp_${UUID.randomUUID().toString().take(8)}",
+                    type = "lowpass_sweep",
+                    startMs = currentTimeMs.coerceAtLeast(0L),
+                    durationMs = durMs.toLong(),
+                    startCutoffHz = 360f,
+                    endCutoffHz = 18_500f,
+                    easing = "expo_in"
+                )
+                onUpdateEdit { snap ->
+                    val p = snap.ensurePlan()
+                    snap.copy(activeEffectsPlan = p.copy(audioAutomations = p.audioAutomations + item))
+                }
+            }
+            ClipActionPill("Clear -> Underwater", accent = StudioCyan) {
+                val item = EffectsAudioAutomation(
+                    id = "swp_${UUID.randomUUID().toString().take(8)}",
+                    type = "lowpass_sweep",
+                    startMs = currentTimeMs.coerceAtLeast(0L),
+                    durationMs = durMs.toLong(),
+                    startCutoffHz = 18_500f,
+                    endCutoffHz = 360f,
+                    easing = "ease_out"
+                )
+                onUpdateEdit { snap ->
+                    val p = snap.ensurePlan()
+                    snap.copy(activeEffectsPlan = p.copy(audioAutomations = p.audioAutomations + item))
+                }
+            }
+            ClipActionPill("Volume Fade-In Ramp", accent = Color.White) {
+                val item = EffectsAudioAutomation(
+                    id = "swp_${UUID.randomUUID().toString().take(8)}",
+                    type = "volume_ramp",
+                    startMs = currentTimeMs.coerceAtLeast(0L),
+                    durationMs = durMs.toLong(),
+                    startVolume = 0.1f,
+                    endVolume = 1.0f,
+                    easing = "ease_in_out"
+                )
+                onUpdateEdit { snap ->
+                    val p = snap.ensurePlan()
+                    snap.copy(activeEffectsPlan = p.copy(audioAutomations = p.audioAutomations + item))
                 }
             }
         }
         Text("Sweep Duration: ${durMs.toInt()} ms", color = Color(0xFFA0A0AA), fontSize = 11.sp)
-        Slider(
-            value = durMs.coerceIn(300f, 6000f),
-            onValueChange = { durMs = it },
-            valueRange = 300f..6000f,
-            colors = SliderDefaults.colors(thumbColor = StudioCyan, activeTrackColor = StudioCyan)
-        )
+        Slider(value = durMs, onValueChange = { durMs = it }, valueRange = 300f..6000f,
+            colors = SliderDefaults.colors(thumbColor = StudioCyan, activeTrackColor = StudioCyan))
         if (activeSweeps.isNotEmpty()) {
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 activeSweeps.forEach { sw ->
-                    AudioActionPill("${sw.type.replace('_', ' ')} ×", accent = StudioRose) {
+                    ClipActionPill("${sw.type.replace('_', ' ')} @ ${String.format(Locale.US, "%.1fs", sw.startMs / 1000f)} ×", accent = StudioRose) {
                         onUpdateEdit { snap ->
-                            val plan = snap.ensureAudioPlan()
-                            snap.copy(activeEffectsPlan = plan.copy(audioAutomations = plan.audioAutomations.filterNot { it.id == sw.id }))
+                            val p = snap.ensurePlan()
+                            snap.copy(activeEffectsPlan = p.copy(audioAutomations = p.audioAutomations.filterNot { it.id == sw.id }))
                         }
                     }
                 }

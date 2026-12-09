@@ -59,12 +59,12 @@ object SubjectCutoutEngine {
         }
     }
 
-    fun loadBackgroundBitmap(context: Context, pathOrUri: String?): Bitmap? {
+    fun loadBackgroundBitmap(context: Context?, pathOrUri: String?): Bitmap? {
         if (pathOrUri.isNullOrBlank()) return null
         bitmapMemCache[pathOrUri]?.let { if (!it.isRecycled) return it }
         val bmp = try {
             if (pathOrUri.startsWith("content://") || pathOrUri.startsWith("file://")) {
-                decodePhotoFullQuality(context, pathOrUri, maxDim = 1920)
+                if (context != null) decodePhotoFullQuality(context, pathOrUri, maxDim = 1920) else null
             } else {
                 val f = File(pathOrUri)
                 if (f.exists()) BitmapFactory.decodeFile(f.absolutePath) else null
