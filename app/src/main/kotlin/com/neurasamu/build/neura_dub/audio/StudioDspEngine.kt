@@ -529,7 +529,7 @@ object StudioDspEngine {
             val startUs = (trimStartRatio * totalDurationMs * 1000L).toLong().coerceAtLeast(0L)
             val endUs = (trimEndRatio * totalDurationMs * 1000L).toLong().coerceAtLeast(startUs + 100_000L)
             if (startUs > 0L) {
-                extractor.seekTo(startUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+                extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
             }
 
             decoder = MediaCodec.createDecoderByType(mime)

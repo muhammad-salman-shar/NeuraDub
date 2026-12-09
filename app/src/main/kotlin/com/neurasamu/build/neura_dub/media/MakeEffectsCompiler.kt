@@ -78,13 +78,43 @@ object MakeEffectsCompiler {
                 nextFitMode = co.fitMode
                 appliedCanvasOps = true
             }
+            var nextRot = next.rotationDeg
+            if (co.hasRotation) {
+                nextRot = co.rotationDeg
+                appliedCanvasOps = true
+            }
+            var nextZoom = next.canvasZoom
+            if (co.hasZoom) {
+                nextZoom = co.zoom.coerceIn(0.25f, 4.0f)
+                appliedCanvasOps = true
+            }
+            var nextPanX = next.canvasPanX
+            if (co.hasPanX) {
+                nextPanX = co.panX.coerceIn(-1.2f, 1.2f)
+                appliedCanvasOps = true
+            }
+            var nextPanY = next.canvasPanY
+            if (co.hasPanY) {
+                nextPanY = co.panY.coerceIn(-1.2f, 1.2f)
+                appliedCanvasOps = true
+            }
+            var nextFlip = next.flipHorizontal
+            if (co.hasFlipHorizontal) {
+                nextFlip = co.flipHorizontal
+                appliedCanvasOps = true
+            }
             if (appliedCanvasOps) {
                 next = next.copy(
                     aspectRatio = nextAr,
                     canvasPresetId = nextPreset,
                     canvasBgMode = nextBgMode,
                     canvasBgColorHex = nextBgColor,
-                    canvasFitMode = nextFitMode
+                    canvasFitMode = nextFitMode,
+                    rotationDeg = nextRot,
+                    canvasZoom = nextZoom,
+                    canvasPanX = nextPanX,
+                    canvasPanY = nextPanY,
+                    flipHorizontal = nextFlip
                 )
             }
         }

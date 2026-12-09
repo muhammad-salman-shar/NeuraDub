@@ -153,15 +153,15 @@ fun MakeEffectsBottomSheetContent(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = StudioIcons.SparklesMagic,
-                        contentDescription = "Make Effects",
+                        imageVector = StudioIcons.AiEditChip,
+                        contentDescription = "AI Edit",
                         tint = StudioCyan,
                         modifier = Modifier.size(16.dp)
                     )
                 }
                 Column {
                     Text(
-                        text = "Make Effects",
+                        text = "AI Edit",
                         color = TextPrimary,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.ExtraBold

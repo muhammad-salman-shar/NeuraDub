@@ -41,7 +41,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -77,6 +79,29 @@ import java.util.Locale
 import java.util.UUID
 
 private const val ANIM_PRESET_PREFIX = "[ANIM] "
+private const val EFFECT_PRESET_PREFIX = "[FX] "
+
+private const val SAMU_EFFECT_SAMPLE_PROMPT = """You are creating a custom visual effect JSON for the SaMuDub Android Video Engine (schema_version 3).
+Below is only a reference sample showing how SaMuDub reads effect JSON. Do not limit your creativity to this sample — follow the user's request freely and combine any visual_effects, camera_keyframes, overlay_layers, or blend styles that best achieve their vision. Return ONLY valid JSON.
+
+Sample JSON:
+{
+  "schema_version": 3,
+  "mode": "merge",
+  "name": "Cyber Pulse",
+  "visual_effects": [
+    { "id": "fx_1", "type": "rgb_split", "start_ms": 0, "duration_ms": 1200, "intensity": 65 },
+    { "id": "fx_2", "type": "bloom", "start_ms": 0, "duration_ms": 1200, "intensity": 55 }
+  ],
+  "overlay_layers": [
+    { "id": "ov_1", "type": "bokeh_orbs", "blend_mode": "screen", "start_ms": 0, "duration_ms": 1200, "opacity": 0.45 }
+  ]
+}
+
+Available visual_effects types include: shake, rotational_shake, motion_blur, radial_blur, blur_in, blur_out, defocus, glitch, rgb_split, crt_bars, flash, strobe, invert_flash, ghost_echo, bloom, lens_flare, vhs, toon_shade, ripple, red_light_leak, stretch_reveal, embers, dust, rain, snow, halftone, starfield.
+
+Now create the effect I describe below:
+[USER REQUEST HERE]"""
 
 private data class BuiltInAnimOption(
     val id: String,
@@ -291,7 +316,10 @@ fun ManualAnimationStudioSheet(
     onDeletePreset: (String) -> Unit,
     onApplyJsonEffects: (String) -> Unit,
     onUpdateEdit: ((EditSnapshot) -> EditSnapshot) -> Unit,
-    onDone: () -> Unit
+    onDone: () -> Unit,
+    selectedClipId: String? = null,
+    startInDirectEdit: Boolean = false,
+    onSelectClipId: (String?) -> Unit = {}
 ) {
     val totalDurMs = project.effectiveTotalDurationMs().coerceAtLeast(1000L)
     val activeAnims = project.editState.activeEffectsPlan?.comboAnimations.orEmpty()
@@ -301,6 +329,7 @@ fun ManualAnimationStudioSheet(
 
     var selectedTab by remember { mutableStateOf("My Creates") }
     var showCreateJson by remember { mutableStateOf(false) }
+    var editingPresetId by remember { mutableStateOf<String?>(null) }
     var customName by remember { mutableStateOf("") }
     var customJson by remember {
         mutableStateOf(
@@ -316,13 +345,96 @@ fun ManualAnimationStudioSheet(
     }
     var statusMsg by remember { mutableStateOf<String?>(null) }
 
-    var selectedAnimId by remember(activeAnims.size) {
-        mutableStateOf(activeAnims.lastOrNull()?.id)
-    }
-    var clipboardAnim by remember { mutableStateOf<EffectsComboAnim?>(null) }
-    var isEditingSelected by remember { mutableStateOf(false) }
+    val directClip = activeAnims.find { it.id == selectedClipId } ?: activeAnims.lastOrNull()
 
-    val selectedAnim = activeAnims.find { it.id == selectedAnimId }
+    // Direct Edit Mode: opened immediately when tapping Edit on toolbar or tapping a selected blue clip
+    if (startInDirectEdit && directClip != null) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(
+                        text = "Edit: ${directClip.type.replace('_', ' ')}",
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "${directClip.phase.uppercase()} · Start ${String.format(Locale.US, "%.2fs", directClip.startMs / 1000f)}",
+                        color = StudioCyan,
+                        fontSize = 11.sp
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(StudioCyan)
+                        .clickable(onClick = onDone)
+                        .padding(horizontal = 14.dp, vertical = 7.dp)
+                ) {
+                    Text("Done", color = Color.Black, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFF17171D))
+                    .border(1.dp, StudioBorder, RoundedCornerShape(12.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("Duration (${directClip.durationMs} ms)", color = Color(0xFFD0D0DA), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                Slider(
+                    value = directClip.durationMs.toFloat().coerceIn(150f, 5000f),
+                    onValueChange = { v ->
+                        onUpdateEdit { snap ->
+                            val plan = snap.ensurePlan()
+                            snap.copy(
+                                activeEffectsPlan = plan.copy(
+                                    comboAnimations = plan.comboAnimations.map {
+                                        if (it.id == directClip.id) it.copy(durationMs = v.toLong()) else it
+                                    }
+                                )
+                            )
+                        }
+                    },
+                    valueRange = 150f..5000f,
+                    colors = SliderDefaults.colors(thumbColor = StudioCyan, activeTrackColor = StudioCyan)
+                )
+
+                Text("Intensity (${directClip.intensity.toInt()}%)", color = Color(0xFFD0D0DA), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                Slider(
+                    value = directClip.intensity.coerceIn(10f, 100f),
+                    onValueChange = { v ->
+                        onUpdateEdit { snap ->
+                            val plan = snap.ensurePlan()
+                            snap.copy(
+                                activeEffectsPlan = plan.copy(
+                                    comboAnimations = plan.comboAnimations.map {
+                                        if (it.id == directClip.id) it.copy(intensity = v) else it
+                                    }
+                                )
+                            )
+                        }
+                    },
+                    valueRange = 10f..100f,
+                    colors = SliderDefaults.colors(thumbColor = StudioCyan, activeTrackColor = StudioCyan)
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+        }
+        return
+    }
 
     fun addComboAnim(opt: BuiltInAnimOption) {
         val start = currentTimeMs.coerceIn(0L, (totalDurMs - 150L).coerceAtLeast(0L))
@@ -342,8 +454,61 @@ fun ManualAnimationStudioSheet(
                 activeEffectsName = "Animation: ${opt.label}"
             )
         }
-        selectedAnimId = newItem.id
+        onSelectClipId(newItem.id)
         statusMsg = "Added ${opt.label} at ${String.format(Locale.US, "%.2fs", start / 1000f)}"
+    }
+
+    fun applyCustomAnimJsonToTimeline(title: String, rawJson: String) {
+        val check = MakeEffectsSanitizer.parseAndSanitize(rawJson)
+        if (check is SanitizeResult.Failure) {
+            statusMsg = check.reason
+            return
+        }
+        val spec = (check as SanitizeResult.Success).spec
+        val start = currentTimeMs.coerceIn(0L, (totalDurMs - 150L).coerceAtLeast(0L))
+        val createdClips = if (spec.comboAnimations.isNotEmpty()) {
+            val baseStart = spec.comboAnimations.minOf { it.startMs }
+            spec.comboAnimations.map { ca ->
+                val rel = (ca.startMs - baseStart).coerceAtLeast(0L)
+                val sMs = (start + rel).coerceIn(0L, (totalDurMs - 150L).coerceAtLeast(0L))
+                val dMs = ca.durationMs.coerceIn(150L, (totalDurMs - sMs).coerceAtLeast(150L))
+                ca.copy(
+                    id = "anim_${UUID.randomUUID().toString().take(8)}",
+                    startMs = sMs,
+                    durationMs = dMs
+                )
+            }
+        } else {
+            // Custom JSON uses camera_keyframes / effects: still add a named clip on the blue track!
+            val spanDur = (
+                spec.cameraKeyframes.maxOfOrNull { it.timeMs }
+                    ?: spec.effects.maxOfOrNull { it.startMs + it.durationMs }
+                    ?: 900L
+                ).coerceIn(300L, (totalDurMs - start).coerceAtLeast(300L))
+            listOf(
+                EffectsComboAnim(
+                    id = "anim_${UUID.randomUUID().toString().take(8)}",
+                    type = title.ifBlank { spec.name.ifBlank { "Custom Anim" } },
+                    phase = "custom",
+                    startMs = start,
+                    durationMs = spanDur,
+                    intensity = 75f
+                )
+            )
+        }
+        // Apply full JSON to engine if it carries keyframes/effects/etc.
+        if (spec.cameraKeyframes.isNotEmpty() || spec.effects.isNotEmpty() || spec.overlays.isNotEmpty() || spec.transitions.isNotEmpty()) {
+            onApplyJsonEffects(rawJson)
+        }
+        onUpdateEdit { snap ->
+            val plan = snap.ensurePlan()
+            snap.copy(
+                activeEffectsPlan = plan.copy(comboAnimations = plan.comboAnimations + createdClips),
+                activeEffectsName = "Animation: $title"
+            )
+        }
+        onSelectClipId(createdClips.lastOrNull()?.id)
+        statusMsg = "Added '$title' to timeline"
     }
 
     Column(
@@ -373,7 +538,16 @@ fun ManualAnimationStudioSheet(
                         .clip(RoundedCornerShape(10.dp))
                         .background(if (showCreateJson) StudioCyan else StudioCyan.copy(alpha = 0.18f))
                         .border(1.dp, StudioCyan, RoundedCornerShape(10.dp))
-                        .clickable { showCreateJson = !showCreateJson }
+                        .clickable {
+                            if (showCreateJson) {
+                                showCreateJson = false
+                                editingPresetId = null
+                            } else {
+                                editingPresetId = null
+                                customName = ""
+                                showCreateJson = true
+                            }
+                        }
                         .padding(horizontal = 12.dp, vertical = 8.dp)
                 ) {
                     Text(
@@ -399,7 +573,7 @@ fun ManualAnimationStudioSheet(
             Text(statusMsg!!, color = StudioCyan, fontSize = 11.sp)
         }
 
-        // JSON Animation Creator Drawer
+        // JSON Animation Creator Drawer (with Apply & Save, Save, Apply Only)
         if (showCreateJson) {
             Column(
                 modifier = Modifier
@@ -410,7 +584,12 @@ fun ManualAnimationStudioSheet(
                     .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text("Create Custom Animation (JSON)", color = StudioCyan, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    if (editingPresetId != null) "Edit Saved Animation (JSON)" else "Create Custom Animation (JSON)",
+                    color = StudioCyan,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold
+                )
                 OutlinedTextField(
                     value = customName,
                     onValueChange = { customName = it },
@@ -442,7 +621,7 @@ fun ManualAnimationStudioSheet(
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Button(
                         onClick = {
@@ -453,17 +632,18 @@ fun ManualAnimationStudioSheet(
                                 val title = customName.trim().ifBlank {
                                     (check as SanitizeResult.Success).spec.name.ifBlank { "Custom Anim" }
                                 }
+                                editingPresetId?.let { onDeletePreset(it) }
                                 onSavePreset("$ANIM_PRESET_PREFIX$title", customJson)
-                                onApplyJsonEffects(customJson)
+                                applyCustomAnimJsonToTimeline(title, customJson)
                                 selectedTab = "My Creates"
                                 showCreateJson = false
-                                statusMsg = "Saved & Applied '$title' to My Creates"
+                                editingPresetId = null
                             }
                         },
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1.15f),
                         colors = ButtonDefaults.buttonColors(containerColor = StudioCyan, contentColor = Color.Black)
                     ) {
-                        Text("Apply & Save", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Text("Apply & Save", fontWeight = FontWeight.Bold, fontSize = 11.sp, maxLines = 1)
                     }
                     Button(
                         onClick = {
@@ -471,20 +651,37 @@ fun ManualAnimationStudioSheet(
                             if (check is SanitizeResult.Failure) {
                                 statusMsg = check.reason
                             } else {
-                                onApplyJsonEffects(customJson)
-                                statusMsg = "Applied JSON Animation"
+                                val title = customName.trim().ifBlank {
+                                    (check as SanitizeResult.Success).spec.name.ifBlank { "Custom Anim" }
+                                }
+                                editingPresetId?.let { onDeletePreset(it) }
+                                onSavePreset("$ANIM_PRESET_PREFIX$title", customJson)
+                                selectedTab = "My Creates"
+                                showCreateJson = false
+                                editingPresetId = null
+                                statusMsg = "Saved '$title' to My Creates"
                             }
+                        },
+                        modifier = Modifier.weight(0.85f),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1E3A4C), contentColor = StudioCyan)
+                    ) {
+                        Text("Save", fontWeight = FontWeight.Bold, fontSize = 11.sp, maxLines = 1)
+                    }
+                    Button(
+                        onClick = {
+                            val title = customName.trim().ifBlank { "Custom Anim" }
+                            applyCustomAnimJsonToTimeline(title, customJson)
                         },
                         modifier = Modifier.weight(1f),
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF282830), contentColor = Color.White)
                     ) {
-                        Text("Apply Only", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                        Text("Apply Only", fontWeight = FontWeight.SemiBold, fontSize = 11.sp, maxLines = 1)
                     }
                 }
             }
         }
 
-        // Category Columns / Tabs: My Creates FIRST, then Engine Built-in Categories
+        // Category Tabs: My Creates FIRST, then Engine Built-in Categories
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -500,7 +697,7 @@ fun ManualAnimationStudioSheet(
             }
         }
 
-        // Category Items Grid
+        // Category Content
         when (selectedTab) {
             "My Creates" -> {
                 if (myCreatedAnims.isEmpty()) {
@@ -518,7 +715,13 @@ fun ManualAnimationStudioSheet(
                         )
                     }
                 } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 260.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         myCreatedAnims.forEach { preset ->
                             val cleanTitle = preset.name.removePrefix(ANIM_PRESET_PREFIX)
                             Row(
@@ -527,7 +730,7 @@ fun ManualAnimationStudioSheet(
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(Color(0xFF1A1A20))
                                     .border(1.dp, StudioBorder, RoundedCornerShape(10.dp))
-                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -540,14 +743,67 @@ fun ManualAnimationStudioSheet(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
                                 )
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    ClipActionPill("Apply", accent = StudioCyan) {
-                                        onApplyJsonEffects(preset.jsonCode)
-                                        statusMsg = "Applied '$cleanTitle'"
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    // Apply Icon
+                                    Box(
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(StudioCyan.copy(alpha = 0.16f))
+                                            .border(1.dp, StudioCyan.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                                            .clickable {
+                                                applyCustomAnimJsonToTimeline(cleanTitle, preset.jsonCode)
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = StudioIcons.CheckMark,
+                                            contentDescription = "Apply",
+                                            tint = StudioCyan,
+                                            modifier = Modifier.size(16.dp)
+                                        )
                                     }
-                                    ClipActionPill("Delete", accent = StudioRose) {
-                                        onDeletePreset(preset.id)
-                                        statusMsg = "Deleted '$cleanTitle'"
+                                    // Edit Icon
+                                    Box(
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(Color(0xFF25252E))
+                                            .border(1.dp, StudioBorder, RoundedCornerShape(8.dp))
+                                            .clickable {
+                                                editingPresetId = preset.id
+                                                customName = cleanTitle
+                                                customJson = preset.jsonCode
+                                                showCreateJson = true
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = StudioIcons.EditPencil,
+                                            contentDescription = "Edit",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    }
+                                    // Delete Icon
+                                    Box(
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(StudioRose.copy(alpha = 0.14f))
+                                            .border(1.dp, StudioRose.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                                            .clickable {
+                                                onDeletePreset(preset.id)
+                                                statusMsg = "Deleted '$cleanTitle'"
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = StudioIcons.Trash,
+                                            contentDescription = "Delete",
+                                            tint = StudioRose,
+                                            modifier = Modifier.size(15.dp)
+                                        )
                                     }
                                 }
                             }
@@ -589,209 +845,111 @@ fun ManualAnimationStudioSheet(
                 }
             }
         }
-
-        // Active Animation Clips Track (Copy, Paste, Duplicate, Split, Edit, Delete)
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(Color(0xFF141418))
-                .border(1.dp, StudioBorder, RoundedCornerShape(12.dp))
-                .padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text(
-                "Timeline Animation Clips (${activeAnims.size})",
-                color = Color(0xFFD0D0D8),
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-
-            if (activeAnims.isEmpty()) {
-                Text(
-                    "Tap any animation above to place a clip at playhead.",
-                    color = Color(0xFF7A7A84),
-                    fontSize = 11.sp
-                )
-            } else {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    activeAnims.sortedBy { it.startMs }.forEach { clip ->
-                        val isSel = clip.id == selectedAnimId
-                        Column(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (isSel) StudioCyan.copy(alpha = 0.22f) else Color(0xFF1E1E25))
-                                .border(1.dp, if (isSel) StudioCyan else Color(0xFF31313B), RoundedCornerShape(8.dp))
-                                .clickable { selectedAnimId = clip.id }
-                                .padding(horizontal = 10.dp, vertical = 6.dp)
-                        ) {
-                            Text(
-                                "${clip.type.replace('_', ' ')} (${clip.phase})",
-                                color = if (isSel) StudioCyan else Color.White,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                "${String.format(Locale.US, "%.2f", clip.startMs / 1000f)}s · ${clip.durationMs}ms",
-                                color = Color(0xFF9A9AA4),
-                                fontSize = 10.sp
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Audio/Text-style Clip Action Bar
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                ClipActionPill("Edit", enabled = selectedAnim != null, accent = StudioCyan) {
-                    isEditingSelected = !isEditingSelected
-                }
-                ClipActionPill("Copy", enabled = selectedAnim != null) {
-                    clipboardAnim = selectedAnim
-                    statusMsg = "Copied animation clip"
-                }
-                ClipActionPill("Paste", enabled = clipboardAnim != null, accent = StudioCyan) {
-                    val src = clipboardAnim ?: return@ClipActionPill
-                    val pasted = src.copy(
-                        id = "anim_${UUID.randomUUID().toString().take(8)}",
-                        startMs = currentTimeMs.coerceIn(0L, (totalDurMs - 150L).coerceAtLeast(0L))
-                    )
-                    onUpdateEdit { snap ->
-                        val plan = snap.ensurePlan()
-                        snap.copy(activeEffectsPlan = plan.copy(comboAnimations = plan.comboAnimations + pasted))
-                    }
-                    selectedAnimId = pasted.id
-                    statusMsg = "Pasted at ${String.format(Locale.US, "%.2fs", pasted.startMs / 1000f)}"
-                }
-                ClipActionPill("Duplicate", enabled = selectedAnim != null) {
-                    val src = selectedAnim ?: return@ClipActionPill
-                    val nextStart = (src.startMs + src.durationMs + 50L).coerceAtMost((totalDurMs - 150L).coerceAtLeast(0L))
-                    val dup = src.copy(
-                        id = "anim_${UUID.randomUUID().toString().take(8)}",
-                        startMs = nextStart
-                    )
-                    onUpdateEdit { snap ->
-                        val plan = snap.ensurePlan()
-                        snap.copy(activeEffectsPlan = plan.copy(comboAnimations = plan.comboAnimations + dup))
-                    }
-                    selectedAnimId = dup.id
-                    statusMsg = "Duplicated animation clip"
-                }
-                ClipActionPill("Split", enabled = selectedAnim != null && selectedAnim.durationMs >= 260L, accent = StudioCyan) {
-                    val src = selectedAnim ?: return@ClipActionPill
-                    val splitAt = if (currentTimeMs > src.startMs + 120L && currentTimeMs < src.startMs + src.durationMs - 120L) {
-                        currentTimeMs
-                    } else {
-                        src.startMs + (src.durationMs / 2L)
-                    }
-                    val leftDur = (splitAt - src.startMs).coerceAtLeast(120L)
-                    val rightDur = (src.startMs + src.durationMs - splitAt).coerceAtLeast(120L)
-                    val left = src.copy(durationMs = leftDur)
-                    val right = src.copy(
-                        id = "anim_${UUID.randomUUID().toString().take(8)}",
-                        startMs = splitAt,
-                        durationMs = rightDur
-                    )
-                    onUpdateEdit { snap ->
-                        val plan = snap.ensurePlan()
-                        val updated = plan.comboAnimations.flatMap { if (it.id == src.id) listOf(left, right) else listOf(it) }
-                        snap.copy(activeEffectsPlan = plan.copy(comboAnimations = updated))
-                    }
-                    selectedAnimId = right.id
-                    statusMsg = "Split animation clip"
-                }
-                ClipActionPill("Delete", enabled = selectedAnim != null, accent = StudioRose) {
-                    val delId = selectedAnim?.id ?: return@ClipActionPill
-                    onUpdateEdit { snap ->
-                        val plan = snap.ensurePlan()
-                        snap.copy(activeEffectsPlan = plan.copy(comboAnimations = plan.comboAnimations.filterNot { it.id == delId }))
-                    }
-                    selectedAnimId = activeAnims.firstOrNull { it.id != delId }?.id
-                    isEditingSelected = false
-                    statusMsg = "Deleted animation clip"
-                }
-            }
-
-            // Inline Clip Parameter Editor when "Edit" is toggled
-            if (isEditingSelected && selectedAnim != null) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF1B1B22))
-                        .padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        "Edit: ${selectedAnim.type.replace('_', ' ')} | Start ${String.format(Locale.US, "%.2fs", selectedAnim.startMs / 1000f)} | Dur ${selectedAnim.durationMs}ms | Intensity ${selectedAnim.intensity.toInt()}%",
-                        color = StudioCyan,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text("Duration (${selectedAnim.durationMs} ms)", color = Color(0xFFB5B5BE), fontSize = 10.sp)
-                    Slider(
-                        value = selectedAnim.durationMs.toFloat().coerceIn(150f, 5000f),
-                        onValueChange = { v ->
-                            onUpdateEdit { snap ->
-                                val plan = snap.ensurePlan()
-                                snap.copy(
-                                    activeEffectsPlan = plan.copy(
-                                        comboAnimations = plan.comboAnimations.map {
-                                            if (it.id == selectedAnim.id) it.copy(durationMs = v.toLong()) else it
-                                        }
-                                    )
-                                )
-                            }
-                        },
-                        valueRange = 150f..5000f,
-                        colors = SliderDefaults.colors(thumbColor = StudioCyan, activeTrackColor = StudioCyan)
-                    )
-                    Text("Intensity (${selectedAnim.intensity.toInt()}%)", color = Color(0xFFB5B5BE), fontSize = 10.sp)
-                    Slider(
-                        value = selectedAnim.intensity.coerceIn(10f, 100f),
-                        onValueChange = { v ->
-                            onUpdateEdit { snap ->
-                                val plan = snap.ensurePlan()
-                                snap.copy(
-                                    activeEffectsPlan = plan.copy(
-                                        comboAnimations = plan.comboAnimations.map {
-                                            if (it.id == selectedAnim.id) it.copy(intensity = v) else it
-                                        }
-                                    )
-                                )
-                            }
-                        },
-                        valueRange = 10f..100f,
-                        colors = SliderDefaults.colors(thumbColor = StudioCyan, activeTrackColor = StudioCyan)
-                    )
-                }
-            }
-        }
         Spacer(Modifier.height(12.dp))
     }
 }
 
 /**
- * Categorized Manual VFX Shaders Panel (Shake/Blur, Glitch/RGB, Glow/Retro, Particles)
+ * Exact Animation/Text-style inline toolbar for Effects:
+ * [X]  [Add] [Edit] [Split] [Duplicate] [Delete]  [Check]
+ */
+@Composable
+fun EffectsActionToolbar(
+    hasSelectedClip: Boolean,
+    canSplit: Boolean,
+    onAddEffect: () -> Unit,
+    onEditSelected: () -> Unit,
+    onSplitSelected: () -> Unit,
+    onDuplicateSelected: () -> Unit,
+    onDeleteSelected: () -> Unit,
+    onCancel: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color(0xFF1A1A1A))
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onCancel),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = StudioIcons.CloseCross,
+                    contentDescription = "Cancel",
+                    tint = Color(0xFFB5B5B5),
+                    modifier = Modifier.size(17.dp)
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 6.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AnimActionTile("Add", StudioIcons.SparklesMagic, Color(0xFFC084FC), enabled = true, onClick = onAddEffect)
+                AnimActionTile("Edit", StudioIcons.EditPencil, Color.White, enabled = hasSelectedClip, onClick = onEditSelected)
+                AnimActionTile("Split", StudioIcons.Scissors, StudioCyan, enabled = canSplit, onClick = onSplitSelected)
+                AnimActionTile("Duplicate", StudioIcons.Duplicate, Color.White, enabled = hasSelectedClip, onClick = onDuplicateSelected)
+                AnimActionTile("Delete", StudioIcons.Trash, StudioRose, enabled = hasSelectedClip, onClick = onDeleteSelected)
+            }
+
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .background(StudioCyan)
+                    .clickable(onClick = onConfirm),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = StudioIcons.CheckMark,
+                    contentDescription = "Done",
+                    tint = StudioBg,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Categorized Manual Effects Studio Sheet (matches Animation UI: Direct Edit, My Creates icon list, + Create Effect, Copy AI Prompt)
  */
 @Composable
 fun ManualEffectsShaderSheet(
     project: StudioProject,
     currentTimeMs: Long,
+    savedPresets: List<SavedEffectsPreset> = emptyList(),
+    onSavePreset: (String, String) -> Unit = { _, _ -> },
+    onDeletePreset: (String) -> Unit = {},
+    onApplyJsonEffects: (String) -> Unit = {},
     onUpdateEdit: ((EditSnapshot) -> EditSnapshot) -> Unit,
-    onDone: () -> Unit
+    onDone: () -> Unit,
+    selectedClipId: String? = null,
+    startInDirectEdit: Boolean = false,
+    onSelectClipId: (String?) -> Unit = {}
 ) {
+    val clipboard = LocalClipboardManager.current
     val totalDurMs = project.effectiveTotalDurationMs().coerceAtLeast(1000L)
+    val activeFx = project.editState.activeEffectsPlan?.visualEffects.orEmpty()
+    val myCreatedFx = remember(savedPresets) {
+        savedPresets.filter { it.name.startsWith(EFFECT_PRESET_PREFIX) }
+    }
+
     val categories = remember {
         linkedMapOf(
             "Motion & Blur" to listOf("shake", "rotational_shake", "motion_blur", "radial_blur", "blur_in", "blur_out", "defocus"),
@@ -800,10 +958,165 @@ fun ManualEffectsShaderSheet(
             "Particles" to listOf("embers", "dust", "rain", "snow", "halftone", "starfield")
         )
     }
-    var selectedCat by remember { mutableStateOf("Motion & Blur") }
-    var intensity by remember { mutableFloatStateOf(55f) }
-    var durationMs by remember { mutableFloatStateOf(1200f) }
-    val activeFx = project.editState.activeEffectsPlan?.visualEffects.orEmpty()
+
+    var selectedTab by remember { mutableStateOf("My Creates") }
+    var showCreateJson by remember { mutableStateOf(false) }
+    var editingPresetId by remember { mutableStateOf<String?>(null) }
+    var customName by remember { mutableStateOf("") }
+    var customJson by remember {
+        mutableStateOf(
+            """{
+  "schema_version": 3,
+  "mode": "merge",
+  "name": "My Custom Effect",
+  "visual_effects": [
+    { "id": "fx_1", "type": "rgb_split", "start_ms": ${currentTimeMs.coerceAtLeast(0L)}, "duration_ms": 1200, "intensity": 60 }
+  ]
+}"""
+        )
+    }
+    var statusMsg by remember { mutableStateOf<String?>(null) }
+
+    val directClip = activeFx.find { it.id == selectedClipId } ?: activeFx.lastOrNull()
+
+    // Direct Edit Mode: opened immediately when tapping Edit on toolbar or tapping a selected purple effect clip
+    if (startInDirectEdit && directClip != null) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(
+                        text = "Edit: ${directClip.type.replace('_', ' ')}",
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "VFX · Start ${String.format(Locale.US, "%.2fs", directClip.startMs / 1000f)}",
+                        color = Color(0xFFC084FC),
+                        fontSize = 11.sp
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(StudioCyan)
+                        .clickable(onClick = onDone)
+                        .padding(horizontal = 14.dp, vertical = 7.dp)
+                ) {
+                    Text("Done", color = Color.Black, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFF17171D))
+                    .border(1.dp, StudioBorder, RoundedCornerShape(12.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("Duration (${directClip.durationMs} ms)", color = Color(0xFFD0D0DA), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                Slider(
+                    value = directClip.durationMs.toFloat().coerceIn(200f, 6000f),
+                    onValueChange = { v ->
+                        onUpdateEdit { snap ->
+                            val plan = snap.ensurePlan()
+                            snap.copy(
+                                activeEffectsPlan = plan.copy(
+                                    visualEffects = plan.visualEffects.map {
+                                        if (it.id == directClip.id) it.copy(durationMs = v.toLong()) else it
+                                    }
+                                )
+                            )
+                        }
+                    },
+                    valueRange = 200f..6000f,
+                    colors = SliderDefaults.colors(thumbColor = StudioCyan, activeTrackColor = StudioCyan)
+                )
+
+                Text("Intensity (${directClip.intensity.toInt()}%)", color = Color(0xFFD0D0DA), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                Slider(
+                    value = directClip.intensity.coerceIn(10f, 100f),
+                    onValueChange = { v ->
+                        onUpdateEdit { snap ->
+                            val plan = snap.ensurePlan()
+                            snap.copy(
+                                activeEffectsPlan = plan.copy(
+                                    visualEffects = plan.visualEffects.map {
+                                        if (it.id == directClip.id) it.copy(intensity = v) else it
+                                    }
+                                )
+                            )
+                        }
+                    },
+                    valueRange = 10f..100f,
+                    colors = SliderDefaults.colors(thumbColor = StudioCyan, activeTrackColor = StudioCyan)
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+        }
+        return
+    }
+
+    fun applyCustomFxJsonToTimeline(title: String, rawJson: String) {
+        val check = MakeEffectsSanitizer.parseAndSanitize(rawJson)
+        if (check is SanitizeResult.Failure) {
+            statusMsg = check.reason
+            return
+        }
+        val spec = (check as SanitizeResult.Success).spec
+        val start = currentTimeMs.coerceIn(0L, (totalDurMs - 150L).coerceAtLeast(0L))
+        val createdClips = if (spec.effects.isNotEmpty()) {
+            val baseStart = spec.effects.minOf { it.startMs }
+            spec.effects.map { fx ->
+                val rel = (fx.startMs - baseStart).coerceAtLeast(0L)
+                val sMs = (start + rel).coerceIn(0L, (totalDurMs - 150L).coerceAtLeast(0L))
+                val dMs = fx.durationMs.coerceIn(200L, (totalDurMs - sMs).coerceAtLeast(200L))
+                fx.copy(
+                    id = "vfx_${UUID.randomUUID().toString().take(8)}",
+                    startMs = sMs,
+                    durationMs = dMs
+                )
+            }
+        } else {
+            val spanDur = (
+                spec.overlays.maxOfOrNull { it.startMs + it.durationMs }
+                    ?: spec.cameraKeyframes.maxOfOrNull { it.timeMs }
+                    ?: 1200L
+                ).coerceIn(300L, (totalDurMs - start).coerceAtLeast(300L))
+            listOf(
+                EffectsVisualItem(
+                    id = "vfx_${UUID.randomUUID().toString().take(8)}",
+                    type = title.ifBlank { spec.name.ifBlank { "Custom FX" } },
+                    startMs = start,
+                    durationMs = spanDur,
+                    intensity = 65f
+                )
+            )
+        }
+        if (spec.overlays.isNotEmpty() || spec.cameraKeyframes.isNotEmpty() || spec.transitions.isNotEmpty()) {
+            onApplyJsonEffects(rawJson)
+        }
+        onUpdateEdit { snap ->
+            val plan = snap.ensurePlan()
+            snap.copy(
+                activeEffectsPlan = plan.copy(visualEffects = plan.visualEffects + createdClips),
+                activeEffectsName = "Effect: $title"
+            )
+        }
+        onSelectClipId(createdClips.lastOrNull()?.id)
+        statusMsg = "Added '$title' to timeline"
+    }
 
     Column(
         modifier = Modifier
@@ -812,61 +1125,344 @@ fun ManualEffectsShaderSheet(
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("VFX Shaders (${activeFx.size} active)", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-            ClipActionPill("Done", accent = StudioCyan, onClick = onDone)
-        }
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            categories.keys.forEach { cat ->
-                CategoryPill(cat, selectedCat == cat) { selectedCat = cat }
+        // Header + Small Copy Prompt icon + "+ Create Effect" + Done
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column {
+                Text("Effects", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    "Playhead: ${String.format(Locale.US, "%.2fs", currentTimeMs / 1000f)} | ${activeFx.size} clips",
+                    color = Color(0xFF8E8E96),
+                    fontSize = 11.sp
+                )
             }
-        }
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            categories[selectedCat].orEmpty().forEach { fxType ->
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                // Small Copy AI Prompt button (sample-based, zero creative restriction)
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(Color(0xFF23232D))
+                        .border(1.dp, StudioBorder, RoundedCornerShape(9.dp))
+                        .clickable {
+                            clipboard.setText(AnnotatedString(SAMU_EFFECT_SAMPLE_PROMPT))
+                            statusMsg = "Copied AI Effect sample prompt!"
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = StudioIcons.Copy,
+                        contentDescription = "Copy AI Effect Prompt",
+                        tint = StudioCyan,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF1D1D24))
-                        .border(1.dp, StudioBorder, RoundedCornerShape(10.dp))
+                        .background(if (showCreateJson) StudioCyan else StudioCyan.copy(alpha = 0.18f))
+                        .border(1.dp, StudioCyan, RoundedCornerShape(10.dp))
                         .clickable {
-                            val start = currentTimeMs.coerceIn(0L, (totalDurMs - 150L).coerceAtLeast(0L))
-                            val item = EffectsVisualItem(
-                                id = "vfx_${UUID.randomUUID().toString().take(8)}",
-                                type = fxType,
-                                startMs = start,
-                                durationMs = durationMs.toLong().coerceAtMost((totalDurMs - start).coerceAtLeast(150L)),
-                                intensity = intensity
-                            )
-                            onUpdateEdit { snap ->
-                                val plan = snap.ensurePlan()
-                                snap.copy(activeEffectsPlan = plan.copy(visualEffects = plan.visualEffects + item))
+                            if (showCreateJson) {
+                                showCreateJson = false
+                                editingPresetId = null
+                            } else {
+                                editingPresetId = null
+                                customName = ""
+                                showCreateJson = true
                             }
                         }
-                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .padding(horizontal = 10.dp, vertical = 7.dp)
                 ) {
-                    Text(fxType.replace('_', ' '), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = if (showCreateJson) "Close" else "+ Create",
+                        color = if (showCreateJson) Color.Black else StudioCyan,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFF26262C))
+                        .clickable(onClick = onDone)
+                        .padding(horizontal = 10.dp, vertical = 7.dp)
+                ) {
+                    Text("Done", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
-        Text("Intensity: ${intensity.toInt()}%  |  Duration: ${durationMs.toInt()}ms", color = Color(0xFFA0A0AA), fontSize = 11.sp)
-        Slider(value = intensity, onValueChange = { intensity = it }, valueRange = 10f..100f,
-            colors = SliderDefaults.colors(thumbColor = StudioCyan, activeTrackColor = StudioCyan))
-        Slider(value = durationMs, onValueChange = { durationMs = it }, valueRange = 200f..6000f,
-            colors = SliderDefaults.colors(thumbColor = StudioCyan, activeTrackColor = StudioCyan))
 
-        if (activeFx.isNotEmpty()) {
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                activeFx.forEach { fx ->
-                    ClipActionPill("${fx.type.replace('_', ' ')} ×", accent = StudioRose) {
-                        onUpdateEdit { snap ->
-                            val plan = snap.ensurePlan()
-                            snap.copy(activeEffectsPlan = plan.copy(visualEffects = plan.visualEffects.filterNot { it.id == fx.id }))
-                        }
+        if (!statusMsg.isNullOrBlank()) {
+            Text(statusMsg!!, color = StudioCyan, fontSize = 11.sp)
+        }
+
+        // JSON Effect Creator Drawer (Apply & Save, Save, Apply Only)
+        if (showCreateJson) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFF141418))
+                    .border(1.dp, Color(0xFFC084FC).copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    if (editingPresetId != null) "Edit Saved Effect (JSON)" else "Create Custom Effect (JSON)",
+                    color = Color(0xFFC084FC),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                OutlinedTextField(
+                    value = customName,
+                    onValueChange = { customName = it },
+                    placeholder = { Text("Effect name (e.g. Cyber Glow)", fontSize = 12.sp) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White,
+                        focusedBorderColor = StudioCyan,
+                        unfocusedBorderColor = StudioBorder
+                    )
+                )
+                OutlinedTextField(
+                    value = customJson,
+                    onValueChange = { customJson = it },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 120.dp, max = 200.dp),
+                    textStyle = androidx.compose.ui.text.TextStyle(
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        color = Color(0xFFE5E5EC)
+                    ),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = StudioCyan,
+                        unfocusedBorderColor = StudioBorder
+                    )
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            val check = MakeEffectsSanitizer.parseAndSanitize(customJson)
+                            if (check is SanitizeResult.Failure) {
+                                statusMsg = check.reason
+                            } else {
+                                val title = customName.trim().ifBlank {
+                                    (check as SanitizeResult.Success).spec.name.ifBlank { "Custom FX" }
+                                }
+                                editingPresetId?.let { onDeletePreset(it) }
+                                onSavePreset("$EFFECT_PRESET_PREFIX$title", customJson)
+                                applyCustomFxJsonToTimeline(title, customJson)
+                                selectedTab = "My Creates"
+                                showCreateJson = false
+                                editingPresetId = null
+                            }
+                        },
+                        modifier = Modifier.weight(1.15f),
+                        colors = ButtonDefaults.buttonColors(containerColor = StudioCyan, contentColor = Color.Black)
+                    ) {
+                        Text("Apply & Save", fontWeight = FontWeight.Bold, fontSize = 11.sp, maxLines = 1)
+                    }
+                    Button(
+                        onClick = {
+                            val check = MakeEffectsSanitizer.parseAndSanitize(customJson)
+                            if (check is SanitizeResult.Failure) {
+                                statusMsg = check.reason
+                            } else {
+                                val title = customName.trim().ifBlank {
+                                    (check as SanitizeResult.Success).spec.name.ifBlank { "Custom FX" }
+                                }
+                                editingPresetId?.let { onDeletePreset(it) }
+                                onSavePreset("$EFFECT_PRESET_PREFIX$title", customJson)
+                                selectedTab = "My Creates"
+                                showCreateJson = false
+                                editingPresetId = null
+                                statusMsg = "Saved '$title' to My Creates"
+                            }
+                        },
+                        modifier = Modifier.weight(0.85f),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1E3A4C), contentColor = StudioCyan)
+                    ) {
+                        Text("Save", fontWeight = FontWeight.Bold, fontSize = 11.sp, maxLines = 1)
+                    }
+                    Button(
+                        onClick = {
+                            val title = customName.trim().ifBlank { "Custom FX" }
+                            applyCustomFxJsonToTimeline(title, customJson)
+                        },
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF282830), contentColor = Color.White)
+                    ) {
+                        Text("Apply Only", fontWeight = FontWeight.SemiBold, fontSize = 11.sp, maxLines = 1)
                     }
                 }
             }
         }
-        Spacer(Modifier.height(10.dp))
+
+        // Category Tabs: My Creates FIRST, then Built-in Shader Categories
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            CategoryPill(
+                label = "My Creates (${myCreatedFx.size})",
+                selected = selectedTab == "My Creates",
+                onClick = { selectedTab = "My Creates" }
+            )
+            categories.keys.forEach { cat ->
+                CategoryPill(cat, selectedTab == cat) { selectedTab = cat }
+            }
+        }
+
+        if (selectedTab == "My Creates") {
+            if (myCreatedFx.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFF16161B))
+                        .padding(14.dp)
+                ) {
+                    Text(
+                        "No saved custom effects yet. Tap the Copy icon for an AI sample prompt or '+ Create' to add JSON effects.",
+                        color = Color(0xFF9A9AA4),
+                        fontSize = 12.sp
+                    )
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 260.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    myCreatedFx.forEach { preset ->
+                        val cleanTitle = preset.name.removePrefix(EFFECT_PRESET_PREFIX)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color(0xFF1A1A20))
+                                .border(1.dp, StudioBorder, RoundedCornerShape(10.dp))
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = cleanTitle,
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(StudioCyan.copy(alpha = 0.16f))
+                                        .border(1.dp, StudioCyan.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            applyCustomFxJsonToTimeline(cleanTitle, preset.jsonCode)
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(StudioIcons.CheckMark, "Apply", tint = StudioCyan, modifier = Modifier.size(16.dp))
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Color(0xFF25252E))
+                                        .border(1.dp, StudioBorder, RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            editingPresetId = preset.id
+                                            customName = cleanTitle
+                                            customJson = preset.jsonCode
+                                            showCreateJson = true
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(StudioIcons.EditPencil, "Edit", tint = Color.White, modifier = Modifier.size(15.dp))
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(StudioRose.copy(alpha = 0.14f))
+                                        .border(1.dp, StudioRose.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            onDeletePreset(preset.id)
+                                            statusMsg = "Deleted '$cleanTitle'"
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(StudioIcons.Trash, "Delete", tint = StudioRose, modifier = Modifier.size(15.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                categories[selectedTab].orEmpty().forEach { fxType ->
+                    Column(
+                        modifier = Modifier
+                            .width(106.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFF1D1D24))
+                            .border(1.dp, StudioBorder, RoundedCornerShape(10.dp))
+                            .clickable {
+                                val start = currentTimeMs.coerceIn(0L, (totalDurMs - 150L).coerceAtLeast(0L))
+                                val item = EffectsVisualItem(
+                                    id = "vfx_${UUID.randomUUID().toString().take(8)}",
+                                    type = fxType,
+                                    startMs = start,
+                                    durationMs = 1200L.coerceAtMost((totalDurMs - start).coerceAtLeast(200L)),
+                                    intensity = 55f
+                                )
+                                onUpdateEdit { snap ->
+                                    val plan = snap.ensurePlan()
+                                    snap.copy(activeEffectsPlan = plan.copy(visualEffects = plan.visualEffects + item))
+                                }
+                                onSelectClipId(item.id)
+                                statusMsg = "Added ${fxType.replace('_', ' ')} at ${String.format(Locale.US, "%.2fs", start / 1000f)}"
+                            }
+                            .padding(horizontal = 10.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(fxType.replace('_', ' '), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        Text("VFX · 1200ms", color = Color(0xFFC084FC), fontSize = 10.sp)
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(12.dp))
     }
 }
 

@@ -344,7 +344,17 @@ data class EffectsCanvasOps(
     val bgMode: String = "",
     val bgColorHex: Long = 0xFF000000,
     val hasBgColor: Boolean = false,
-    val fitMode: String = ""
+    val fitMode: String = "",
+    val hasRotation: Boolean = false,
+    val rotationDeg: Int = 0,
+    val hasZoom: Boolean = false,
+    val zoom: Float = 1.0f,
+    val hasPanX: Boolean = false,
+    val panX: Float = 0f,
+    val hasPanY: Boolean = false,
+    val panY: Float = 0f,
+    val hasFlipHorizontal: Boolean = false,
+    val flipHorizontal: Boolean = false
 )
 
 @Serializable

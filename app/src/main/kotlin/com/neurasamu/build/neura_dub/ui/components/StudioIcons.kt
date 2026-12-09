@@ -1751,4 +1751,147 @@ object StudioIcons {
             }
         }.build()
     }
+
+    val PersonCutout: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "PersonCutout",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                // Person head
+                moveTo(12f, 5f)
+                arcTo(3.2f, 3.2f, 0f, true, true, 11.99f, 5f)
+                close()
+                // Person shoulders
+                moveTo(6.2f, 19.2f)
+                curveTo(6.6f, 15.6f, 9f, 14f, 12f, 14f)
+                curveTo(15f, 14f, 17.4f, 15.6f, 17.8f, 19.2f)
+                // Subtle cutout corner brackets
+                moveTo(3f, 6.5f)
+                verticalLineTo(3.8f)
+                horizontalLineTo(5.7f)
+                moveTo(21f, 6.5f)
+                verticalLineTo(3.8f)
+                horizontalLineTo(18.3f)
+            }
+        }.build()
+    }
+
+    val MotionBlurAnim: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "MotionBlurAnim",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                // Lead motion sphere
+                moveTo(16.5f, 7.5f)
+                arcTo(4.5f, 4.5f, 0f, true, true, 16.49f, 7.5f)
+                close()
+                // Blurry trailing echoes / speed streaks
+                moveTo(9.5f, 8f)
+                horizontalLineTo(4.5f)
+                moveTo(8.5f, 12f)
+                horizontalLineTo(2.5f)
+                moveTo(9.5f, 16f)
+                horizontalLineTo(4.5f)
+            }
+        }.build()
+    }
+
+    val MaskSquareCircle: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "MaskSquareCircle",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                // Outer rounded square
+                moveTo(5.5f, 3.5f)
+                horizontalLineTo(18.5f)
+                arcTo(2f, 2f, 0f, false, true, 20.5f, 5.5f)
+                verticalLineTo(18.5f)
+                arcTo(2f, 2f, 0f, false, true, 18.5f, 20.5f)
+                horizontalLineTo(5.5f)
+                arcTo(2f, 2f, 0f, false, true, 3.5f, 18.5f)
+                verticalLineTo(5.5f)
+                arcTo(2f, 2f, 0f, false, true, 5.5f, 3.5f)
+                close()
+                // Inner circle
+                moveTo(12f, 7.5f)
+                arcTo(4.5f, 4.5f, 0f, true, true, 11.99f, 7.5f)
+                close()
+            }
+        }.build()
+    }
+
+    val AiEditChip: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "AiEditChip",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.8f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                // AI Core rounded box
+                moveTo(8f, 6f)
+                horizontalLineTo(16f)
+                arcTo(2f, 2f, 0f, false, true, 18f, 8f)
+                verticalLineTo(16f)
+                arcTo(2f, 2f, 0f, false, true, 16f, 18f)
+                horizontalLineTo(8f)
+                arcTo(2f, 2f, 0f, false, true, 6f, 16f)
+                verticalLineTo(8f)
+                arcTo(2f, 2f, 0f, false, true, 8f, 6f)
+                close()
+                // Chip pins
+                moveTo(9.5f, 3f); verticalLineTo(6f)
+                moveTo(14.5f, 3f); verticalLineTo(6f)
+                moveTo(9.5f, 18f); verticalLineTo(21f)
+                moveTo(14.5f, 18f); verticalLineTo(21f)
+                moveTo(3f, 9.5f); horizontalLineTo(6f)
+                moveTo(3f, 14.5f); horizontalLineTo(6f)
+                moveTo(18f, 9.5f); horizontalLineTo(21f)
+                moveTo(18f, 14.5f); horizontalLineTo(21f)
+                // Inner AI spark diamond
+                moveTo(12f, 9f)
+                lineTo(13.2f, 11f)
+                lineTo(15f, 12f)
+                lineTo(13.2f, 13f)
+                lineTo(12f, 15f)
+                lineTo(10.8f, 13f)
+                lineTo(9f, 12f)
+                lineTo(10.8f, 11f)
+                close()
+            }
+        }.build()
+    }
 }

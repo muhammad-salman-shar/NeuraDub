@@ -75,6 +75,9 @@ class VideoPlaybackController {
     private var seekInFlight: Boolean = false
 
     @Volatile
+    private var seekInFlightSinceMs: Long = 0L
+
+    @Volatile
     private var pendingSeekLocalMs: Int = -1
 
     @Volatile
@@ -106,15 +109,17 @@ class VideoPlaybackController {
         }
     }
 
-    fun seekLocalMsCoalesced(targetLocalMs: Int) {
+    fun seekLocalMsCoalesced(targetLocalMs: Int, forceImmediate: Boolean = false) {
         val mp = activePlayer ?: return
         if (!prepared) return
         val safeTarget = targetLocalMs.coerceAtLeast(0)
-        if (seekInFlight) {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (seekInFlight && !forceImmediate && (now - seekInFlightSinceMs) < 450L) {
             pendingSeekLocalMs = safeTarget
             return
         }
         seekInFlight = true
+        seekInFlightSinceMs = now
         pendingSeekLocalMs = -1
         issueSeekInternal(mp, safeTarget)
     }
@@ -176,6 +181,7 @@ fun StudioVideoSurfacePlayer(
     isPlaying: Boolean,
     isProxyReady: Boolean,
     bypassColorAdjust: Boolean = false,
+    isCanvasGestureEnabled: Boolean = false,
     currentTimeMsState: StateFlow<Long>? = null,
     playbackController: VideoPlaybackController,
     masterAudioEngine: MasterAudioMixerEngine,
@@ -367,6 +373,23 @@ fun StudioVideoSurfacePlayer(
         }
     }
 
+    // Immediately jump MediaPlayer whenever clip changes (e.g. after split/delete of middle clip)
+    LaunchedEffect(activeClip.id, safeIndex, trimStartMs, trimEndMs, isPrepared, mediaPlayer) {
+        val mp = mediaPlayer ?: return@LaunchedEffect
+        if (!isPrepared) return@LaunchedEffect
+        try {
+            val globalMs = getCurrentGlobalTimeMs()
+            val offsetInClipMs = (globalMs - latestClipStartMs).coerceAtLeast(0L)
+            val targetLocalMs = (latestTrimStartMs + (offsetInClipMs * latestClipSpeed).toInt())
+                .coerceIn(latestTrimStartMs, latestTrimEndMs)
+            val curPos = try { mp.currentPosition } catch (_: Exception) { -1 }
+            if (curPos < 0 || abs(curPos - targetLocalMs) > 45 || curPos < latestTrimStartMs - 45 || curPos > latestTrimEndMs + 45) {
+                playbackController.seekLocalMsCoalesced(targetLocalMs, forceImmediate = true)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     LaunchedEffect(isPlaying, isPrepared, mediaPlayer) {
         val mp = mediaPlayer ?: return@LaunchedEffect
         if (!isPrepared) return@LaunchedEffect
@@ -380,19 +403,7 @@ fun StudioVideoSurfacePlayer(
 
                 val curPos = try { mp.currentPosition } catch (_: Exception) { -1 }
                 if (abs(curPos - targetLocalMs) > 35) {
-                    kotlinx.coroutines.withTimeoutOrNull(250L) {
-                        kotlinx.coroutines.suspendCancellableCoroutine<Unit> { cont ->
-                            mp.setOnSeekCompleteListener {
-                                mp.setOnSeekCompleteListener(null)
-                                if (cont.isActive) cont.resume(Unit) {}
-                            }
-                            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-                                mp.seekTo(targetLocalMs.toLong(), MediaPlayer.SEEK_CLOSEST)
-                            } else {
-                                mp.seekTo(targetLocalMs)
-                            }
-                        }
-                    }
+                    playbackController.seekLocalMsCoalesced(targetLocalMs, forceImmediate = true)
                 }
                 if (!mp.isPlaying) mp.start()
             } else {
@@ -452,10 +463,12 @@ fun StudioVideoSurfacePlayer(
                     val driftMs = (actualVideoLocalMs - expectedLocalMs).toLong()
                     val nowMs = nowNanos / 1_000_000L
 
-                    // 3. Drift correction against Master Audio Clock (ignore first 650ms settle window; threshold 240ms)
-                    if (offsetInClipGlobalMs > 650L && abs(driftMs) > 240L && (nowMs - lastHardCorrectMs > 1200L)) {
+                    // 3. Drift correction + strict clip-range guard (never allow playback inside deleted middle segments)
+                    val outsideClipRange = actualVideoLocalMs < (latestTrimStartMs - 60) || actualVideoLocalMs > (latestTrimEndMs + 60)
+                    if ((outsideClipRange && (nowMs - lastHardCorrectMs > 180L)) ||
+                        (offsetInClipGlobalMs > 650L && abs(driftMs) > 240L && (nowMs - lastHardCorrectMs > 1200L))) {
                         lastHardCorrectMs = nowMs
-                        playbackController.seekLocalMsCoalesced(expectedLocalMs)
+                        playbackController.seekLocalMsCoalesced(expectedLocalMs, forceImmediate = outsideClipRange)
                     } else {
                         val targetRate = when {
                             driftMs > SyncEngineConstants.DRIFT_NUDGE_THRESHOLD_MS ->
@@ -531,14 +544,20 @@ fun StudioVideoSurfacePlayer(
 
         val stageModifier = Modifier
             .fillMaxSize()
-            .pointerInput(boxWpx, boxHpx) {
-                detectTransformGestures { _, pan, zoomChange, _ ->
-                    val nextZoom = (latestEditState.canvasZoom * zoomChange).coerceIn(0.1f, 4.0f)
-                    val nextPanX = (latestEditState.canvasPanX + (pan.x / boxWpx)).coerceIn(-1.2f, 1.2f)
-                    val nextPanY = (latestEditState.canvasPanY + (pan.y / boxHpx)).coerceIn(-1.2f, 1.2f)
-                    latestOnTransform(nextZoom, nextPanX, nextPanY)
+            .then(
+                if (isCanvasGestureEnabled) {
+                    Modifier.pointerInput(boxWpx, boxHpx) {
+                        detectTransformGestures { _, pan, zoomChange, _ ->
+                            val nextZoom = (latestEditState.canvasZoom * zoomChange).coerceIn(0.1f, 4.0f)
+                            val nextPanX = (latestEditState.canvasPanX + (pan.x / boxWpx)).coerceIn(-1.2f, 1.2f)
+                            val nextPanY = (latestEditState.canvasPanY + (pan.y / boxHpx)).coerceIn(-1.2f, 1.2f)
+                            latestOnTransform(nextZoom, nextPanX, nextPanY)
+                        }
+                    }
+                } else {
+                    Modifier
                 }
-            }
+            )
             .graphicsLayer {
                 scaleX = finalScaleX * (if (editState.flipHorizontal) -1f else 1f)
                 scaleY = finalScaleY
@@ -552,18 +571,40 @@ fun StudioVideoSurfacePlayer(
                 val applyProFx = !bypassColorAdjust && fxEval.hasShaderFx()
                 if ((applyAdjust || applyProFx) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     renderEffect = try {
-                        val sh = if (applyProFx) {
-                            RuntimeShader(EffectsMotionEngine.AGSL_PRO_EFFECTS_SHADER).apply {
+                        val adjustFx = if (applyAdjust) {
+                            val adjSh = RuntimeShader(VideoAdjustEngine.AGSL_ADJUST_SHADER).apply {
+                                setFloatUniform("uResolution", boxWpx, boxHpx)
+                                setFloatUniform("uBrightness", adj.brightness)
+                                setFloatUniform("uContrast", adj.contrast)
+                                setFloatUniform("uWarmth", adj.warmth)
+                                setFloatUniform("uSaturation", adj.saturation)
+                                setFloatUniform("uHighlight", adj.highlight)
+                                setFloatUniform("uShadow", adj.shadow)
+                                setFloatUniform("uVignette", adj.vignette)
+                                setFloatUniform("uSharpen", adj.sharpness)
+                                setFloatUniform("uHslH0", adj.hslH[0], adj.hslH[1], adj.hslH[2], adj.hslH[3])
+                                setFloatUniform("uHslH1", adj.hslH[4], adj.hslH[5], adj.hslH[6], adj.hslH[7])
+                                setFloatUniform("uHslS0", adj.hslS[0], adj.hslS[1], adj.hslS[2], adj.hslS[3])
+                                setFloatUniform("uHslS1", adj.hslS[4], adj.hslS[5], adj.hslS[6], adj.hslS[7])
+                                setFloatUniform("uHslL0", adj.hslL[0], adj.hslL[1], adj.hslL[2], adj.hslL[3])
+                                setFloatUniform("uHslL1", adj.hslL[4], adj.hslL[5], adj.hslL[6], adj.hslL[7])
+                            }
+                            RenderEffect.createRuntimeShaderEffect(adjSh, "content")
+                        } else null
+
+                        val proFx = if (applyProFx) {
+                            val proSh = RuntimeShader(EffectsMotionEngine.AGSL_PRO_EFFECTS_SHADER).apply {
                                 setFloatUniform("uResolution", boxWpx, boxHpx)
                                 setFloatUniform("uTime", fxEval.timeSec)
-                                setFloatUniform("uBrightness", (adj.brightness + fxEval.adjBrightness).coerceIn(-0.8f, 0.8f))
-                                setFloatUniform("uContrast", (adj.contrast * fxEval.adjContrastMul).coerceIn(0.3f, 2.5f))
-                                setFloatUniform("uWarmth", (adj.warmth + fxEval.adjWarmth).coerceIn(-1f, 1f))
-                                setFloatUniform("uSaturation", (adj.saturation * fxEval.adjSaturationMul).coerceIn(0f, 2.6f))
-                                setFloatUniform("uHighlight", (adj.highlight + fxEval.adjHighlight).coerceIn(-1f, 1f))
-                                setFloatUniform("uShadow", (adj.shadow + fxEval.adjShadow).coerceIn(-1f, 1f))
-                                setFloatUniform("uVignette", maxOf(adj.vignette, fxEval.adjVignette).coerceIn(0f, 1f))
-                                setFloatUniform("uSharpen", maxOf(adj.sharpness, fxEval.adjSharpen).coerceIn(0f, 1f))
+                                // Base color/HSL is already applied in adjustFx; only apply fxEval deltas here
+                                setFloatUniform("uBrightness", fxEval.adjBrightness.coerceIn(-0.8f, 0.8f))
+                                setFloatUniform("uContrast", fxEval.adjContrastMul.coerceIn(0.3f, 2.5f))
+                                setFloatUniform("uWarmth", fxEval.adjWarmth.coerceIn(-1f, 1f))
+                                setFloatUniform("uSaturation", fxEval.adjSaturationMul.coerceIn(0f, 2.6f))
+                                setFloatUniform("uHighlight", fxEval.adjHighlight.coerceIn(-1f, 1f))
+                                setFloatUniform("uShadow", fxEval.adjShadow.coerceIn(-1f, 1f))
+                                setFloatUniform("uVignette", fxEval.adjVignette.coerceIn(0f, 1f))
+                                setFloatUniform("uSharpen", fxEval.adjSharpen.coerceIn(0f, 1f))
                                 setFloatUniform("uRgbSplit", fxEval.rgbSplit)
                                 setFloatUniform("uGlitch", fxEval.glitch)
                                 setFloatUniform("uRadialBlur", fxEval.radialBlur)
@@ -588,28 +629,15 @@ fun StudioVideoSurfacePlayer(
                                 setFloatUniform("uNeonColor", fxEval.neonR, fxEval.neonG, fxEval.neonB)
                                 setFloatUniform("uSubjectGlow", fxEval.subjectGlow)
                             }
-                        } else {
-                            RuntimeShader(VideoAdjustEngine.AGSL_ADJUST_SHADER).apply {
-                                setFloatUniform("uResolution", boxWpx, boxHpx)
-                                setFloatUniform("uBrightness", adj.brightness)
-                                setFloatUniform("uContrast", adj.contrast)
-                                setFloatUniform("uWarmth", adj.warmth)
-                                setFloatUniform("uSaturation", adj.saturation)
-                                setFloatUniform("uHighlight", adj.highlight)
-                                setFloatUniform("uShadow", adj.shadow)
-                                setFloatUniform("uVignette", adj.vignette)
-                                setFloatUniform("uSharpen", adj.sharpness)
-                                setFloatUniform("uHslH0", adj.hslH[0], adj.hslH[1], adj.hslH[2], adj.hslH[3])
-                                setFloatUniform("uHslH1", adj.hslH[4], adj.hslH[5], adj.hslH[6], adj.hslH[7])
-                                setFloatUniform("uHslS0", adj.hslS[0], adj.hslS[1], adj.hslS[2], adj.hslS[3])
-                                setFloatUniform("uHslS1", adj.hslS[4], adj.hslS[5], adj.hslS[6], adj.hslS[7])
-                                setFloatUniform("uHslL0", adj.hslL[0], adj.hslL[1], adj.hslL[2], adj.hslL[3])
-                                setFloatUniform("uHslL1", adj.hslL[4], adj.hslL[5], adj.hslL[6], adj.hslL[7])
-                            }
+                            RenderEffect.createRuntimeShaderEffect(proSh, "content")
+                        } else null
+
+                        val chained = when {
+                            proFx != null && adjustFx != null -> RenderEffect.createChainEffect(proFx, adjustFx)
+                            proFx != null -> proFx
+                            else -> adjustFx!!
                         }
-                        RenderEffect
-                            .createRuntimeShaderEffect(sh, "content")
-                            .asComposeRenderEffect()
+                        chained.asComposeRenderEffect()
                     } catch (_: Exception) {
                         val cm = VideoAdjustEngine.buildFallbackColorMatrix(adj)
                         RenderEffect

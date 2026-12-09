@@ -175,12 +175,17 @@ SHARED EASING TOKENS:
 easing: "linear" | "ease_in" | "ease_out" | "ease_in_out" | "bounce" | "elastic" | "expo_out" | "expo_in" | "snappy" | "whip" | "overshoot"
 cubic_bezier (optional override): [x1, y1, x2, y2]
 
-1. canvas_ops:
+1. canvas_ops (FULL CANVAS CONTROL — ratio, crop/fit, rotation, zoom, pan, mirror):
    {
      "aspect_ratio": "16:9" | "9:16" | "1:1" | "4:5" | "3:4" | "4:3" | "2.35:1" | "original",
      "background_fill": "solid_color" | "blur" | "black",
      "bg_color": "#RRGGBB",
-     "fit_mode": "fit" | "fill" | "crop"
+     "fit_mode": "fit" | "fill" | "crop",
+     "rotation_deg": 0 | 90 | 180 | 270 (or any 0..359 angle),
+     "zoom": 0.25..4.0,
+     "pan_x": -1.2..1.2,
+     "pan_y": -1.2..1.2,
+     "flip_horizontal": true | false
    }
 
 2. timeline_ops (array of exact op objects — executed in order):
@@ -289,7 +294,7 @@ cubic_bezier (optional override): [x1, y1, x2, y2]
    {
      "id": "cut_0", "clip_index": 0, "frame_ms": 0, "start_ms": 0, "duration_ms": 2200,
      "silhouette_ms": 800, "silhouette_color": "#08080A",
-     "reveal_style": "stretch_blur" | "pop" | "zoom",
+     "reveal_style": "stretch_blur" | "pop" | "zoom" | "clean_person" | "clean_background",
      "start_scale": 0.92, "end_scale": 1.28, "offset_x": 0.0, "offset_y": 0.04,
      "bg_blur": 0..1, "glow_color": "#FFFFFF"
    }

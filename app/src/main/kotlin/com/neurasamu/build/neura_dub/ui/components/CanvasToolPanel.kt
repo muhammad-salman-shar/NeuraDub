@@ -71,6 +71,8 @@ fun CanvasToolPanel(
     onSelectPreset: (String, String) -> Unit,
     onSetZoom: (Float) -> Unit,
     onResetFraming: () -> Unit,
+    onRotate90: () -> Unit = {},
+    onToggleCropFit: () -> Unit = {},
     onConfirmDone: () -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -202,6 +204,75 @@ fun CanvasToolPanel(
                         style = MaterialTheme.typography.labelSmall,
                         color = TextPrimary,
                         fontSize = 10.sp
+                    )
+                }
+            }
+        }
+
+        // Rotate 90° + Crop/Fit within locked aspect ratio
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            val isCropFill = state.canvasFitMode != "fit"
+            Surface(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onToggleCropFit),
+                shape = RoundedCornerShape(8.dp),
+                color = if (isCropFill) StudioCyan.copy(alpha = 0.16f) else StudioSurfaceElevated,
+                border = androidx.compose.foundation.BorderStroke(
+                    1.dp,
+                    if (isCropFill) StudioCyan else StudioBorder
+                )
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        imageVector = StudioIcons.CropFrame,
+                        contentDescription = "Crop or Fit",
+                        tint = if (isCropFill) StudioCyan else TextSecondary,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (isCropFill) "Crop (Fill Ratio)" else "Fit (Full Frame)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isCropFill) StudioCyan else TextPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 11.sp
+                    )
+                }
+            }
+
+            Surface(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onRotate90),
+                shape = RoundedCornerShape(8.dp),
+                color = if (state.rotationDeg != 0) StudioCyan.copy(alpha = 0.16f) else StudioSurfaceElevated,
+                border = androidx.compose.foundation.BorderStroke(
+                    1.dp,
+                    if (state.rotationDeg != 0) StudioCyan else StudioBorder
+                )
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Text(
+                        text = if (state.rotationDeg == 0) "Rotate 90°" else "Rotate (${state.rotationDeg}°)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (state.rotationDeg != 0) StudioCyan else TextPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 11.sp
                     )
                 }
             }

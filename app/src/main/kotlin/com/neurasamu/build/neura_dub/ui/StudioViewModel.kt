@@ -1316,6 +1316,10 @@ class StudioViewModel @Inject constructor(
             _currentTimeMs.value = newTotalDur
         }
         masterAudioEngine.syncPositionMs(_currentTimeMs.value)
+        val (newIdx, _, newLocalMs) = resolveGlobalTimeMsToClip(remainingClips, _currentTimeMs.value)
+        _activeClipIndex.value = newIdx
+        playbackController.seekLocalMsCoalesced(newLocalMs, forceImmediate = true)
+        _seekTrigger.value += 1
         showBanner("Clip deleted")
     }
 

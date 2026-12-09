@@ -233,13 +233,30 @@ object MakeEffectsSanitizer {
             val effectiveBgMode = if (normBg.isNotEmpty()) normBg else if (parsedBgHex != null) "solid_color" else ""
             val rawFit = normalizeToken(canvasObj.strAny("fit_mode", "fitMode", "clip_fit", "scale_mode") ?: "")
             val normFit = if (rawFit in VALID_CANVAS_FIT_MODES) rawFit else ""
+            val parsedRot = canvasObj.floatAny("rotation_deg", "rotation", "rotationDeg")?.toInt()
+            val parsedZoom = canvasObj.floatAny("zoom", "canvas_zoom", "scale")?.coerceIn(0.25f, 4.0f)
+            val parsedPanX = canvasObj.floatAny("pan_x", "canvas_pan_x", "x")?.coerceIn(-1.2f, 1.2f)
+            val parsedPanY = canvasObj.floatAny("pan_y", "canvas_pan_y", "y")?.coerceIn(-1.2f, 1.2f)
+            val parsedFlip = canvasObj.boolAny("flip_horizontal", "flip_h", "mirror", "flipHorizontal")
             EffectsCanvasOps(
-                enabled = normAr.isNotEmpty() || effectiveBgMode.isNotEmpty() || parsedBgHex != null || normFit.isNotEmpty(),
+                enabled = normAr.isNotEmpty() || effectiveBgMode.isNotEmpty() || parsedBgHex != null ||
+                    normFit.isNotEmpty() || parsedRot != null || parsedZoom != null ||
+                    parsedPanX != null || parsedPanY != null || parsedFlip != null,
                 aspectRatio = normAr,
                 bgMode = effectiveBgMode,
                 bgColorHex = parsedBgHex ?: if (rawBg == "green_screen" || rawBg == "chroma") 0xFF00FF00 else 0xFF000000,
                 hasBgColor = parsedBgHex != null || rawBg == "green_screen" || rawBg == "chroma",
-                fitMode = normFit
+                fitMode = normFit,
+                hasRotation = parsedRot != null,
+                rotationDeg = if (parsedRot != null) ((parsedRot % 360) + 360) % 360 else 0,
+                hasZoom = parsedZoom != null,
+                zoom = parsedZoom ?: 1.0f,
+                hasPanX = parsedPanX != null,
+                panX = parsedPanX ?: 0f,
+                hasPanY = parsedPanY != null,
+                panY = parsedPanY ?: 0f,
+                hasFlipHorizontal = parsedFlip != null,
+                flipHorizontal = parsedFlip ?: false
             )
         } else {
             EffectsCanvasOps(enabled = false)

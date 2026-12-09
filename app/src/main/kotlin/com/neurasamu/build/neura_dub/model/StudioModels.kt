@@ -335,7 +335,7 @@ enum class VideoTool(val title: String, val subtitle: String) {
     CUTOUT("Cutout", "AI subject cutout & spotlight"),
     FILTER("Filter", "Brightness, contrast & saturation"),
     TEXT("Text", "Subtitles, styling & motion"),
-    MAKE_EFFECTS("Make Effects", "AI programmable JSON effects"),
+    MAKE_EFFECTS("AI Edit", "AI programmable JSON effects"),
     DURATION("Duration", "Photo clip time 0.1s-600s"),
     PIP("PIP", "Overlay / watermark layer"),
     SPEED("Speed", "0.5x slow-mo to 2.0x fast"),

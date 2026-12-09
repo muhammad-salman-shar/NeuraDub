@@ -152,23 +152,50 @@ object MediaMetadataHelper {
                     accMs += effDur
                 }
 
-                val uriStr = matchedClip.uriString
+                val uriStr = matchedClip.playbackSourceString() ?: matchedClip.uriString
                 var thumb: Bitmap? = null
                 if (!uriStr.isNullOrBlank()) {
                     try {
-                        val retriever = retrievers.getOrPut(uriStr) {
-                            MediaMetadataRetriever().apply {
-                                setDataSource(context, Uri.parse(uriStr))
+                        if (matchedClip.isPhoto) {
+                            val rawPhoto = if (uriStr.startsWith("content://") || uriStr.startsWith("file://")) {
+                                val u = Uri.parse(uriStr)
+                                val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                                context.contentResolver.openInputStream(u)?.use {
+                                    android.graphics.BitmapFactory.decodeStream(it, null, bounds)
+                                }
+                                val longest = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
+                                val sample = (longest / 128).coerceAtLeast(1)
+                                val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+                                context.contentResolver.openInputStream(u)?.use {
+                                    android.graphics.BitmapFactory.decodeStream(it, null, opts)
+                                }
+                            } else {
+                                android.graphics.BitmapFactory.decodeFile(uriStr)
                             }
-                        }
-                        val rawFrame = retriever.getFrameAtTime(
-                            localClipMs * 1000L,
-                            MediaMetadataRetriever.OPTION_CLOSEST_SYNC
-                        )
-                        if (rawFrame != null) {
-                            thumb = Bitmap.createScaledBitmap(rawFrame, 76, 76, true)
-                            if (thumb !== rawFrame) {
-                                rawFrame.recycle()
+                            if (rawPhoto != null) {
+                                thumb = Bitmap.createScaledBitmap(rawPhoto, 76, 76, true)
+                                if (thumb !== rawPhoto) rawPhoto.recycle()
+                            }
+                        } else {
+                            val retriever = retrievers.getOrPut(uriStr) {
+                                MediaMetadataRetriever().apply {
+                                    val f = File(uriStr)
+                                    if (f.exists() && f.isFile) {
+                                        setDataSource(f.absolutePath)
+                                    } else {
+                                        setDataSource(context, Uri.parse(uriStr))
+                                    }
+                                }
+                            }
+                            val rawFrame = retriever.getFrameAtTime(
+                                localClipMs * 1000L,
+                                MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+                            ) ?: retriever.getFrameAtTime(localClipMs * 1000L)
+                            if (rawFrame != null) {
+                                thumb = Bitmap.createScaledBitmap(rawFrame, 76, 76, true)
+                                if (thumb !== rawFrame) {
+                                    rawFrame.recycle()
+                                }
                             }
                         }
                     } catch (_: Exception) {

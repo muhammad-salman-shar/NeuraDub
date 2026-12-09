@@ -19,6 +19,7 @@ import com.neurasamu.build.neura_dub.ui.components.TextStyleEditorSheet
 import com.neurasamu.build.neura_dub.ui.components.MakeEffectsUiState
 import com.neurasamu.build.neura_dub.ui.components.MakeEffectsBottomSheetContent
 import com.neurasamu.build.neura_dub.ui.components.AnimationActionToolbar
+import com.neurasamu.build.neura_dub.ui.components.EffectsActionToolbar
 import com.neurasamu.build.neura_dub.ui.components.ManualAnimationStudioSheet
 import com.neurasamu.build.neura_dub.ui.components.ManualAudioSfxSheet
 import com.neurasamu.build.neura_dub.ui.components.ManualAudioSweepSheet
@@ -352,11 +353,18 @@ fun EditorScreen(
 
     // Lazy background thumbnail extraction ONLY when idle (paused during play, record, or proxy build)
     var filmstripThumbs by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
-    val uniqueSourceKey = effectiveClips.mapNotNull { it.uriString }.distinct().joinToString("|")
-    LaunchedEffect(uniqueSourceKey, isPlaying, isRecordingDub, perfTelemetry.isProxyReady) {
-        if (!isPlaying && !isRecordingDub && perfTelemetry.isProxyReady && uniqueSourceKey.isNotBlank() && filmstripThumbs.isEmpty()) {
-            filmstripThumbs = withContext(Dispatchers.IO) {
-                MediaMetadataHelper.extractFilmstripThumbnails(context, effectiveClips, totalFrames = 14)
+    var lastFilmstripKey by remember { mutableStateOf("") }
+    val uniqueSourceKey = effectiveClips.joinToString("|") {
+        "${it.id}:${it.uriString}:${it.isPhoto}:${(it.trimStartRatio * 100).toInt()}:${(it.trimEndRatio * 100).toInt()}"
+    }
+    LaunchedEffect(uniqueSourceKey, isPlaying, isRecordingDub) {
+        if (!isPlaying && !isRecordingDub && uniqueSourceKey.isNotBlank() && uniqueSourceKey != lastFilmstripKey) {
+            val extracted = withContext(Dispatchers.IO) {
+                MediaMetadataHelper.extractFilmstripThumbnails(context, effectiveClips, totalFrames = 18)
+            }
+            if (extracted.isNotEmpty()) {
+                filmstripThumbs = extracted
+                lastFilmstripKey = uniqueSourceKey
             }
         }
     }
@@ -376,6 +384,11 @@ fun EditorScreen(
     val isAnimToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.ANIMATION
     var selectedAnimClipId by remember { mutableStateOf<String?>(null) }
     var isAnimPickerOpen by remember { mutableStateOf(false) }
+    var isAnimDirectEditOpen by remember { mutableStateOf(false) }
+    val isEffectToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.EFFECTS
+    var selectedEffectClipId by remember { mutableStateOf<String?>(null) }
+    var isEffectPickerOpen by remember { mutableStateOf(false) }
+    var isEffectDirectEditOpen by remember { mutableStateOf(false) }
 
     LaunchedEffect(isFilterAdjustMode) {
         if (!isFilterAdjustMode) isCompareOriginalHeld = false
@@ -391,9 +404,19 @@ fun EditorScreen(
     LaunchedEffect(isAnimToolMode) {
         if (!isAnimToolMode) {
             isAnimPickerOpen = false
+            isAnimDirectEditOpen = false
             selectedAnimClipId = null
         } else if (selectedAnimClipId == null) {
             selectedAnimClipId = project.editState.activeEffectsPlan?.comboAnimations?.firstOrNull()?.id
+        }
+    }
+    LaunchedEffect(isEffectToolMode) {
+        if (!isEffectToolMode) {
+            isEffectPickerOpen = false
+            isEffectDirectEditOpen = false
+            selectedEffectClipId = null
+        } else if (selectedEffectClipId == null) {
+            selectedEffectClipId = project.editState.activeEffectsPlan?.visualEffects?.firstOrNull()?.id
         }
     }
 
@@ -627,8 +650,16 @@ fun EditorScreen(
                 AnimationActionToolbar(
                     hasSelectedClip = selAnimClip != null,
                     canSplit = canSplitAnim,
-                    onAddAnimation = { isAnimPickerOpen = true },
-                    onEditSelected = { if (selAnimClip != null) isAnimPickerOpen = true },
+                    onAddAnimation = {
+                        isAnimDirectEditOpen = false
+                        isAnimPickerOpen = true
+                    },
+                    onEditSelected = {
+                        if (selAnimClip != null) {
+                            isAnimDirectEditOpen = true
+                            isAnimPickerOpen = true
+                        }
+                    },
                     onSplitSelected = {
                         val src = selAnimClip ?: return@AnimationActionToolbar
                         val splitAt = if (currentPlayheadMs > src.startMs + 120L && currentPlayheadMs < src.startMs + src.durationMs - 120L) {
@@ -678,6 +709,77 @@ fun EditorScreen(
                     onConfirm = {
                         isAnimPickerOpen = false
                         selectedAnimClipId = null
+                        onConfirmToolEditSession()
+                    }
+                )
+            } else if (isEffectToolMode) {
+                val fxClips = project.editState.activeEffectsPlan?.visualEffects.orEmpty()
+                val selFxClip = fxClips.find { it.id == selectedEffectClipId }
+                val canSplitFx = selFxClip != null && selFxClip.durationMs >= 320L
+                EffectsActionToolbar(
+                    hasSelectedClip = selFxClip != null,
+                    canSplit = canSplitFx,
+                    onAddEffect = {
+                        isEffectDirectEditOpen = false
+                        isEffectPickerOpen = true
+                    },
+                    onEditSelected = {
+                        if (selFxClip != null) {
+                            isEffectDirectEditOpen = true
+                            isEffectPickerOpen = true
+                        }
+                    },
+                    onSplitSelected = {
+                        val src = selFxClip ?: return@EffectsActionToolbar
+                        val splitAt = if (currentPlayheadMs > src.startMs + 150L && currentPlayheadMs < src.startMs + src.durationMs - 150L) {
+                            currentPlayheadMs
+                        } else {
+                            src.startMs + (src.durationMs / 2L)
+                        }
+                        val left = src.copy(durationMs = (splitAt - src.startMs).coerceAtLeast(150L))
+                        val right = src.copy(
+                            id = "vfx_${java.util.UUID.randomUUID().toString().take(8)}",
+                            startMs = splitAt,
+                            durationMs = (src.startMs + src.durationMs - splitAt).coerceAtLeast(150L)
+                        )
+                        onUpdateEdit { s ->
+                            val plan = s.activeEffectsPlan ?: return@onUpdateEdit s
+                            val updated = plan.visualEffects.flatMap { if (it.id == src.id) listOf(left, right) else listOf(it) }
+                            s.copy(activeEffectsPlan = plan.copy(visualEffects = updated))
+                        }
+                        selectedEffectClipId = right.id
+                    },
+                    onDuplicateSelected = {
+                        val src = selFxClip ?: return@EffectsActionToolbar
+                        val nextStart = (src.startMs + src.durationMs + 40L).coerceAtMost((totalProjectDurMs - 200L).coerceAtLeast(0L))
+                        val dup = src.copy(
+                            id = "vfx_${java.util.UUID.randomUUID().toString().take(8)}",
+                            startMs = nextStart
+                        )
+                        onUpdateEdit { s ->
+                            val plan = s.activeEffectsPlan ?: return@onUpdateEdit s
+                            s.copy(activeEffectsPlan = plan.copy(visualEffects = plan.visualEffects + dup))
+                        }
+                        selectedEffectClipId = dup.id
+                    },
+                    onDeleteSelected = {
+                        val delId = selFxClip?.id ?: return@EffectsActionToolbar
+                        onUpdateEdit { s ->
+                            val plan = s.activeEffectsPlan ?: return@onUpdateEdit s
+                            s.copy(activeEffectsPlan = plan.copy(visualEffects = plan.visualEffects.filterNot { it.id == delId }))
+                        }
+                        selectedEffectClipId = null
+                    },
+                    onCancel = {
+                        isEffectPickerOpen = false
+                        isEffectDirectEditOpen = false
+                        selectedEffectClipId = null
+                        onCancelToolEditSession()
+                    },
+                    onConfirm = {
+                        isEffectPickerOpen = false
+                        isEffectDirectEditOpen = false
+                        selectedEffectClipId = null
                         onConfirmToolEditSession()
                     }
                 )
@@ -809,6 +911,7 @@ fun EditorScreen(
                 onSelectAnimation = { id -> selectedAnimClipId = id },
                 onEditAnimation = { id ->
                     selectedAnimClipId = id
+                    isAnimDirectEditOpen = true
                     isAnimPickerOpen = true
                 },
                 onLiveTrimAnimationLeft = { id, deltaMs ->
@@ -848,14 +951,60 @@ fun EditorScreen(
                         }
                         s.copy(activeEffectsPlan = plan.copy(comboAnimations = updated))
                     }
+                },
+                showEffectLanes = isEffectToolMode && !isEffectPickerOpen,
+                selectedEffectId = selectedEffectClipId,
+                onSelectEffect = { id -> selectedEffectClipId = id },
+                onEditEffect = { id ->
+                    selectedEffectClipId = id
+                    isEffectDirectEditOpen = true
+                    isEffectPickerOpen = true
+                },
+                onLiveTrimEffectLeft = { id, deltaMs ->
+                    onUpdateEdit { s ->
+                        val plan = s.activeEffectsPlan ?: return@onUpdateEdit s
+                        val updated = plan.visualEffects.map { fx ->
+                            if (fx.id == id) {
+                                val oldEnd = fx.startMs + fx.durationMs
+                                val newStart = (fx.startMs + deltaMs).coerceIn(0L, (oldEnd - 200L).coerceAtLeast(0L))
+                                fx.copy(startMs = newStart, durationMs = (oldEnd - newStart).coerceAtLeast(200L))
+                            } else fx
+                        }
+                        s.copy(activeEffectsPlan = plan.copy(visualEffects = updated))
+                    }
+                },
+                onLiveTrimEffectRight = { id, deltaMs ->
+                    onUpdateEdit { s ->
+                        val plan = s.activeEffectsPlan ?: return@onUpdateEdit s
+                        val updated = plan.visualEffects.map { fx ->
+                            if (fx.id == id) {
+                                val maxDur = (totalProjectDurMs - fx.startMs).coerceAtLeast(200L)
+                                val newDur = (fx.durationMs + deltaMs).coerceIn(200L, maxDur)
+                                fx.copy(durationMs = newDur)
+                            } else fx
+                        }
+                        s.copy(activeEffectsPlan = plan.copy(visualEffects = updated))
+                    }
+                },
+                onMoveEffect = { id, reqStartMs ->
+                    onUpdateEdit { s ->
+                        val plan = s.activeEffectsPlan ?: return@onUpdateEdit s
+                        val updated = plan.visualEffects.map { fx ->
+                            if (fx.id == id) {
+                                val clamped = reqStartMs.coerceIn(0L, (totalProjectDurMs - fx.durationMs).coerceAtLeast(0L))
+                                fx.copy(startMs = clamped)
+                            } else fx
+                        }
+                        s.copy(activeEffectsPlan = plan.copy(visualEffects = updated))
+                    }
                 }
             )
         }
     }
 
     val isManualVideoSheet = (dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool in setOf(
-        VideoTool.EFFECTS, VideoTool.OVERLAYS, VideoTool.MASK, VideoTool.CUTOUT
-    )) || (isAnimToolMode && isAnimPickerOpen)
+        VideoTool.OVERLAYS, VideoTool.MASK, VideoTool.CUTOUT
+    )) || (isAnimToolMode && isAnimPickerOpen) || (isEffectToolMode && isEffectPickerOpen)
     val isManualAudioSheet = dockLevel == DockLevel.TOOL_DETAIL && activeAudioTool in setOf(
         AudioTool.SFX, AudioTool.SWEEP
     )
@@ -865,6 +1014,10 @@ fun EditorScreen(
             onDismissRequest = {
                 if (isAnimToolMode && isAnimPickerOpen) {
                     isAnimPickerOpen = false
+                    isAnimDirectEditOpen = false
+                } else if (isEffectToolMode && isEffectPickerOpen) {
+                    isEffectPickerOpen = false
+                    isEffectDirectEditOpen = false
                 } else {
                     onConfirmToolEditSession()
                 }
@@ -891,13 +1044,29 @@ fun EditorScreen(
                     onDeletePreset = onDeleteEffectsPreset,
                     onApplyJsonEffects = onApplyMakeEffects,
                     onUpdateEdit = onUpdateEdit,
-                    onDone = { isAnimPickerOpen = false }
+                    onDone = {
+                        isAnimPickerOpen = false
+                        isAnimDirectEditOpen = false
+                    },
+                    selectedClipId = selectedAnimClipId,
+                    startInDirectEdit = isAnimDirectEditOpen,
+                    onSelectClipId = { id -> selectedAnimClipId = id }
                 )
                 activeVideoTool == VideoTool.EFFECTS -> ManualEffectsShaderSheet(
                     project = project,
                     currentTimeMs = currentTimeMsState.value,
+                    savedPresets = savedEffectsPresets,
+                    onSavePreset = onSaveEffectsPreset,
+                    onDeletePreset = onDeleteEffectsPreset,
+                    onApplyJsonEffects = onApplyMakeEffects,
                     onUpdateEdit = onUpdateEdit,
-                    onDone = onConfirmToolEditSession
+                    onDone = {
+                        isEffectPickerOpen = false
+                        isEffectDirectEditOpen = false
+                    },
+                    selectedClipId = selectedEffectClipId,
+                    startInDirectEdit = isEffectDirectEditOpen,
+                    onSelectClipId = { id -> selectedEffectClipId = id }
                 )
                 activeVideoTool == VideoTool.OVERLAYS -> ManualOverlaysSheet(
                     project = project,
@@ -1333,6 +1502,7 @@ private fun StudioStagePreview(
                 totalProjectDurationMs = totalProjectDurMs,
                 canvasAspectRatio = resolvedRatioFloat,
                 editState = state,
+                isCanvasGestureEnabled = isCanvasToolActive,
                 isPlaying = isPlaying,
                 isProxyReady = perfTelemetry.isProxyReady,
                 bypassColorAdjust = bypassColorAdjust,
@@ -1906,7 +2076,7 @@ private fun StudioToolsRibbon(
                     RootDockButton(
                         modifier = Modifier.weight(1f),
                         title = "Video Edit",
-                        subtitle = "Canvas, Filter, Text, Make Effects, Speed & Split",
+                        subtitle = "Canvas, Filter, Text, AI Edit, Speed & Split",
                         icon = StudioIcons.VideoFilm,
                         accent = StudioCyan,
                         onClick = onOpenVideoEdit
@@ -2224,6 +2394,15 @@ private fun VideoToolDetailPanel(
                     onSelectPreset = onSelectCanvasPreset,
                     onSetZoom = onSetCanvasZoom,
                     onResetFraming = onResetCanvasFraming,
+                    onRotate90 = {
+                        onUpdateEdit { s -> s.copy(rotationDeg = (s.rotationDeg + 90) % 360) }
+                    },
+                    onToggleCropFit = {
+                        onUpdateEdit { s ->
+                            val nextMode = if (s.canvasFitMode == "fit") "crop" else "fit"
+                            s.copy(canvasFitMode = nextMode)
+                        }
+                    },
                     onConfirmDone = onCloseToolDetail
                 )
             }
@@ -2762,14 +2941,14 @@ private fun formatEstimatedMbSize(bytes: Long): String {
 
 private fun videoToolIcon(tool: VideoTool): ImageVector = when (tool) {
     VideoTool.CANVAS -> StudioIcons.CropFrame
-    VideoTool.ANIMATION -> StudioIcons.SparklesMagic
+    VideoTool.ANIMATION -> StudioIcons.MotionBlurAnim
     VideoTool.EFFECTS -> StudioIcons.SparklesMagic
     VideoTool.OVERLAYS -> StudioIcons.LayersPip
-    VideoTool.MASK -> StudioIcons.CropFrame
-    VideoTool.CUTOUT -> StudioIcons.LayersPip
+    VideoTool.MASK -> StudioIcons.MaskSquareCircle
+    VideoTool.CUTOUT -> StudioIcons.PersonCutout
     VideoTool.FILTER -> StudioIcons.Sliders
     VideoTool.TEXT -> StudioIcons.TextTool
-    VideoTool.MAKE_EFFECTS -> StudioIcons.SparklesMagic
+    VideoTool.MAKE_EFFECTS -> StudioIcons.AiEditChip
     VideoTool.PIP -> StudioIcons.LayersPip
     VideoTool.SPEED -> StudioIcons.SpeedGauge
     VideoTool.DURATION -> StudioIcons.SpeedGauge
