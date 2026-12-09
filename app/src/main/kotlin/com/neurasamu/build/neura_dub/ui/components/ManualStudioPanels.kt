@@ -482,7 +482,7 @@ fun ManualAnimationStudioSheet(
             // Custom JSON uses camera_keyframes / effects: still add a named clip on the blue track!
             val spanDur = (
                 spec.cameraKeyframes.maxOfOrNull { it.timeMs }
-                    ?: spec.effects.maxOfOrNull { it.startMs + it.durationMs }
+                    ?: spec.visualEffects.maxOfOrNull { it.startMs + it.durationMs }
                     ?: 900L
                 ).coerceIn(300L, (totalDurMs - start).coerceAtLeast(300L))
             listOf(
@@ -497,7 +497,7 @@ fun ManualAnimationStudioSheet(
             )
         }
         // Apply full JSON to engine if it carries keyframes/effects/etc.
-        if (spec.cameraKeyframes.isNotEmpty() || spec.effects.isNotEmpty() || spec.overlays.isNotEmpty() || spec.transitions.isNotEmpty()) {
+        if (spec.cameraKeyframes.isNotEmpty() || spec.visualEffects.isNotEmpty() || spec.overlayLayers.isNotEmpty() || spec.transitions.isNotEmpty()) {
             onApplyJsonEffects(rawJson)
         }
         onUpdateEdit { snap ->
@@ -1076,9 +1076,9 @@ fun ManualEffectsShaderSheet(
         }
         val spec = (check as SanitizeResult.Success).spec
         val start = currentTimeMs.coerceIn(0L, (totalDurMs - 150L).coerceAtLeast(0L))
-        val createdClips = if (spec.effects.isNotEmpty()) {
-            val baseStart = spec.effects.minOf { it.startMs }
-            spec.effects.map { fx ->
+        val createdClips = if (spec.visualEffects.isNotEmpty()) {
+            val baseStart = spec.visualEffects.minOf { it.startMs }
+            spec.visualEffects.map { fx ->
                 val rel = (fx.startMs - baseStart).coerceAtLeast(0L)
                 val sMs = (start + rel).coerceIn(0L, (totalDurMs - 150L).coerceAtLeast(0L))
                 val dMs = fx.durationMs.coerceIn(200L, (totalDurMs - sMs).coerceAtLeast(200L))
@@ -1090,7 +1090,7 @@ fun ManualEffectsShaderSheet(
             }
         } else {
             val spanDur = (
-                spec.overlays.maxOfOrNull { it.startMs + it.durationMs }
+                spec.overlayLayers.maxOfOrNull { it.startMs + it.durationMs }
                     ?: spec.cameraKeyframes.maxOfOrNull { it.timeMs }
                     ?: 1200L
                 ).coerceIn(300L, (totalDurMs - start).coerceAtLeast(300L))
@@ -1104,7 +1104,7 @@ fun ManualEffectsShaderSheet(
                 )
             )
         }
-        if (spec.overlays.isNotEmpty() || spec.cameraKeyframes.isNotEmpty() || spec.transitions.isNotEmpty()) {
+        if (spec.overlayLayers.isNotEmpty() || spec.cameraKeyframes.isNotEmpty() || spec.transitions.isNotEmpty()) {
             onApplyJsonEffects(rawJson)
         }
         onUpdateEdit { snap ->
