@@ -208,7 +208,13 @@ data class EditSnapshot(
     val canvasPanY: Float = 0f,
     val canvasBgMode: String = "black",
     val canvasBgColorHex: Long = 0xFF000000,
-    val canvasFitMode: String = "fill",
+    val canvasFitMode: String = "fit",
+    // Non-destructive 8-handle interactive crop bounds (normalized 0f..1f)
+    val cropLeft: Float = 0f,
+    val cropTop: Float = 0f,
+    val cropRight: Float = 1f,
+    val cropBottom: Float = 1f,
+    val cropAspectPreset: String = "free",
 
     val rotationDeg: Int = 0,
     val flipHorizontal: Boolean = false,
@@ -255,7 +261,10 @@ data class EditSnapshot(
     val activeEffectsPlan: CompiledEffectsPlan? = null,
     val activeEffectsName: String? = null,
     val activeEffectsJson: String = ""
-)
+) {
+    fun hasActiveCrop(): Boolean =
+        cropLeft > 0.002f || cropTop > 0.002f || cropRight < 0.998f || cropBottom < 0.998f
+}
 
 @Serializable
 data class StudioProject(
@@ -297,7 +306,16 @@ data class StudioProject(
 
     fun resolvedCanvasAspectRatio(): Float {
         if (mode == ProjectMode.AUDIO_ONLY) return (16f / 9f)
-        return parseAspectRatioOrNull(editState.aspectRatio) ?: primaryNativeAspectRatio()
+        val explicit = parseAspectRatioOrNull(editState.aspectRatio)
+        if (explicit != null) return explicit
+        val base = primaryNativeAspectRatio()
+        return if (editState.hasActiveCrop()) {
+            val cw = (editState.cropRight - editState.cropLeft).coerceIn(0.05f, 1f)
+            val ch = (editState.cropBottom - editState.cropTop).coerceIn(0.05f, 1f)
+            (base * (cw / ch)).coerceIn(0.2f, 4.0f)
+        } else {
+            base
+        }
     }
 }
 
@@ -327,7 +345,8 @@ enum class DockLevel {
 }
 
 enum class VideoTool(val title: String, val subtitle: String) {
-    CANVAS("Canvas", "Aspect ratio, zoom & crop framing"),
+    CANVAS("Canvas", "Aspect ratio, zoom & rotation"),
+    CROP("Crop", "8-handle interactive crop box"),
     ANIMATION("Animation", "My Creates, In, Out & Combo clips"),
     EFFECTS("Effects", "VFX shaders, glow, blur & glitch"),
     OVERLAYS("Overlays", "Smoke, film burn & blend modes"),

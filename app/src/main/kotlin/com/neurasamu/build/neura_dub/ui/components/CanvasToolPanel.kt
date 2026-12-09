@@ -49,7 +49,7 @@ private data class CanvasRatioOption(
 )
 
 private val InShotCanvasOptions = listOf(
-    CanvasRatioOption("fit", "Fit", "AUTO", 22, 18),
+    CanvasRatioOption("fit", "Original", "FIT", 22, 18),
     CanvasRatioOption("1_1", "1:1", "IG", 20, 20),
     CanvasRatioOption("4_5", "4:5", "IG", 18, 22),
     CanvasRatioOption("9_16", "9:16", "REEL", 14, 24),
@@ -73,6 +73,7 @@ fun CanvasToolPanel(
     onResetFraming: () -> Unit,
     onRotate90: () -> Unit = {},
     onToggleCropFit: () -> Unit = {},
+    onOpenCropBox: () -> Unit = {},
     onConfirmDone: () -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -111,19 +112,28 @@ fun CanvasToolPanel(
             Surface(
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
-                    .clickable(onClick = onConfirmDone),
+                    .clickable(onClick = onOpenCropBox),
                 shape = RoundedCornerShape(8.dp),
-                color = StudioCyan
+                color = StudioSurfaceElevated,
+                border = androidx.compose.foundation.BorderStroke(1.dp, StudioCyan.copy(alpha = 0.6f))
             ) {
-                Box(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                    contentAlignment = Alignment.Center
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
-                        imageVector = StudioIcons.CheckMark,
-                        contentDescription = "Apply Canvas",
-                        tint = StudioBg,
-                        modifier = Modifier.size(16.dp)
+                        imageVector = StudioIcons.CropFrame,
+                        contentDescription = "Open Crop Box",
+                        tint = StudioCyan,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text(
+                        text = "Crop Box",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StudioCyan,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp
                     )
                 }
             }
@@ -241,7 +251,7 @@ fun CanvasToolPanel(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = if (isCropFill) "Crop (Fill Ratio)" else "Fit (Full Frame)",
+                        text = if (isCropFill) "Fill Frame" else "Fit Full",
                         style = MaterialTheme.typography.labelSmall,
                         color = if (isCropFill) StudioCyan else TextPrimary,
                         fontWeight = FontWeight.SemiBold,

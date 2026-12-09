@@ -1436,13 +1436,23 @@ class StudioViewModel @Inject constructor(
 
     fun selectCanvasPreset(presetId: String, aspectRatioLabel: String) {
         updateEdit(rebuildAudio = false) {
-            it.copy(
-                canvasPresetId = presetId,
-                aspectRatio = aspectRatioLabel,
-                canvasPanX = 0f,
-                canvasPanY = 0f,
-                canvasZoom = if (presetId == "fit") 1.0f else it.canvasZoom
-            )
+            if (presetId == "fit") {
+                it.copy(
+                    canvasPresetId = "fit",
+                    aspectRatio = "Fit",
+                    canvasFitMode = "fit",
+                    canvasPanX = 0f,
+                    canvasPanY = 0f,
+                    canvasZoom = 1.0f
+                )
+            } else {
+                it.copy(
+                    canvasPresetId = presetId,
+                    aspectRatio = aspectRatioLabel,
+                    canvasPanX = 0f,
+                    canvasPanY = 0f
+                )
+            }
         }
     }
 
@@ -2074,14 +2084,8 @@ class StudioViewModel @Inject constructor(
         }
         return when (_dockLevel.value) {
             DockLevel.TOOL_DETAIL -> {
-                if (_activeVideoTool.value != null) {
-                    _activeVideoTool.value = null
-                    _dockLevel.value = DockLevel.VIDEO_TOOLS
-                } else {
-                    if (_isRecordingDub.value) stopDubRecording()
-                    _activeAudioTool.value = null
-                    _dockLevel.value = DockLevel.AUDIO_TOOLS
-                }
+                if (_isRecordingDub.value) stopDubRecording()
+                confirmToolEditSession()
                 true
             }
             DockLevel.VIDEO_TOOLS, DockLevel.AUDIO_TOOLS -> {

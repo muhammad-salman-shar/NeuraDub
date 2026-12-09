@@ -204,110 +204,6 @@ private fun ClipActionPill(
  * [X]  [Add] [Edit] [Split] [Duplicate] [Delete]  [Check]
  */
 @Composable
-fun AnimationActionToolbar(
-    hasSelectedClip: Boolean,
-    canSplit: Boolean,
-    onAddAnimation: () -> Unit,
-    onEditSelected: () -> Unit,
-    onSplitSelected: () -> Unit,
-    onDuplicateSelected: () -> Unit,
-    onDeleteSelected: () -> Unit,
-    onCancel: () -> Unit,
-    onConfirm: () -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(Color(0xFF1A1A1A))
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(30.dp)
-                    .clip(CircleShape)
-                    .clickable(onClick = onCancel),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = StudioIcons.CloseCross,
-                    contentDescription = "Cancel",
-                    tint = Color(0xFFB5B5B5),
-                    modifier = Modifier.size(17.dp)
-                )
-            }
-
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 6.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                AnimActionTile("Add", StudioIcons.SparklesMagic, Color(0xFF5FA8FF), enabled = true, onClick = onAddAnimation)
-                AnimActionTile("Edit", StudioIcons.EditPencil, Color.White, enabled = hasSelectedClip, onClick = onEditSelected)
-                AnimActionTile("Split", StudioIcons.Scissors, StudioCyan, enabled = canSplit, onClick = onSplitSelected)
-                AnimActionTile("Duplicate", StudioIcons.Duplicate, Color.White, enabled = hasSelectedClip, onClick = onDuplicateSelected)
-                AnimActionTile("Delete", StudioIcons.Trash, StudioRose, enabled = hasSelectedClip, onClick = onDeleteSelected)
-            }
-
-            Box(
-                modifier = Modifier
-                    .size(30.dp)
-                    .clip(CircleShape)
-                    .background(StudioCyan)
-                    .clickable(onClick = onConfirm),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = StudioIcons.CheckMark,
-                    contentDescription = "Done",
-                    tint = StudioBg,
-                    modifier = Modifier.size(16.dp)
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun AnimActionTile(
-    label: String,
-    icon: ImageVector,
-    tint: Color,
-    enabled: Boolean,
-    onClick: () -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 9.dp, vertical = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = if (enabled) tint else Color(0xFF4F4F4F),
-            modifier = Modifier.size(20.dp)
-        )
-        Text(
-            text = label,
-            color = if (enabled) Color(0xFFE5E5E5) else Color(0xFF4F4F4F),
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Medium
-        )
-    }
-}
-
-@Composable
 fun ManualAnimationStudioSheet(
     project: StudioProject,
     currentTimeMs: Long,
@@ -514,6 +410,7 @@ fun ManualAnimationStudioSheet(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(max = 580.dp)
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -853,79 +750,6 @@ fun ManualAnimationStudioSheet(
  * Exact Animation/Text-style inline toolbar for Effects:
  * [X]  [Add] [Edit] [Split] [Duplicate] [Delete]  [Check]
  */
-@Composable
-fun EffectsActionToolbar(
-    hasSelectedClip: Boolean,
-    canSplit: Boolean,
-    onAddEffect: () -> Unit,
-    onEditSelected: () -> Unit,
-    onSplitSelected: () -> Unit,
-    onDuplicateSelected: () -> Unit,
-    onDeleteSelected: () -> Unit,
-    onCancel: () -> Unit,
-    onConfirm: () -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(Color(0xFF1A1A1A))
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(30.dp)
-                    .clip(CircleShape)
-                    .clickable(onClick = onCancel),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = StudioIcons.CloseCross,
-                    contentDescription = "Cancel",
-                    tint = Color(0xFFB5B5B5),
-                    modifier = Modifier.size(17.dp)
-                )
-            }
-
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 6.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                AnimActionTile("Add", StudioIcons.SparklesMagic, Color(0xFFC084FC), enabled = true, onClick = onAddEffect)
-                AnimActionTile("Edit", StudioIcons.EditPencil, Color.White, enabled = hasSelectedClip, onClick = onEditSelected)
-                AnimActionTile("Split", StudioIcons.Scissors, StudioCyan, enabled = canSplit, onClick = onSplitSelected)
-                AnimActionTile("Duplicate", StudioIcons.Duplicate, Color.White, enabled = hasSelectedClip, onClick = onDuplicateSelected)
-                AnimActionTile("Delete", StudioIcons.Trash, StudioRose, enabled = hasSelectedClip, onClick = onDeleteSelected)
-            }
-
-            Box(
-                modifier = Modifier
-                    .size(30.dp)
-                    .clip(CircleShape)
-                    .background(StudioCyan)
-                    .clickable(onClick = onConfirm),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = StudioIcons.CheckMark,
-                    contentDescription = "Done",
-                    tint = StudioBg,
-                    modifier = Modifier.size(16.dp)
-                )
-            }
-        }
-    }
-}
-
 /**
  * Categorized Manual Effects Studio Sheet (matches Animation UI: Direct Edit, My Creates icon list, + Create Effect, Copy AI Prompt)
  */
@@ -1121,6 +945,7 @@ fun ManualEffectsShaderSheet(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(max = 580.dp)
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -1469,299 +1294,12 @@ fun ManualEffectsShaderSheet(
 /**
  * Categorized Manual Overlays Sheet (Blend Modes + Procedural Overlays)
  */
-@Composable
-fun ManualOverlaysSheet(
-    project: StudioProject,
-    currentTimeMs: Long,
-    onUpdateEdit: ((EditSnapshot) -> EditSnapshot) -> Unit,
-    onDone: () -> Unit
-) {
-    val totalDurMs = project.effectiveTotalDurationMs().coerceAtLeast(1000L)
-    val overlayTypes = listOf(
-        "smoke", "film_burn", "anime_speedlines", "paper_tear",
-        "flash_flare", "red_eye_flare", "light_leak_gold",
-        "light_leak_crimson", "bokeh_orbs", "vignette_pulse", "gradient_wash"
-    )
-    val blendModes = listOf("screen", "add", "overlay", "normal", "multiply", "difference")
-    var selectedBlend by remember { mutableStateOf("screen") }
-    var opacity by remember { mutableFloatStateOf(0.75f) }
-    val activeOverlays = project.editState.activeEffectsPlan?.overlayLayers.orEmpty()
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("Overlays & Blend (${activeOverlays.size})", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-            ClipActionPill("Done", accent = StudioCyan, onClick = onDone)
-        }
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            blendModes.forEach { bm -> CategoryPill(bm.uppercase(), selectedBlend == bm) { selectedBlend = bm } }
-        }
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            overlayTypes.forEach { ovType ->
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF1D1D24))
-                        .border(1.dp, StudioBorder, RoundedCornerShape(10.dp))
-                        .clickable {
-                            val start = currentTimeMs.coerceIn(0L, (totalDurMs - 200L).coerceAtLeast(0L))
-                            val layer = EffectsOverlayLayer(
-                                id = "ov_${UUID.randomUUID().toString().take(8)}",
-                                type = ovType,
-                                blendMode = selectedBlend,
-                                startMs = start,
-                                durationMs = 2000L.coerceAtMost((totalDurMs - start).coerceAtLeast(200L)),
-                                opacity = opacity
-                            )
-                            onUpdateEdit { snap ->
-                                val plan = snap.ensurePlan()
-                                snap.copy(activeEffectsPlan = plan.copy(overlayLayers = plan.overlayLayers + layer))
-                            }
-                        }
-                        .padding(horizontal = 12.dp, vertical = 10.dp)
-                ) {
-                    Text(ovType.replace('_', ' '), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                }
-            }
-        }
-        Text("Opacity: ${(opacity * 100).toInt()}%", color = Color(0xFFA0A0AA), fontSize = 11.sp)
-        Slider(value = opacity, onValueChange = { opacity = it }, valueRange = 0.1f..1f,
-            colors = SliderDefaults.colors(thumbColor = StudioCyan, activeTrackColor = StudioCyan))
-        if (activeOverlays.isNotEmpty()) {
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                activeOverlays.forEach { ov ->
-                    ClipActionPill("${ov.type.replace('_', ' ')} ×", accent = StudioRose) {
-                        onUpdateEdit { snap ->
-                            val plan = snap.ensurePlan()
-                            snap.copy(activeEffectsPlan = plan.copy(overlayLayers = plan.overlayLayers.filterNot { it.id == ov.id }))
-                        }
-                    }
-                }
-            }
-        }
-        Spacer(Modifier.height(10.dp))
-    }
-}
-
 /**
  * Manual Parametric Mask Sheet (Circle, Rect, Split, Linear + Feather + Invert)
  */
-@Composable
-fun ManualMaskSheet(
-    project: StudioProject,
-    currentTimeMs: Long,
-    onUpdateEdit: ((EditSnapshot) -> EditSnapshot) -> Unit,
-    onDone: () -> Unit
-) {
-    val totalDurMs = project.effectiveTotalDurationMs().coerceAtLeast(1000L)
-    var feather by remember { mutableFloatStateOf(0.12f) }
-    var invert by remember { mutableStateOf(false) }
-    val activeMasks = project.editState.activeEffectsPlan?.maskLayers.orEmpty()
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("Masks (${activeMasks.size})", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-            ClipActionPill("Done", accent = StudioCyan, onClick = onDone)
-        }
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("circle" to "Circle", "rect" to "Rectangle", "split" to "Cinematic Split", "linear" to "Linear").forEach { (shape, label) ->
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF1D1D24))
-                        .border(1.dp, StudioBorder, RoundedCornerShape(10.dp))
-                        .clickable {
-                            val start = currentTimeMs.coerceIn(0L, (totalDurMs - 200L).coerceAtLeast(0L))
-                            val mask = EffectsMaskLayer(
-                                id = "msk_${UUID.randomUUID().toString().take(8)}",
-                                shape = shape,
-                                startMs = start,
-                                durationMs = 3000L.coerceAtMost((totalDurMs - start).coerceAtLeast(200L)),
-                                feather = feather,
-                                invert = invert
-                            )
-                            onUpdateEdit { snap ->
-                                val plan = snap.ensurePlan()
-                                snap.copy(activeEffectsPlan = plan.copy(maskLayers = plan.maskLayers + mask))
-                            }
-                        }
-                        .padding(horizontal = 14.dp, vertical = 10.dp)
-                ) {
-                    Text(label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                }
-            }
-        }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("Invert Mask", color = Color.White, fontSize = 12.sp)
-            Switch(checked = invert, onCheckedChange = { invert = it })
-        }
-        Text("Edge Feather: ${(feather * 100).toInt()}%", color = Color(0xFFA0A0AA), fontSize = 11.sp)
-        Slider(value = feather, onValueChange = { feather = it }, valueRange = 0f..0.6f,
-            colors = SliderDefaults.colors(thumbColor = StudioCyan, activeTrackColor = StudioCyan))
-        if (activeMasks.isNotEmpty()) {
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                activeMasks.forEach { m ->
-                    ClipActionPill("${m.shape} ×", accent = StudioRose) {
-                        onUpdateEdit { snap ->
-                            val plan = snap.ensurePlan()
-                            snap.copy(activeEffectsPlan = plan.copy(maskLayers = plan.maskLayers.filterNot { it.id == m.id }))
-                        }
-                    }
-                }
-            }
-        }
-        Spacer(Modifier.height(10.dp))
-    }
-}
-
 /**
  * Manual AI Subject Cutout & Spotlight Panel
  */
-@Composable
-fun ManualCutoutSheet(
-    project: StudioProject,
-    currentTimeMs: Long,
-    onUpdateEdit: ((EditSnapshot) -> EditSnapshot) -> Unit,
-    onDone: () -> Unit
-) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val plan = project.editState.activeEffectsPlan
-    val cutouts = plan?.cutoutReveals.orEmpty()
-    var isExtracting by remember { mutableStateOf(false) }
-    var progressPct by remember { mutableStateOf(0) }
-    var status by remember { mutableStateOf<String?>(null) }
-
-    fun runCutout(mode: String) {
-        val clip = project.effectiveVideoClips().firstOrNull() ?: return
-        isExtracting = true
-        progressPct = 5
-        status = if (clip.isPhoto) {
-            if (mode == "person") "Cutting out person..." else "Removing person (keeping background)..."
-        } else {
-            if (mode == "person") "Extracting frame-by-frame person cutout..." else "Extracting frame-by-frame background..."
-        }
-        scope.launch {
-            val totalDur = project.effectiveTotalDurationMs().coerceAtLeast(1000L)
-            val start = currentTimeMs.coerceIn(0L, (totalDur - 400L).coerceAtLeast(0L))
-            val dur = (totalDur - start).coerceIn(400L, 12_000L)
-            val path = SubjectCutoutEngine.extractCleanCutoutToCache(
-                context = context,
-                clip = clip,
-                startMs = start,
-                durationMs = dur,
-                mode = mode,
-                cacheTag = "${project.id}_${System.currentTimeMillis()}",
-                onProgress = { p -> progressPct = (p * 100f).toInt().coerceIn(1, 100) }
-            )
-            isExtracting = false
-            if (path != null) {
-                val styleToken = if (mode == "person") "clean_person" else "clean_background"
-                val cut = EffectsCutoutRevealItem(
-                    id = "cut_${UUID.randomUUID().toString().take(8)}",
-                    startMs = start,
-                    durationMs = dur,
-                    frameMs = start,
-                    clipIndex = 0,
-                    silhouetteDurationMs = 0L,
-                    revealStyle = styleToken,
-                    startScale = 1.0f,
-                    endScale = 1.0f,
-                    offsetX = 0f,
-                    offsetY = 0f,
-                    bgBlur = 0f,
-                    glowColorHex = 0x00000000,
-                    cachedCutoutPath = path
-                )
-                onUpdateEdit { snap ->
-                    val p = snap.ensurePlan()
-                    snap.copy(activeEffectsPlan = p.copy(cutoutReveals = p.cutoutReveals + cut))
-                }
-                status = if (mode == "person") "Person cutout applied (background removed)" else "Background cutout applied (person removed)"
-            } else {
-                status = "Could not detect subject on current frame"
-            }
-        }
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("Cutout", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-            ClipActionPill("Done", accent = StudioCyan, onClick = onDone)
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Button(
-                onClick = { runCutout("person") },
-                enabled = !isExtracting,
-                modifier = Modifier.weight(1f).height(46.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = StudioCyan, contentColor = Color.Black)
-            ) {
-                Text(
-                    text = if (isExtracting) "Processing $progressPct%" else "Person",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 13.sp
-                )
-            }
-            Button(
-                onClick = { runCutout("background") },
-                enabled = !isExtracting,
-                modifier = Modifier.weight(1f).height(46.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF282832), contentColor = Color.White)
-            ) {
-                Text(
-                    text = if (isExtracting) "Please wait..." else "Background",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 13.sp
-                )
-            }
-        }
-
-        if (!status.isNullOrBlank()) {
-            Text(status!!, color = StudioCyan, fontSize = 12.sp)
-        }
-
-        if (cutouts.isNotEmpty()) {
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                cutouts.forEach { c ->
-                    val lbl = when (c.revealStyle) {
-                        "clean_person" -> "Person"
-                        "clean_background" -> "Background"
-                        else -> "Cutout"
-                    }
-                    ClipActionPill("$lbl @ ${String.format(Locale.US, "%.1fs", c.startMs / 1000f)} ×", accent = StudioRose) {
-                        onUpdateEdit { snap ->
-                            val p = snap.ensurePlan()
-                            snap.copy(activeEffectsPlan = p.copy(cutoutReveals = p.cutoutReveals.filterNot { it.id == c.id }))
-                        }
-                    }
-                }
-            }
-        }
-        Spacer(Modifier.height(10.dp))
-    }
-}
-
 /**
  * Manual Offline 48kHz SFX Synthesizer Sheet (Audio Tool)
  */
@@ -1785,6 +1323,7 @@ fun ManualAudioSfxSheet(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(max = 580.dp)
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -1879,6 +1418,7 @@ fun ManualAudioSweepSheet(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(max = 580.dp)
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)

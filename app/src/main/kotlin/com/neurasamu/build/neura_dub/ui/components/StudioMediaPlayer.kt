@@ -182,6 +182,8 @@ fun StudioVideoSurfacePlayer(
     isProxyReady: Boolean,
     bypassColorAdjust: Boolean = false,
     isCanvasGestureEnabled: Boolean = false,
+    isCropToolActive: Boolean = false,
+    onUpdateCrop: (Float, Float, Float, Float) -> Unit = { _, _, _, _ -> },
     currentTimeMsState: StateFlow<Long>? = null,
     playbackController: VideoPlaybackController,
     masterAudioEngine: MasterAudioMixerEngine,
@@ -317,8 +319,13 @@ fun StudioVideoSurfacePlayer(
                 mp.setOnPreparedListener { preparedMp ->
                     val ttffMs = (System.currentTimeMillis() - loadStartMs).coerceAtLeast(1L)
                     val realDur = preparedMp.duration.coerceAtLeast(1000)
-                    val vW = preparedMp.videoWidth.takeIf { it > 0 } ?: activeClip.width
-                    val vH = preparedMp.videoHeight.takeIf { it > 0 } ?: activeClip.height
+                    val rawW = preparedMp.videoWidth.takeIf { it > 0 } ?: activeClip.width
+                    val rawH = preparedMp.videoHeight.takeIf { it > 0 } ?: activeClip.height
+                    // Preserve rotation-corrected portrait/landscape dimensions already resolved by MediaMetadataRetriever
+                    val isSwappedRotation = activeClip.width > 0 && activeClip.height > 0 &&
+                        rawW == activeClip.height && rawH == activeClip.width
+                    val vW = if (isSwappedRotation) activeClip.width else rawW
+                    val vH = if (isSwappedRotation) activeClip.height else rawH
                     nativeVideoWidth = vW
                     nativeVideoHeight = vH
                     latestOnMeta(activeClip.id, realDur.toLong(), vW, vH)
@@ -517,35 +524,47 @@ fun StudioVideoSurfacePlayer(
         val videoRatio = (nativeVideoWidth.toFloat() / nativeVideoHeight.toFloat()).coerceIn(0.1f, 4.0f)
         val safeCanvasRatio = canvasAspectRatio.coerceIn(0.1f, 4.0f)
 
-        val isFitMode = editState.canvasFitMode == "fit"
+        val applyCropTransform = !isCropToolActive && editState.hasActiveCrop()
+        val cropW = if (applyCropTransform) (editState.cropRight - editState.cropLeft).coerceIn(0.05f, 1f) else 1f
+        val cropH = if (applyCropTransform) (editState.cropBottom - editState.cropTop).coerceIn(0.05f, 1f) else 1f
+        val cropCenterOffsetX = if (applyCropTransform) ((editState.cropLeft + editState.cropRight) * 0.5f) - 0.5f else 0f
+        val cropCenterOffsetY = if (applyCropTransform) ((editState.cropTop + editState.cropBottom) * 0.5f) - 0.5f else 0f
+        val effectiveVideoRatio = (videoRatio * (cropW / cropH)).coerceIn(0.1f, 4.0f)
+
+        val isFitMode = isCropToolActive || (editState.canvasFitMode == "fit")
         val fillScaleX = if (isFitMode) {
-            if (videoRatio < safeCanvasRatio) (videoRatio / safeCanvasRatio) else 1.0f
+            if (effectiveVideoRatio < safeCanvasRatio) (effectiveVideoRatio / safeCanvasRatio) else 1.0f
         } else {
-            if (videoRatio > safeCanvasRatio) (videoRatio / safeCanvasRatio) else 1.0f
+            if (effectiveVideoRatio > safeCanvasRatio) (effectiveVideoRatio / safeCanvasRatio) else 1.0f
         }
         val fillScaleY = if (isFitMode) {
-            if (videoRatio > safeCanvasRatio) (safeCanvasRatio / videoRatio) else 1.0f
+            if (effectiveVideoRatio > safeCanvasRatio) (safeCanvasRatio / effectiveVideoRatio) else 1.0f
         } else {
-            if (videoRatio < safeCanvasRatio) (safeCanvasRatio / videoRatio) else 1.0f
+            if (effectiveVideoRatio < safeCanvasRatio) (safeCanvasRatio / effectiveVideoRatio) else 1.0f
         }
-        val userZoom = editState.canvasZoom.coerceIn(0.1f, 4.0f)
+        val userZoom = if (isCropToolActive) 1.0f else editState.canvasZoom.coerceIn(0.1f, 4.0f)
 
         val liveTimeMs = currentTimeMsState?.collectAsState()?.value ?: getCurrentGlobalTimeMs()
-        val fxEval = if (!bypassColorAdjust) {
+        val fxEval = if (!bypassColorAdjust && !isCropToolActive) {
             EffectsMotionEngine.evaluateForTimeline(editState.activeEffectsPlan, clips, liveTimeMs)
         } else {
             EffectsMotionEngine.NEUTRAL
         }
 
-        val finalScaleX = fillScaleX * userZoom * fxEval.scale
-        val finalScaleY = fillScaleY * userZoom * fxEval.scale
-        val transX = (editState.canvasPanX + fxEval.panX).coerceIn(-1.8f, 1.8f) * boxWpx
-        val transY = (editState.canvasPanY + fxEval.panY).coerceIn(-1.8f, 1.8f) * boxHpx
+        val finalScaleX = (fillScaleX * userZoom * fxEval.scale) / cropW
+        val finalScaleY = (fillScaleY * userZoom * fxEval.scale) / cropH
+        val flipSign = if (editState.flipHorizontal && !isCropToolActive) -1f else 1f
+        val cropShiftPxX = -cropCenterOffsetX * boxWpx * finalScaleX * flipSign
+        val cropShiftPxY = -cropCenterOffsetY * boxHpx * finalScaleY
+        val basePanX = if (isCropToolActive) 0f else (editState.canvasPanX + fxEval.panX).coerceIn(-1.8f, 1.8f) * boxWpx
+        val basePanY = if (isCropToolActive) 0f else (editState.canvasPanY + fxEval.panY).coerceIn(-1.8f, 1.8f) * boxHpx
+        val transX = basePanX + cropShiftPxX
+        val transY = basePanY + cropShiftPxY
 
         val stageModifier = Modifier
             .fillMaxSize()
             .then(
-                if (isCanvasGestureEnabled) {
+                if (isCanvasGestureEnabled && !isCropToolActive) {
                     Modifier.pointerInput(boxWpx, boxHpx) {
                         detectTransformGestures { _, pan, zoomChange, _ ->
                             val nextZoom = (latestEditState.canvasZoom * zoomChange).coerceIn(0.1f, 4.0f)
@@ -718,6 +737,20 @@ fun StudioVideoSurfacePlayer(
                     )
                 }
             }
+        }
+    
+        if (isCropToolActive) {
+            InteractiveCropBoxOverlay(
+                cropLeft = editState.cropLeft,
+                cropTop = editState.cropTop,
+                cropRight = editState.cropRight,
+                cropBottom = editState.cropBottom,
+                cropAspectPreset = editState.cropAspectPreset,
+                sourceWidth = nativeVideoWidth,
+                sourceHeight = nativeVideoHeight,
+                onCropChange = onUpdateCrop,
+                modifier = Modifier.fillMaxSize()
+            )
         }
     }
 }
