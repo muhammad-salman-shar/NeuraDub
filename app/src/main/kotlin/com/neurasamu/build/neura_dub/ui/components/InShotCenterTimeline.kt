@@ -21,6 +21,7 @@ import com.neurasamu.build.neura_dub.media.TextTimelineEngine
 import com.neurasamu.build.neura_dub.media.TextTimelineConstants
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
