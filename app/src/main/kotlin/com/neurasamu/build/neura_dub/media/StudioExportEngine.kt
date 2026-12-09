@@ -93,7 +93,7 @@ object StudioExportEngine {
             targetHeight = settings.resolutionHeight
         )
         val targetFps = settings.fps.coerceIn(24, 120)
-        val videoBitrate = (w * h * targetFps * 0.14f).toLong().coerceIn(250_000L, 28_000_000L)
+        val videoBitrate = computeSmartVideoBitrate(w, h, targetFps).toLong()
         val audioBitrate = 192_000L
         val totalBitsPerSec = videoBitrate + audioBitrate
         return ((safeSec * totalBitsPerSec) / 8.0).toLong() + 16_384L
@@ -821,16 +821,42 @@ object StudioExportEngine {
         var oesRenderer: OesVideoGlRenderer? = null
 
         try {
-            val bitrate = (outWidth * outHeight * targetFps * 0.14f).toInt().coerceIn(250_000, 28_000_000)
-            val outVideoFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, outWidth, outHeight).apply {
+            val bitrate = computeSmartVideoBitrate(outWidth, outHeight, targetFps)
+            val baseVideoFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, outWidth, outHeight).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                 setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
                 setInteger(MediaFormat.KEY_FRAME_RATE, targetFps)
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                    setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
+                }
+            }
+            val highProfileFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, outWidth, outHeight).apply {
+                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
+                setInteger(MediaFormat.KEY_FRAME_RATE, targetFps)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                    setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
+                }
+                setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileHigh)
+                setInteger(
+                    MediaFormat.KEY_LEVEL,
+                    if (outWidth * outHeight >= 1920 * 1080) {
+                        MediaCodecInfo.CodecProfileLevel.AVCLevel42
+                    } else {
+                        MediaCodecInfo.CodecProfileLevel.AVCLevel31
+                    }
+                )
             }
 
             videoEncoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-            videoEncoder.configure(outVideoFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            try {
+                videoEncoder.configure(highProfileFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            } catch (_: Exception) {
+                videoEncoder.reset()
+                videoEncoder.configure(baseVideoFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            }
             val encoderInputSurface = videoEncoder.createInputSurface()
             videoEncoder.start()
 
@@ -1387,6 +1413,24 @@ object StudioExportEngine {
             } catch (_: Exception) {
             }
         }
+    }
+
+    /**
+     * Perceptually tuned H.264 High Profile VBR bitrate curve:
+     * Gives lower resolutions (360p/480p/720p) higher bits-per-pixel so they look crisp & blur-free
+     * while keeping 1080p/1440p compact and upload-friendly.
+     */
+    private fun computeSmartVideoBitrate(width: Int, height: Int, fps: Int): Int {
+        val pixels = (width.toLong() * height.toLong()).coerceAtLeast(160L * 120L)
+        val fpsScale = (fps.coerceIn(24, 120) / 30.0).let { r -> Math.pow(r, 0.72) }
+        val base30FpsBps = when {
+            pixels <= 640L * 360L -> 1_650_000.0
+            pixels <= 854L * 480L -> 2_600_000.0
+            pixels <= 1280L * 720L -> 4_800_000.0
+            pixels <= 1920L * 1080L -> 8_500_000.0
+            else -> 15_000_000.0
+        }
+        return (base30FpsBps * fpsScale).toInt().coerceIn(900_000, 24_000_000)
     }
 
     private fun computeAlignedDimensions(canvasRatio: Float, targetHeight: Int): Pair<Int, Int> {

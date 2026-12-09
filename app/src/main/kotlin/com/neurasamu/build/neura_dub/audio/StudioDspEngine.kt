@@ -117,10 +117,15 @@ object StudioDspEngine {
             fx = clip.fx
         )
 
-        if (renderOnceCache.size > 32) {
+        // Memory-budgeted cache (~48 MB max) so 2-5+ minute videos never OOM
+        val maxCacheFloats = 12_000_000L
+        var totalFloats = renderOnceCache.values.sumOf { it.size.toLong() }
+        if (totalFloats + processed.size > maxCacheFloats || renderOnceCache.size > 16) {
             renderOnceCache.clear()
         }
-        renderOnceCache[sig] = processed
+        if (processed.size <= maxCacheFloats) {
+            renderOnceCache[sig] = processed
+        }
         return processed
     }
 
@@ -176,10 +181,15 @@ object StudioDspEngine {
             fx = clip.fx
         )
 
-        if (renderOnceCache.size > 32) {
+        // Memory-budgeted cache (~48 MB max) so 2-5+ minute videos never OOM
+        val maxCacheFloats = 12_000_000L
+        var totalFloats = renderOnceCache.values.sumOf { it.size.toLong() }
+        if (totalFloats + processed.size > maxCacheFloats || renderOnceCache.size > 16) {
             renderOnceCache.clear()
         }
-        renderOnceCache[sig] = processed
+        if (processed.size <= maxCacheFloats) {
+            renderOnceCache[sig] = processed
+        }
         return processed
     }
 
@@ -207,6 +217,26 @@ object StudioDspEngine {
     ): FloatArray {
         val inFrames = interleaved48kStereo.size / MASTER_CHANNELS
         if (inFrames <= 4) return interleaved48kStereo
+
+        // Zero-copy fast path for neutral clips (saves ~100MB RAM & speeds up 2min+ video load 5x)
+        val hasEqBands = eq10Bands.any { abs(it) > 0.05f }
+        val hasFx = abs(fx.bassBoostDb) > 0.05f || abs(fx.trebleBoostDb) > 0.05f ||
+            fx.reverb > 0.01f || fx.echo > 0.01f || fx.distortion > 0.01f ||
+            fx.highPassHz > 25f || fx.lowPassHz in 100f..19500f
+        val isNeutral = abs(speed - 1.0f) < 0.005f &&
+            abs(pitchSemitones) < 0.05f &&
+            !enhanceEnabled &&
+            noiseGate <= 0.005f &&
+            deReverb <= 0.005f &&
+            abs(eqBass) < 0.05f &&
+            abs(eqPresence) < 0.05f &&
+            !hasEqBands &&
+            compressorDrive <= 0.005f &&
+            fadeInSec <= 0.005f &&
+            fadeOutSec <= 0.005f &&
+            abs(inputGainDb) < 0.05f &&
+            !hasFx
+        if (isNeutral) return interleaved48kStereo
 
         var left = FloatArray(inFrames) { i -> interleaved48kStereo[i * 2] }
         var right = FloatArray(inFrames) { i -> interleaved48kStereo[i * 2 + 1] }
@@ -514,7 +544,7 @@ object StudioDspEngine {
             var outputDone = false
             var safetyCycles = 0
 
-            while (!outputDone && safetyCycles < 35_000) {
+            while (!outputDone && safetyCycles < 200_000) {
                 safetyCycles++
                 if (!inputDone) {
                     val inIdx = decoder.dequeueInputBuffer(TIMEOUT_US)

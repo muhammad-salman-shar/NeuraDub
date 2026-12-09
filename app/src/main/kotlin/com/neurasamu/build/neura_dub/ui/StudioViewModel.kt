@@ -1239,30 +1239,10 @@ class StudioViewModel @Inject constructor(
             return
         }
 
-        val updatedAudio = current.editState.audioClips.flatMap { ac ->
-            val effDur = ac.effectiveDurationMs()
-            val relOffset = playheadMs - ac.startMs
-            if (relOffset >= MIN_SPLIT_EDGE_MS && relOffset <= effDur - MIN_SPLIT_EDGE_MS) {
-                val srcRelMs = relOffset * ac.speed.coerceIn(0.25f, 4.0f)
-                val splitAudioRatio = (ac.trimStartRatio + (srcRelMs / ac.durationMs.toFloat()))
-                    .coerceIn(ac.trimStartRatio + 0.005f, ac.trimEndRatio - 0.005f)
-                val firstHalf = ac.copy(trimEndRatio = splitAudioRatio)
-                val secondHalf = ac.copy(
-                    id = UUID.randomUUID().toString(),
-                    title = "${ac.title} (2)",
-                    startMs = playheadMs,
-                    trimStartRatio = splitAudioRatio
-                )
-                listOf(firstHalf, secondHalf)
-            } else {
-                listOf(ac)
-            }
-        }
-
+        // Keep independent audio/voiceover tracks untouched when splitting a video clip
         updateEdit {
             it.copy(
-                videoClips = newClips,
-                audioClips = updatedAudio
+                videoClips = newClips
             )
         }
         if (newlySelectedId != null) {
@@ -1282,16 +1262,26 @@ class StudioViewModel @Inject constructor(
             showBanner("Cannot delete the only remaining video clip")
             return
         }
-        val targetId = _selectedVideoClipId.value
-            ?: resolveGlobalTimeMsToClip(clips, com.neurasamu.build.neura_dub.ui.components.TimelineDebugStore.latestScrollTimeMs).second.id
-        val targetIdx = clips.indexOfFirst { it.id == targetId }
-        if (targetIdx < 0) return
+        val selectedId = _selectedVideoClipId.value
+        val fallbackId = resolveGlobalTimeMsToClip(
+            clips,
+            _currentTimeMs.value.coerceAtLeast(0L)
+        ).second.id
+        val resolvedIdx = clips.indexOfFirst { it.id == selectedId }.takeIf { it >= 0 }
+            ?: clips.indexOfFirst { it.id == fallbackId }.takeIf { it >= 0 }
+            ?: return
+        val targetId = clips[resolvedIdx].id
+
+        if (_isPlaying.value) {
+            masterAudioEngine.pause()
+            _isPlaying.value = false
+        }
 
         var deletedStartGlobalMs = 0L
-        for (i in 0 until targetIdx) {
+        for (i in 0 until resolvedIdx) {
             deletedStartGlobalMs += clips[i].visibleDurationMs()
         }
-        val deletedDurMs = clips[targetIdx].visibleDurationMs()
+        val deletedDurMs = clips[resolvedIdx].visibleDurationMs()
 
         val remainingClips = clips.filterNot { it.id == targetId }
         val newTotalDur = remainingClips.sumOf { it.visibleDurationMs() }.coerceAtLeast(100L)
@@ -1308,20 +1298,25 @@ class StudioViewModel @Inject constructor(
             current.editState.audioClips
         }
 
-        updateEdit {
+        updateEdit(rebuildAudio = false) {
             it.copy(
                 videoClips = remainingClips,
                 audioClips = updatedAudio
             )
         }
-        _activeProject.value = _activeProject.value?.copy(durationMs = newTotalDur)
-        _selectedVideoClipId.value = remainingClips.getOrNull(targetIdx.coerceAtMost(remainingClips.lastIndex))?.id
+        val updatedProject = _activeProject.value?.copy(durationMs = newTotalDur)
+        _activeProject.value = updatedProject
+        if (updatedProject != null) {
+            scheduleAudioCacheRebuild(updatedProject, debounceMs = 0L)
+        }
+        _selectedVideoClipId.value = remainingClips.getOrNull(resolvedIdx.coerceAtMost(remainingClips.lastIndex))?.id
         _isVideoClipSelected.value = false
-        _activeClipIndex.value = targetIdx.coerceIn(0, remainingClips.lastIndex)
+        _activeClipIndex.value = resolvedIdx.coerceIn(0, remainingClips.lastIndex)
         if (_currentTimeMs.value > newTotalDur) {
             _currentTimeMs.value = newTotalDur
         }
-        showBanner("Clip deleted (Ripple closed gap)")
+        masterAudioEngine.syncPositionMs(_currentTimeMs.value)
+        showBanner("Clip deleted")
     }
 
     fun toggleMuteActiveVideoClip() {
