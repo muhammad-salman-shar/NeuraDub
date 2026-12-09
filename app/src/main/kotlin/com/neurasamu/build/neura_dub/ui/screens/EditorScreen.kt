@@ -18,6 +18,13 @@ import com.neurasamu.build.neura_dub.ui.components.WatermarkEditorPanel
 import com.neurasamu.build.neura_dub.ui.components.TextStyleEditorSheet
 import com.neurasamu.build.neura_dub.ui.components.MakeEffectsUiState
 import com.neurasamu.build.neura_dub.ui.components.MakeEffectsBottomSheetContent
+import com.neurasamu.build.neura_dub.ui.components.ManualAnimationStudioSheet
+import com.neurasamu.build.neura_dub.ui.components.ManualAudioSfxSheet
+import com.neurasamu.build.neura_dub.ui.components.ManualAudioSweepSheet
+import com.neurasamu.build.neura_dub.ui.components.ManualCutoutSheet
+import com.neurasamu.build.neura_dub.ui.components.ManualEffectsShaderSheet
+import com.neurasamu.build.neura_dub.ui.components.ManualMaskSheet
+import com.neurasamu.build.neura_dub.ui.components.ManualOverlaysSheet
 import com.neurasamu.build.neura_dub.ui.components.EffectsStageOverlay
 import com.neurasamu.build.neura_dub.model.SavedEffectsPreset
 import com.neurasamu.build.neura_dub.ui.components.TextStageOverlay
@@ -725,6 +732,80 @@ fun EditorScreen(
                     }
                 }
             )
+        }
+    }
+
+    val isManualVideoSheet = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool in setOf(
+        VideoTool.ANIMATION, VideoTool.EFFECTS, VideoTool.OVERLAYS, VideoTool.MASK, VideoTool.CUTOUT
+    )
+    val isManualAudioSheet = dockLevel == DockLevel.TOOL_DETAIL && activeAudioTool in setOf(
+        AudioTool.SFX, AudioTool.SWEEP
+    )
+    if (isManualVideoSheet || isManualAudioSheet) {
+        val manualSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = onConfirmToolEditSession,
+            sheetState = manualSheetState,
+            containerColor = StudioSurfaceElevated,
+            dragHandle = {
+                Box(
+                    modifier = Modifier
+                        .padding(vertical = 8.dp)
+                        .width(40.dp)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(StudioBorder)
+                )
+            }
+        ) {
+            when {
+                activeVideoTool == VideoTool.ANIMATION -> ManualAnimationStudioSheet(
+                    project = project,
+                    currentTimeMs = currentTimeMsState.value,
+                    savedPresets = savedEffectsPresets,
+                    onSavePreset = onSaveEffectsPreset,
+                    onDeletePreset = onDeleteEffectsPreset,
+                    onApplyJsonEffects = onApplyMakeEffectsJson,
+                    onUpdateEdit = onUpdateEdit,
+                    onDone = onConfirmToolEditSession
+                )
+                activeVideoTool == VideoTool.EFFECTS -> ManualEffectsShaderSheet(
+                    project = project,
+                    currentTimeMs = currentTimeMsState.value,
+                    onUpdateEdit = onUpdateEdit,
+                    onDone = onConfirmToolEditSession
+                )
+                activeVideoTool == VideoTool.OVERLAYS -> ManualOverlaysSheet(
+                    project = project,
+                    currentTimeMs = currentTimeMsState.value,
+                    onUpdateEdit = onUpdateEdit,
+                    onDone = onConfirmToolEditSession
+                )
+                activeVideoTool == VideoTool.MASK -> ManualMaskSheet(
+                    project = project,
+                    currentTimeMs = currentTimeMsState.value,
+                    onUpdateEdit = onUpdateEdit,
+                    onDone = onConfirmToolEditSession
+                )
+                activeVideoTool == VideoTool.CUTOUT -> ManualCutoutSheet(
+                    project = project,
+                    currentTimeMs = currentTimeMsState.value,
+                    onUpdateEdit = onUpdateEdit,
+                    onDone = onConfirmToolEditSession
+                )
+                activeAudioTool == AudioTool.SFX -> ManualAudioSfxSheet(
+                    project = project,
+                    currentTimeMs = currentTimeMsState.value,
+                    onUpdateEdit = onUpdateEdit,
+                    onDone = onConfirmToolEditSession
+                )
+                activeAudioTool == AudioTool.SWEEP -> ManualAudioSweepSheet(
+                    project = project,
+                    currentTimeMs = currentTimeMsState.value,
+                    onUpdateEdit = onUpdateEdit,
+                    onDone = onConfirmToolEditSession
+                )
+            }
         }
     }
 
@@ -1775,6 +1856,24 @@ private fun StudioToolsRibbon(
                             onClick = { onSelectAudioTool(AudioTool.RECORD) }
                         )
                     }
+                    item {
+                        ToolOptionTile(
+                            title = AudioTool.SFX.title,
+                            icon = audioToolIcon(AudioTool.SFX),
+                            accent = StudioCyan,
+                            enabled = true,
+                            onClick = { onSelectAudioTool(AudioTool.SFX) }
+                        )
+                    }
+                    item {
+                        ToolOptionTile(
+                            title = AudioTool.SWEEP.title,
+                            icon = audioToolIcon(AudioTool.SWEEP),
+                            accent = Color(0xFF7CE8A5),
+                            enabled = true,
+                            onClick = { onSelectAudioTool(AudioTool.SWEEP) }
+                        )
+                    }
 
                     // Visual divider between creation tools and clip tools
                     item {
@@ -2539,6 +2638,11 @@ private fun formatEstimatedMbSize(bytes: Long): String {
 
 private fun videoToolIcon(tool: VideoTool): ImageVector = when (tool) {
     VideoTool.CANVAS -> StudioIcons.CropFrame
+    VideoTool.ANIMATION -> StudioIcons.SparklesMagic
+    VideoTool.EFFECTS -> StudioIcons.SparklesMagic
+    VideoTool.OVERLAYS -> StudioIcons.LayersPip
+    VideoTool.MASK -> StudioIcons.CropFrame
+    VideoTool.CUTOUT -> StudioIcons.LayersPip
     VideoTool.FILTER -> StudioIcons.Sliders
     VideoTool.TEXT -> StudioIcons.TextTool
     VideoTool.MAKE_EFFECTS -> StudioIcons.SparklesMagic
@@ -2552,6 +2656,8 @@ private fun videoToolIcon(tool: VideoTool): ImageVector = when (tool) {
 private fun audioToolIcon(tool: AudioTool): ImageVector = when (tool) {
     AudioTool.MUSIC -> StudioIcons.Waveform
     AudioTool.RECORD -> StudioIcons.MicStudio
+    AudioTool.SFX -> StudioIcons.SparklesMagic
+    AudioTool.SWEEP -> StudioIcons.Sliders
     AudioTool.EDIT -> StudioIcons.Sliders
     AudioTool.VOLUME -> StudioIcons.VolumeOn
     AudioTool.SPLIT -> StudioIcons.Scissors

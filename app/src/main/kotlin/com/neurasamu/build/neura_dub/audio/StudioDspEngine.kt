@@ -220,9 +220,7 @@ object StudioDspEngine {
 
         // Zero-copy fast path for neutral clips (saves ~100MB RAM & speeds up 2min+ video load 5x)
         val hasEqBands = eq10Bands.any { abs(it) > 0.05f }
-        val hasFx = abs(fx.bassBoostDb) > 0.05f || abs(fx.trebleBoostDb) > 0.05f ||
-            fx.reverb > 0.01f || fx.echo > 0.01f || fx.distortion > 0.01f ||
-            fx.highPassHz > 25f || fx.lowPassHz in 100f..19500f
+        val hasFx = fx != ClipFxState()
         val isNeutral = abs(speed - 1.0f) < 0.005f &&
             abs(pitchSemitones) < 0.05f &&
             !enhanceEnabled &&

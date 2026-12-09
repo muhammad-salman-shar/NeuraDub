@@ -328,10 +328,15 @@ enum class DockLevel {
 
 enum class VideoTool(val title: String, val subtitle: String) {
     CANVAS("Canvas", "Aspect ratio, zoom & crop framing"),
+    ANIMATION("Animation", "My Creates, In, Out & Combo clips"),
+    EFFECTS("Effects", "VFX shaders, glow, blur & glitch"),
+    OVERLAYS("Overlays", "Smoke, film burn & blend modes"),
+    MASK("Mask", "Circle, rect, split & linear masks"),
+    CUTOUT("Cutout", "AI subject cutout & spotlight"),
     FILTER("Filter", "Brightness, contrast & saturation"),
     TEXT("Text", "Subtitles, styling & motion"),
     MAKE_EFFECTS("Make Effects", "AI programmable JSON effects"),
-    DURATION("Duration", "Photo clip time 0.1s-120s"),
+    DURATION("Duration", "Photo clip time 0.1s-600s"),
     PIP("PIP", "Overlay / watermark layer"),
     SPEED("Speed", "0.5x slow-mo to 2.0x fast"),
     SPLIT("Split", "Cut clip at playhead"),
@@ -341,6 +346,8 @@ enum class VideoTool(val title: String, val subtitle: String) {
 enum class AudioTool(val title: String, val subtitle: String, val requiresClip: Boolean) {
     MUSIC("Music", "Browse & preview music library", false),
     RECORD("Record", "Tap or hold 48kHz voiceover", false),
+    SFX("SFX", "Offline 48kHz whoosh, drops & hits", false),
+    SWEEP("Sweep", "Muffled lowpass & volume ramps", false),
     EDIT("Edit", "Fade in/out, takes & DSP", true),
     VOLUME("Volume", "Clip volume (0-200%) & mute", true),
     SPLIT("Split", "Split selected audio clip", true),
