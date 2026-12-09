@@ -49,7 +49,7 @@ import com.neurasamu.build.neura_dub.media.SanitizeResult
 import com.neurasamu.build.neura_dub.media.SubjectCutoutEngine
 import com.neurasamu.build.neura_dub.model.AudioClipItem
 import com.neurasamu.build.neura_dub.model.ClipKind
-import com.neurasamu.build.neura_dub.model.CompiledCutoutReveal
+import com.neurasamu.build.neura_dub.model.EffectsCutoutRevealItem
 import com.neurasamu.build.neura_dub.model.CompiledEffectsPlan
 import com.neurasamu.build.neura_dub.model.EditSnapshot
 import com.neurasamu.build.neura_dub.model.EffectsAudioAutomation
@@ -973,11 +973,13 @@ fun ManualCutoutSheet(
                     isExtracting = false
                     if (path != null) {
                         val totalDur = project.effectiveTotalDurationMs().coerceAtLeast(1000L)
-                        val cut = CompiledCutoutReveal(
+                        val cut = EffectsCutoutRevealItem(
                             id = "cut_${UUID.randomUUID().toString().take(8)}",
-                            cutoutImagePath = path,
                             startMs = currentTimeMs.coerceIn(0L, (totalDur - 400L).coerceAtLeast(0L)),
-                            durationMs = 2200L.coerceAtMost((totalDur - currentTimeMs).coerceAtLeast(400L))
+                            durationMs = 2200L.coerceAtMost((totalDur - currentTimeMs).coerceAtLeast(400L)),
+                            frameMs = currentTimeMs,
+                            cachedCutoutPath = path,
+                            clipIndex = 0
                         )
                         onUpdateEdit { snap ->
                             val p = snap.ensurePlan()

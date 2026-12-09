@@ -765,7 +765,7 @@ fun EditorScreen(
                     savedPresets = savedEffectsPresets,
                     onSavePreset = onSaveEffectsPreset,
                     onDeletePreset = onDeleteEffectsPreset,
-                    onApplyJsonEffects = onApplyMakeEffectsJson,
+                    onApplyJsonEffects = onApplyMakeEffects,
                     onUpdateEdit = onUpdateEdit,
                     onDone = onConfirmToolEditSession
                 )
