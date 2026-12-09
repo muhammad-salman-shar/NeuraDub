@@ -51,6 +51,7 @@ object CapCutLayerRenderer {
     ) {
         if (plan == null || plan.cutoutReveals.isEmpty()) return
         for (cutout in plan.cutoutReveals) {
+            if (cutout.revealStyle == "clean_person" || cutout.revealStyle == "clean_background") continue
             drawCutoutReveal(canvas, cutout, timeMs, w, h)
         }
     }

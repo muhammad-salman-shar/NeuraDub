@@ -1894,4 +1894,35 @@ object StudioIcons {
             }
         }.build()
     }
+
+    val BackgroundImage: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "BackgroundImage",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(4f, 5f)
+                horizontalLineTo(20f)
+                verticalLineTo(19f)
+                horizontalLineTo(4f)
+                close()
+                moveTo(4f, 15.5f)
+                lineTo(9.2f, 11.2f)
+                lineTo(13.5f, 14.8f)
+                lineTo(16.5f, 12.4f)
+                lineTo(20f, 15.5f)
+                moveTo(15.2f, 8.8f)
+                arcTo(1.2f, 1.2f, 0f, true, true, 15.19f, 8.8f)
+                close()
+            }
+        }.build()
+    }
 }

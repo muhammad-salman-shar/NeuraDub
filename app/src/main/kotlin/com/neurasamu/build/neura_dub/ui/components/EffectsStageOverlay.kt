@@ -34,15 +34,18 @@ fun EffectsStageOverlay(
 
     Canvas(modifier = modifier.fillMaxSize()) {
         drawIntoCanvas { canvas ->
-            EffectsMotionEngine.drawEffectsCanvasOverlay(
-                canvas = canvas.nativeCanvas,
-                eval = eval,
-                w = size.width,
-                h = size.height,
-                plan = effectsPlan,
-                globalTimeMs = currentTimeMs,
-                behindTextClips = behindTextClips
-            )
+            try {
+                EffectsMotionEngine.drawEffectsCanvasOverlay(
+                    canvas = canvas.nativeCanvas,
+                    eval = eval,
+                    w = size.width,
+                    h = size.height,
+                    plan = effectsPlan,
+                    globalTimeMs = currentTimeMs,
+                    behindTextClips = behindTextClips
+                )
+            } catch (_: Throwable) {
+            }
         }
     }
 }

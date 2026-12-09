@@ -359,7 +359,7 @@ class StudioViewModel @Inject constructor(
         openProjectInternal(project, saveImmediately = false, openRecordBoothImmediately = false)
         val firstClip = project.effectiveVideoClips().firstOrNull()
         val uriStr = firstClip?.uriString
-        if (project.mode == ProjectMode.VIDEO && firstClip != null && !uriStr.isNullOrBlank()) {
+        if (project.mode == ProjectMode.VIDEO && firstClip != null && !firstClip.isPhoto && !uriStr.isNullOrBlank()) {
             prepareProxyAndAudioCacheForClip(firstClip.id, Uri.parse(uriStr))
         } else {
             scheduleAudioCacheRebuild(project, debounceMs = 0L)
@@ -454,8 +454,8 @@ class StudioViewModel @Inject constructor(
                         if (c.id == clipId) {
                             c.copy(
                                 extractedAudioWavPath = extractedWav?.absolutePath ?: c.extractedAudioWavPath,
-                                width = if (meta.width > 0) meta.width else c.width,
-                                height = if (meta.height > 0) meta.height else c.height,
+                                width = if (meta.width > 0 && meta.height > 0) meta.width else c.width,
+                                height = if (meta.width > 0 && meta.height > 0) meta.height else c.height,
                                 durationMs = if (meta.durationMs > 0L) meta.durationMs else c.durationMs
                             )
                         } else {
@@ -2308,10 +2308,12 @@ class StudioViewModel @Inject constructor(
         val current = _activeProject.value ?: return
         val updatedClips = current.effectiveVideoClips().map { c ->
             if (c.id == clipId) {
+                val safeW = if (width > 0 && height > 0) width else c.width
+                val safeH = if (width > 0 && height > 0) height else c.height
                 c.copy(
                     durationMs = if (durationMs > 0L) durationMs else c.durationMs,
-                    width = if (width > 0) width else c.width,
-                    height = if (height > 0) height else c.height
+                    width = safeW,
+                    height = safeH
                 )
             } else {
                 c

@@ -21,13 +21,15 @@ import com.neurasamu.build.neura_dub.ui.components.MakeEffectsBottomSheetContent
 import com.neurasamu.build.neura_dub.ui.components.AnimationActionToolbar
 import com.neurasamu.build.neura_dub.ui.components.EffectsActionToolbar
 import com.neurasamu.build.neura_dub.ui.components.CropToolBottomPanel
+import com.neurasamu.build.neura_dub.ui.components.BackgroundToolPanel
+import com.neurasamu.build.neura_dub.ui.components.MaskToolBottomPanel
+import com.neurasamu.build.neura_dub.model.EffectsMaskLayer
 import com.neurasamu.build.neura_dub.ui.components.computeCenteredCropForPreset
 import com.neurasamu.build.neura_dub.ui.components.ManualAnimationStudioSheet
 import com.neurasamu.build.neura_dub.ui.components.ManualAudioSfxSheet
 import com.neurasamu.build.neura_dub.ui.components.ManualAudioSweepSheet
 import com.neurasamu.build.neura_dub.ui.components.ManualCutoutSheet
 import com.neurasamu.build.neura_dub.ui.components.ManualEffectsShaderSheet
-import com.neurasamu.build.neura_dub.ui.components.ManualMaskSheet
 import com.neurasamu.build.neura_dub.ui.components.ManualOverlaysSheet
 import com.neurasamu.build.neura_dub.ui.components.EffectsStageOverlay
 import com.neurasamu.build.neura_dub.model.SavedEffectsPreset
@@ -381,6 +383,8 @@ fun EditorScreen(
     var activeTransitionDotIndex by remember { mutableStateOf<Int?>(null) }
     val isFilterAdjustMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.FILTER
     val isCropToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.CROP
+    val isMaskToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.MASK
+    val isBgToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.BACKGROUND
     val isTextToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.TEXT
     var selectedTextClipId by remember { mutableStateOf<String?>(null) }
     var isTextStyleEditorOpen by remember { mutableStateOf(false) }
@@ -487,6 +491,15 @@ fun EditorScreen(
                 isCropToolActive = isCropToolMode,
                 onUpdateCrop = { l, t, r, b ->
                     onUpdateEdit { s -> s.copy(cropLeft = l, cropTop = t, cropRight = r, cropBottom = b) }
+                },
+                isMaskToolActive = isMaskToolMode,
+                onUpdateMask = { transform ->
+                    onUpdateEdit { s ->
+                        val plan = s.activeEffectsPlan ?: return@onUpdateEdit s
+                        if (plan.maskLayers.isEmpty()) return@onUpdateEdit s
+                        val updated = plan.maskLayers.dropLast(1) + transform(plan.maskLayers.last())
+                        s.copy(activeEffectsPlan = plan.copy(maskLayers = updated))
+                    }
                 },
                 bypassColorAdjust = isCompareOriginalHeld,
                 isTextToolMode = isTextToolMode,
@@ -612,6 +625,21 @@ fun EditorScreen(
                             )
                         }
                     },
+                    onCancel = onCancelToolEditSession,
+                    onConfirm = onConfirmToolEditSession
+                )
+            } else if (isMaskToolMode) {
+                MaskToolBottomPanel(
+                    state = project.editState,
+                    totalDurationMs = totalProjectDurMs,
+                    onUpdateEdit = onUpdateEdit,
+                    onCancel = onCancelToolEditSession,
+                    onConfirm = onConfirmToolEditSession
+                )
+            } else if (isBgToolMode) {
+                BackgroundToolPanel(
+                    state = project.editState,
+                    onUpdateEdit = onUpdateEdit,
                     onCancel = onCancelToolEditSession,
                     onConfirm = onConfirmToolEditSession
                 )
@@ -1048,7 +1076,7 @@ fun EditorScreen(
     }
 
     val isManualVideoSheet = (dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool in setOf(
-        VideoTool.OVERLAYS, VideoTool.MASK, VideoTool.CUTOUT
+        VideoTool.OVERLAYS, VideoTool.CUTOUT
     )) || (isAnimToolMode && isAnimPickerOpen) || (isEffectToolMode && isEffectPickerOpen)
     val isManualAudioSheet = dockLevel == DockLevel.TOOL_DETAIL && activeAudioTool in setOf(
         AudioTool.SFX, AudioTool.SWEEP
@@ -1120,16 +1148,11 @@ fun EditorScreen(
                     onUpdateEdit = onUpdateEdit,
                     onDone = onConfirmToolEditSession
                 )
-                activeVideoTool == VideoTool.MASK -> ManualMaskSheet(
-                    project = project,
-                    currentTimeMs = currentTimeMsState.value,
-                    onUpdateEdit = onUpdateEdit,
-                    onDone = onConfirmToolEditSession
-                )
                 activeVideoTool == VideoTool.CUTOUT -> ManualCutoutSheet(
                     project = project,
                     currentTimeMs = currentTimeMsState.value,
                     onUpdateEdit = onUpdateEdit,
+                    onOpenBackgroundTool = { onSelectVideoTool(VideoTool.BACKGROUND) },
                     onDone = onConfirmToolEditSession
                 )
                 activeAudioTool == AudioTool.SFX -> ManualAudioSfxSheet(
@@ -1502,6 +1525,8 @@ private fun StudioStagePreview(
     isCanvasToolActive: Boolean,
     isCropToolActive: Boolean = false,
     onUpdateCrop: (Float, Float, Float, Float) -> Unit = { _, _, _, _ -> },
+    isMaskToolActive: Boolean = false,
+    onUpdateMask: ((EffectsMaskLayer) -> EffectsMaskLayer) -> Unit = {},
     bypassColorAdjust: Boolean = false,
     isTextToolMode: Boolean = false,
     selectedTextClipId: String? = null,
@@ -1554,6 +1579,8 @@ private fun StudioStagePreview(
                 isCanvasGestureEnabled = isCanvasToolActive,
                 isCropToolActive = isCropToolActive,
                 onUpdateCrop = onUpdateCrop,
+                isMaskToolActive = isMaskToolActive,
+                onUpdateMask = onUpdateMask,
                 isPlaying = isPlaying,
                 isProxyReady = perfTelemetry.isProxyReady,
                 bypassColorAdjust = bypassColorAdjust,
@@ -3001,6 +3028,7 @@ private fun videoToolIcon(tool: VideoTool): ImageVector = when (tool) {
     VideoTool.OVERLAYS -> StudioIcons.LayersPip
     VideoTool.MASK -> StudioIcons.MaskSquareCircle
     VideoTool.CUTOUT -> StudioIcons.PersonCutout
+    VideoTool.BACKGROUND -> StudioIcons.BackgroundImage
     VideoTool.FILTER -> StudioIcons.Sliders
     VideoTool.TEXT -> StudioIcons.TextTool
     VideoTool.MAKE_EFFECTS -> StudioIcons.AiEditChip

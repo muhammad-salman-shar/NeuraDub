@@ -208,6 +208,8 @@ data class EditSnapshot(
     val canvasPanY: Float = 0f,
     val canvasBgMode: String = "black",
     val canvasBgColorHex: Long = 0xFF000000,
+    val canvasBgGradientEndHex: Long = 0xFF000000,
+    val canvasBgImageUri: String? = null,
     val canvasFitMode: String = "fit",
     // Non-destructive 8-handle interactive crop bounds (normalized 0f..1f)
     val cropLeft: Float = 0f,
@@ -351,7 +353,8 @@ enum class VideoTool(val title: String, val subtitle: String) {
     EFFECTS("Effects", "VFX shaders, glow, blur & glitch"),
     OVERLAYS("Overlays", "Smoke, film burn & blend modes"),
     MASK("Mask", "Circle, rect, split & linear masks"),
-    CUTOUT("Cutout", "AI subject cutout & spotlight"),
+    CUTOUT("Cutout", "On-device high-res subject cutout"),
+    BACKGROUND("Add BG", "Colors, gradients & image background"),
     FILTER("Filter", "Brightness, contrast & saturation"),
     TEXT("Text", "Subtitles, styling & motion"),
     MAKE_EFFECTS("AI Edit", "AI programmable JSON effects"),

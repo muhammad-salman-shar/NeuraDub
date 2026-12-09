@@ -18,9 +18,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -42,14 +42,12 @@ import com.neurasamu.build.neura_dub.media.SubjectCutoutEngine
 import com.neurasamu.build.neura_dub.model.CompiledEffectsPlan
 import com.neurasamu.build.neura_dub.model.EditSnapshot
 import com.neurasamu.build.neura_dub.model.EffectsCutoutRevealItem
-import com.neurasamu.build.neura_dub.model.EffectsMaskLayer
 import com.neurasamu.build.neura_dub.model.EffectsOverlayLayer
 import com.neurasamu.build.neura_dub.model.StudioProject
 import com.neurasamu.build.neura_dub.ui.theme.StudioBorder
 import com.neurasamu.build.neura_dub.ui.theme.StudioCyan
 import com.neurasamu.build.neura_dub.ui.theme.StudioRose
 import kotlinx.coroutines.launch
-import java.util.Locale
 import java.util.UUID
 
 private fun EditSnapshot.ensureManualPlan(): CompiledEffectsPlan =
@@ -93,12 +91,7 @@ private fun SheetActionPill(
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 6.dp)
     ) {
-        Text(
-            text = label,
-            color = accent,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold
-        )
+        Text(label, color = accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 
@@ -125,7 +118,7 @@ fun ManualOverlaysSheet(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(max = 520.dp)
+            .heightIn(max = 500.dp)
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -193,97 +186,11 @@ fun ManualOverlaysSheet(
 }
 
 @Composable
-fun ManualMaskSheet(
-    project: StudioProject,
-    currentTimeMs: Long,
-    onUpdateEdit: ((EditSnapshot) -> EditSnapshot) -> Unit,
-    onDone: () -> Unit
-) {
-    val totalDurMs = project.effectiveTotalDurationMs().coerceAtLeast(1000L)
-    var feather by remember { mutableFloatStateOf(0.12f) }
-    var invert by remember { mutableStateOf(false) }
-    val activeMasks = project.editState.activeEffectsPlan?.maskLayers.orEmpty()
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(max = 520.dp)
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("Masks (${activeMasks.size})", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-            SheetActionPill("Done", accent = StudioCyan, onClick = onDone)
-        }
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("circle" to "Circle", "rect" to "Rectangle", "split" to "Cinematic Split", "linear" to "Linear").forEach { (shape, label) ->
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF1D1D24))
-                        .border(1.dp, StudioBorder, RoundedCornerShape(10.dp))
-                        .clickable {
-                            val start = currentTimeMs.coerceIn(0L, (totalDurMs - 200L).coerceAtLeast(0L))
-                            val mask = EffectsMaskLayer(
-                                id = "msk_${UUID.randomUUID().toString().take(8)}",
-                                shape = shape,
-                                startMs = start,
-                                durationMs = 3000L.coerceAtMost((totalDurMs - start).coerceAtLeast(200L)),
-                                feather = feather,
-                                invert = invert
-                            )
-                            onUpdateEdit { snap ->
-                                val plan = snap.ensureManualPlan()
-                                snap.copy(activeEffectsPlan = plan.copy(maskLayers = plan.maskLayers + mask))
-                            }
-                        }
-                        .padding(horizontal = 14.dp, vertical = 10.dp)
-                ) {
-                    Text(label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                }
-            }
-        }
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("Invert Mask", color = Color.White, fontSize = 12.sp)
-            Switch(checked = invert, onCheckedChange = { invert = it })
-        }
-        Text("Edge Feather: ${(feather * 100).toInt()}%", color = Color(0xFFA0A0AA), fontSize = 11.sp)
-        Slider(
-            value = feather.coerceIn(0f, 0.6f),
-            onValueChange = { feather = it },
-            valueRange = 0f..0.6f,
-            colors = SliderDefaults.colors(thumbColor = StudioCyan, activeTrackColor = StudioCyan)
-        )
-        if (activeMasks.isNotEmpty()) {
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                activeMasks.forEach { m ->
-                    SheetActionPill("${m.shape} ×", accent = StudioRose) {
-                        onUpdateEdit { snap ->
-                            val plan = snap.ensureManualPlan()
-                            snap.copy(activeEffectsPlan = plan.copy(maskLayers = plan.maskLayers.filterNot { it.id == m.id }))
-                        }
-                    }
-                }
-            }
-        }
-        Spacer(Modifier.height(10.dp))
-    }
-}
-
-@Composable
 fun ManualCutoutSheet(
     project: StudioProject,
     currentTimeMs: Long,
     onUpdateEdit: ((EditSnapshot) -> EditSnapshot) -> Unit,
+    onOpenBackgroundTool: () -> Unit = {},
     onDone: () -> Unit
 ) {
     val context = LocalContext.current
@@ -297,24 +204,23 @@ fun ManualCutoutSheet(
     fun runCutout(mode: String) {
         val clip = project.effectiveVideoClips().firstOrNull() ?: return
         isExtracting = true
-        progressPct = 5
+        progressPct = 4
         status = if (clip.isPhoto) {
-            if (mode == "person") "Cutting out person..." else "Removing person (keeping background)..."
+            if (mode == "person") "Processing high-res subject cutout..." else "Removing subject (keeping background)..."
         } else {
-            if (mode == "person") "Extracting frame-by-frame person cutout..." else "Extracting frame-by-frame background..."
+            if (mode == "person") "Tracking subject frame-by-frame (on-device HD)..." else "Extracting clean background frame-by-frame..."
         }
         scope.launch {
             try {
                 val totalDur = project.effectiveTotalDurationMs().coerceAtLeast(1000L)
-                val start = currentTimeMs.coerceIn(0L, (totalDur - 400L).coerceAtLeast(0L))
-                val dur = (totalDur - start).coerceIn(400L, 12_000L)
                 val path = SubjectCutoutEngine.extractCleanCutoutToCache(
                     context = context,
                     clip = clip,
-                    startMs = start,
-                    durationMs = dur,
+                    startMs = 0L,
+                    durationMs = totalDur,
                     mode = mode,
                     cacheTag = "${project.id}_${System.currentTimeMillis()}",
+                    maxDim = if (clip.isPhoto) 2048 else 1080,
                     onProgress = { p -> progressPct = (p * 100f).toInt().coerceIn(1, 100) }
                 )
                 isExtracting = false
@@ -322,9 +228,9 @@ fun ManualCutoutSheet(
                     val styleToken = if (mode == "person") "clean_person" else "clean_background"
                     val cut = EffectsCutoutRevealItem(
                         id = "cut_${UUID.randomUUID().toString().take(8)}",
-                        startMs = start,
-                        durationMs = dur,
-                        frameMs = start,
+                        startMs = 0L,
+                        durationMs = totalDur,
+                        frameMs = 0L,
                         clipIndex = 0,
                         silhouetteDurationMs = 0L,
                         revealStyle = styleToken,
@@ -338,15 +244,23 @@ fun ManualCutoutSheet(
                     )
                     onUpdateEdit { snap ->
                         val p = snap.ensureManualPlan()
-                        snap.copy(activeEffectsPlan = p.copy(cutoutReveals = p.cutoutReveals + cut))
+                        // Replace previous clean cutout so filters & Add BG apply cleanly
+                        val nonClean = p.cutoutReveals.filterNot {
+                            it.revealStyle == "clean_person" || it.revealStyle == "clean_background"
+                        }
+                        snap.copy(activeEffectsPlan = p.copy(cutoutReveals = nonClean + cut))
                     }
-                    status = if (mode == "person") "Person cutout applied (background removed)" else "Background cutout applied (person removed)"
+                    status = if (mode == "person") {
+                        "HD Cutout applied! Filters & Add BG now work natively."
+                    } else {
+                        "Background isolated! Filters & Add BG ready."
+                    }
                 } else {
-                    status = "Could not detect subject on current frame"
+                    status = "Could not detect subject clearly."
                 }
             } catch (e: Throwable) {
                 isExtracting = false
-                status = "Cutout failed: ${e.message ?: "error"}"
+                status = "Cutout error: ${e.message ?: "failed"}"
             }
         }
     }
@@ -354,7 +268,7 @@ fun ManualCutoutSheet(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(max = 520.dp)
+            .heightIn(max = 460.dp)
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -364,7 +278,10 @@ fun ManualCutoutSheet(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("Cutout", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Column {
+                Text("Pro Cutout (On-Device HD)", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Text("Full original clarity · Auto frame-by-frame · Filter ready", color = Color(0xFF9A9AA6), fontSize = 11.sp)
+            }
             SheetActionPill("Done", accent = StudioCyan, onClick = onDone)
         }
 
@@ -379,7 +296,7 @@ fun ManualCutoutSheet(
                 colors = ButtonDefaults.buttonColors(containerColor = StudioCyan, contentColor = Color.Black)
             ) {
                 Text(
-                    text = if (isExtracting) "Processing $progressPct%" else "Person",
+                    text = if (isExtracting) "Processing $progressPct%" else "Cutout Subject",
                     fontWeight = FontWeight.Bold,
                     fontSize = 13.sp
                 )
@@ -391,31 +308,38 @@ fun ManualCutoutSheet(
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF282832), contentColor = Color.White)
             ) {
                 Text(
-                    text = if (isExtracting) "Please wait..." else "Background",
+                    text = if (isExtracting) "Please wait..." else "Keep Background",
                     fontWeight = FontWeight.Bold,
                     fontSize = 13.sp
                 )
             }
         }
 
+        if (isExtracting) {
+            LinearProgressIndicator(
+                progress = { (progressPct / 100f).coerceIn(0.02f, 1f) },
+                modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(4.dp)),
+                color = StudioCyan,
+                trackColor = Color(0xFF2A2A34)
+            )
+        }
+
         if (!status.isNullOrBlank()) {
             Text(status!!, color = StudioCyan, fontSize = 12.sp)
         }
 
-        if (cutouts.isNotEmpty()) {
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                cutouts.forEach { c ->
-                    val lbl = when (c.revealStyle) {
-                        "clean_person" -> "Person"
-                        "clean_background" -> "Background"
-                        else -> "Cutout"
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            SheetActionPill("Add BG (Color / Image)", accent = StudioCyan, onClick = onOpenBackgroundTool)
+            if (cutouts.isNotEmpty()) {
+                SheetActionPill("Remove Cutout ×", accent = StudioRose) {
+                    onUpdateEdit { snap ->
+                        val p = snap.ensureManualPlan()
+                        snap.copy(activeEffectsPlan = p.copy(cutoutReveals = emptyList()))
                     }
-                    SheetActionPill("$lbl @ ${String.format(Locale.US, "%.1fs", c.startMs / 1000f)} ×", accent = StudioRose) {
-                        onUpdateEdit { snap ->
-                            val p = snap.ensureManualPlan()
-                            snap.copy(activeEffectsPlan = p.copy(cutoutReveals = p.cutoutReveals.filterNot { it.id == c.id }))
-                        }
-                    }
+                    status = "Cutout removed"
                 }
             }
         }

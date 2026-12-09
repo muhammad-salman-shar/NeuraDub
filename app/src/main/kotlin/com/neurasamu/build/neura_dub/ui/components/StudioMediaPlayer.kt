@@ -50,6 +50,8 @@ import com.neurasamu.build.neura_dub.model.EditSnapshot
 import com.neurasamu.build.neura_dub.model.VideoClipItem
 import kotlinx.coroutines.flow.StateFlow
 import com.neurasamu.build.neura_dub.media.EffectsMotionEngine
+import com.neurasamu.build.neura_dub.media.SubjectCutoutEngine
+import com.neurasamu.build.neura_dub.model.EffectsMaskLayer
 import androidx.compose.runtime.collectAsState
 import kotlinx.coroutines.isActive
 import java.io.File
@@ -184,6 +186,8 @@ fun StudioVideoSurfacePlayer(
     isCanvasGestureEnabled: Boolean = false,
     isCropToolActive: Boolean = false,
     onUpdateCrop: (Float, Float, Float, Float) -> Unit = { _, _, _, _ -> },
+    isMaskToolActive: Boolean = false,
+    onUpdateMask: ((EffectsMaskLayer) -> EffectsMaskLayer) -> Unit = {},
     currentTimeMsState: StateFlow<Long>? = null,
     playbackController: VideoPlaybackController,
     masterAudioEngine: MasterAudioMixerEngine,
@@ -217,6 +221,12 @@ fun StudioVideoSurfacePlayer(
     var surfaceReady by remember { mutableStateOf<Surface?>(null) }
     var nativeVideoWidth by remember(activeClip.id) { mutableIntStateOf(activeClip.width.coerceAtLeast(1)) }
     var nativeVideoHeight by remember(activeClip.id) { mutableIntStateOf(activeClip.height.coerceAtLeast(1)) }
+    LaunchedEffect(activeClip.id, activeClip.width, activeClip.height) {
+        if (activeClip.width > 0 && activeClip.height > 0) {
+            nativeVideoWidth = activeClip.width
+            nativeVideoHeight = activeClip.height
+        }
+    }
     val isPhotoClip = activeClip.isPhoto
     var photoBitmap by remember(activeClip.id, activeClip.uriString) { mutableStateOf<Bitmap?>(null) }
 
@@ -513,11 +523,37 @@ fun StudioVideoSurfacePlayer(
         "solid_color" -> Color(editState.canvasBgColorHex.toInt())
         else -> Color.Black
     }
+    val customBgBitmap = remember(editState.canvasBgMode, editState.canvasBgImageUri) {
+        if (editState.canvasBgMode == "image" && !editState.canvasBgImageUri.isNullOrBlank()) {
+            SubjectCutoutEngine.loadBackgroundBitmap(context, editState.canvasBgImageUri)
+        } else null
+    }
     BoxWithConstraints(
         modifier = modifier
             .background(stageBgColor)
             .clipToBounds()
     ) {
+        if (editState.canvasBgMode == "gradient") {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.linearGradient(
+                            listOf(
+                                Color(editState.canvasBgColorHex.toInt()),
+                                Color(editState.canvasBgGradientEndHex.toInt())
+                            )
+                        )
+                    )
+            )
+        } else if (editState.canvasBgMode == "image" && customBgBitmap != null) {
+            Image(
+                bitmap = customBgBitmap.asImageBitmap(),
+                contentDescription = "Custom Background",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
         val boxWpx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
         val boxHpx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
 
@@ -673,7 +709,26 @@ fun StudioVideoSurfacePlayer(
                 }
             }
 
-        if (isPhotoClip) {
+        val activeCleanCutout = editState.activeEffectsPlan?.cutoutReveals?.lastOrNull { cut ->
+            (cut.revealStyle == "clean_person" || cut.revealStyle == "clean_background") &&
+                !cut.cachedCutoutPath.isNullOrBlank() &&
+                liveTimeMs in cut.startMs..(cut.startMs + cut.durationMs)
+        }
+        val activeCutoutBmp = if (activeCleanCutout != null) {
+            SubjectCutoutEngine.loadCutoutFrameAt(
+                activeCleanCutout.cachedCutoutPath,
+                (liveTimeMs - activeCleanCutout.startMs).coerceAtLeast(0L)
+            )
+        } else null
+
+        if (activeCutoutBmp != null) {
+            Image(
+                bitmap = activeCutoutBmp.asImageBitmap(),
+                contentDescription = "Subject Cutout",
+                contentScale = ContentScale.FillBounds,
+                modifier = stageModifier
+            )
+        } else if (isPhotoClip) {
             val bmp = photoBitmap
             if (bmp != null) {
                 Image(
@@ -749,6 +804,13 @@ fun StudioVideoSurfacePlayer(
                 sourceWidth = nativeVideoWidth,
                 sourceHeight = nativeVideoHeight,
                 onCropChange = onUpdateCrop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+        if (isMaskToolActive) {
+            InteractiveMaskStageOverlay(
+                activeMask = editState.activeEffectsPlan?.maskLayers?.lastOrNull(),
+                onUpdateMask = onUpdateMask,
                 modifier = Modifier.fillMaxSize()
             )
         }

@@ -51,8 +51,8 @@ object PreviewProxyTranscoder {
         val extractor = MediaExtractor()
         val retriever = MediaMetadataRetriever()
         var codec = "video/avc"
-        var width = 1920
-        var height = 1080
+        var width = 0
+        var height = 0
         var fps = 30f
         var bitrateMbps = 0f
         var isVfr = false
@@ -60,8 +60,8 @@ object PreviewProxyTranscoder {
 
         try {
             retriever.setDataSource(context, uri)
-            val rawW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 1920
-            val rawH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 1080
+            val rawW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            val rawH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
             val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
             if (rot % 180 != 0) {
                 width = rawH

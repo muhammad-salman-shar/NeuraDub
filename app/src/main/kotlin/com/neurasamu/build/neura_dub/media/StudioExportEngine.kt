@@ -2045,6 +2045,57 @@ object StudioExportEngine {
 
         private fun renderOverlayFrame(canvas: Canvas, w: Int, h: Int, globalTimeMs: Long) {
             canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+            val activeCleanCutout = if (hasEffectsPlan) {
+                state.activeEffectsPlan?.cutoutReveals?.lastOrNull { cut ->
+                    (cut.revealStyle == "clean_person" || cut.revealStyle == "clean_background") &&
+                        !cut.cachedCutoutPath.isNullOrBlank() &&
+                        globalTimeMs in cut.startMs..(cut.startMs + cut.durationMs)
+                }
+            } else null
+            if (activeCleanCutout != null) {
+                // Draw chosen BG (black / solid / gradient / custom image) behind the HD cutout
+                when (state.canvasBgMode) {
+                    "solid_color" -> canvas.drawColor(state.canvasBgColorHex.toInt())
+                    "gradient" -> {
+                        val gp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            shader = android.graphics.LinearGradient(
+                                0f, 0f, w.toFloat(), h.toFloat(),
+                                state.canvasBgColorHex.toInt(),
+                                state.canvasBgGradientEndHex.toInt(),
+                                android.graphics.Shader.TileMode.CLAMP
+                            )
+                        }
+                        canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), gp)
+                    }
+                    "image" -> {
+                        val bgBmp = SubjectCutoutEngine.loadBackgroundBitmap(context, state.canvasBgImageUri)
+                        if (bgBmp != null) {
+                            val bgScale = maxOf(w.toFloat() / bgBmp.width.coerceAtLeast(1), h.toFloat() / bgBmp.height.coerceAtLeast(1))
+                            val dw = bgBmp.width * bgScale
+                            val dh = bgBmp.height * bgScale
+                            val left = (w - dw) * 0.5f
+                            val top = (h - dh) * 0.5f
+                            canvas.drawBitmap(bgBmp, null, RectF(left, top, left + dw, top + dh), Paint(Paint.FILTER_BITMAP_FLAG))
+                        } else {
+                            canvas.drawColor(Color.BLACK)
+                        }
+                    }
+                    else -> canvas.drawColor(Color.BLACK)
+                }
+                val cutBmp = SubjectCutoutEngine.loadCutoutFrameAt(
+                    activeCleanCutout.cachedCutoutPath,
+                    (globalTimeMs - activeCleanCutout.startMs).coerceAtLeast(0L)
+                )
+                if (cutBmp != null) {
+                    val adj = VideoAdjustEngine.resolve(state)
+                    val cutPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                        if (!adj.isNeutral()) {
+                            colorFilter = android.graphics.ColorMatrixColorFilter(VideoAdjustEngine.buildFallbackColorMatrix(adj))
+                        }
+                    }
+                    canvas.drawBitmap(cutBmp, null, RectF(0f, 0f, w.toFloat(), h.toFloat()), cutPaint)
+                }
+            }
             val hasDepthCutouts = hasEffectsPlan && (state.activeEffectsPlan?.cutoutReveals?.isNotEmpty() == true)
             val behindTexts = if (hasDepthCutouts) {
                 state.textClips.filter { it.zOrder == "behind_subject" }.sortedBy { it.laneIndex }
