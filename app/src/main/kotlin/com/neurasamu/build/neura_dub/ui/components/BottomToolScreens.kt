@@ -595,53 +595,6 @@ private fun HslCompactSlider(
 }
 
 @Composable
-fun VideoPipBottomScreen(
-    state: EditSnapshot,
-    onUpdateEdit: ((EditSnapshot) -> EditSnapshot) -> Unit,
-    onCancel: () -> Unit,
-    onConfirm: () -> Unit
-) {
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        BottomToolActionHeader(
-            title = "PIP / Watermark Layer",
-            subtitle = null,
-            onCancel = onCancel,
-            onConfirm = onConfirm
-        )
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
-                .background(StudioSurfaceElevated)
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "Picture-in-Picture Overlay",
-                style = MaterialTheme.typography.bodyMedium,
-                color = TextPrimary
-            )
-            Button(
-                onClick = { onUpdateEdit { it.copy(pipEnabled = !it.pipEnabled) } },
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (state.pipEnabled) StudioCyan else StudioSurfaceHighest
-                )
-            ) {
-                Text(
-                    text = if (state.pipEnabled) "Active" else "Enable PIP",
-                    color = if (state.pipEnabled) StudioBg else TextPrimary,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-        }
-    }
-}
-
-@Composable
 fun AudioClipEditBottomScreen(
     clip: AudioClipItem,
     onToggleEnhance: () -> Unit,

@@ -1979,7 +1979,7 @@ object StudioExportEngine {
                 state.textClips.isNotEmpty() ||
                 hasEffectsPlan ||
                 state.captionText.isNotBlank() ||
-                state.pipEnabled
+                state.pipClips.isNotEmpty()
             if (needsOverlay) {
                 initOverlayTexture(width, height)
             }
@@ -2115,29 +2115,15 @@ object StudioExportEngine {
                 )
             }
 
-            if (state.pipEnabled) {
-                val pad = max(12f, w * 0.025f)
-                val pipW = w * 0.22f
-                val pipH = h * 0.16f
-                val rect = RectF(w - pad - pipW, pad, w - pad, pad + pipH)
-                val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.argb(175, 25, 33, 46)
-                }
-                val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    style = Paint.Style.STROKE
-                    strokeWidth = max(2f, w * 0.004f)
-                    color = Color.parseColor("#FFB300")
-                }
-                val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.parseColor("#FFB300")
-                    textSize = max(11f, pipH * 0.26f)
-                    textAlign = Paint.Align.CENTER
-                    isFakeBoldText = true
-                }
-                val corner = max(8f, w * 0.015f)
-                canvas.drawRoundRect(rect, corner, corner, bgPaint)
-                canvas.drawRoundRect(rect, corner, corner, strokePaint)
-                canvas.drawText("PIP STUDIO", rect.centerX(), rect.centerY() + labelPaint.textSize * 0.35f, labelPaint)
+            if (state.pipClips.isNotEmpty()) {
+                PipLayerRenderer.drawPipClips(
+                    canvas = canvas,
+                    context = null,
+                    pipClips = state.pipClips,
+                    globalTimeMs = globalTimeMs,
+                    stageW = w.toFloat(),
+                    stageH = h.toFloat()
+                )
             }
 
             if (state.captionText.isNotBlank()) {

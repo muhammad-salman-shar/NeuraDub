@@ -23,6 +23,9 @@ import com.neurasamu.build.neura_dub.ui.components.EffectsActionToolbar
 import com.neurasamu.build.neura_dub.ui.components.CropToolBottomPanel
 import com.neurasamu.build.neura_dub.ui.components.BackgroundToolPanel
 import com.neurasamu.build.neura_dub.ui.components.MaskToolBottomPanel
+import com.neurasamu.build.neura_dub.ui.components.InteractivePipStageOverlay
+import com.neurasamu.build.neura_dub.ui.components.PipToolBottomPanel
+import com.neurasamu.build.neura_dub.model.PipClipItem
 import com.neurasamu.build.neura_dub.model.EffectsMaskLayer
 import com.neurasamu.build.neura_dub.ui.components.computeCenteredCropForPreset
 import com.neurasamu.build.neura_dub.ui.components.ManualAnimationStudioSheet
@@ -30,7 +33,6 @@ import com.neurasamu.build.neura_dub.ui.components.ManualAudioSfxSheet
 import com.neurasamu.build.neura_dub.ui.components.ManualAudioSweepSheet
 import com.neurasamu.build.neura_dub.ui.components.ManualCutoutSheet
 import com.neurasamu.build.neura_dub.ui.components.ManualEffectsShaderSheet
-import com.neurasamu.build.neura_dub.ui.components.ManualOverlaysSheet
 import com.neurasamu.build.neura_dub.ui.components.EffectsStageOverlay
 import com.neurasamu.build.neura_dub.model.SavedEffectsPreset
 import com.neurasamu.build.neura_dub.ui.components.TextStageOverlay
@@ -81,7 +83,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import com.neurasamu.build.neura_dub.ui.components.VideoPipBottomScreen
 import com.neurasamu.build.neura_dub.ui.components.VideoFilterBottomScreen
 import com.neurasamu.build.neura_dub.ui.components.BottomToolActionHeader
 import com.neurasamu.build.neura_dub.ui.components.AudioClipEditBottomScreen
@@ -385,6 +386,9 @@ fun EditorScreen(
     val isCropToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.CROP
     val isMaskToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.MASK
     val isBgToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.BACKGROUND
+    val isPipToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.PIP
+    var selectedPipClipId by remember { mutableStateOf<String?>(null) }
+    var pipEditOpenTrigger by remember { mutableStateOf(0) }
     val isTextToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.TEXT
     var selectedTextClipId by remember { mutableStateOf<String?>(null) }
     var isTextStyleEditorOpen by remember { mutableStateOf(false) }
@@ -415,6 +419,13 @@ fun EditorScreen(
             selectedAnimClipId = null
         } else if (selectedAnimClipId == null) {
             selectedAnimClipId = project.editState.activeEffectsPlan?.comboAnimations?.firstOrNull()?.id
+        }
+    }
+    LaunchedEffect(isPipToolMode) {
+        if (!isPipToolMode) {
+            selectedPipClipId = null
+        } else if (selectedPipClipId == null) {
+            selectedPipClipId = project.editState.pipClips.firstOrNull()?.id
         }
     }
     LaunchedEffect(isEffectToolMode) {
@@ -493,6 +504,19 @@ fun EditorScreen(
                     onUpdateEdit { s -> s.copy(cropLeft = l, cropTop = t, cropRight = r, cropBottom = b) }
                 },
                 isMaskToolActive = isMaskToolMode,
+                isPipToolMode = isPipToolMode,
+                selectedPipClipId = selectedPipClipId,
+                onSelectPipClip = { id -> selectedPipClipId = id },
+                onOpenPipEdit = { pipEditOpenTrigger += 1 },
+                onDeletePipClip = { id ->
+                    onUpdateEdit { s -> s.copy(pipClips = s.pipClips.filterNot { it.id == id }) }
+                    if (selectedPipClipId == id) selectedPipClipId = null
+                },
+                onUpdatePipClip = { id, transform ->
+                    onUpdateEdit { s ->
+                        s.copy(pipClips = s.pipClips.map { pc -> if (pc.id == id) transform(pc) else pc })
+                    }
+                },
                 onUpdateMask = { transform ->
                     onUpdateEdit { s ->
                         val plan = s.activeEffectsPlan ?: return@onUpdateEdit s
@@ -635,6 +659,24 @@ fun EditorScreen(
                     onUpdateEdit = onUpdateEdit,
                     onCancel = onCancelToolEditSession,
                     onConfirm = onConfirmToolEditSession
+                )
+            } else if (isPipToolMode) {
+                PipToolBottomPanel(
+                    state = project.editState,
+                    currentTimeMs = currentPlayheadMs,
+                    totalDurationMs = totalProjectDurMs,
+                    selectedPipId = selectedPipClipId,
+                    openEditTrigger = pipEditOpenTrigger,
+                    onSelectPip = { id -> selectedPipClipId = id },
+                    onUpdateEdit = onUpdateEdit,
+                    onCancel = {
+                        selectedPipClipId = null
+                        onCancelToolEditSession()
+                    },
+                    onConfirm = {
+                        selectedPipClipId = null
+                        onConfirmToolEditSession()
+                    }
                 )
             } else if (isBgToolMode) {
                 BackgroundToolPanel(
@@ -1070,13 +1112,51 @@ fun EditorScreen(
                         }
                         s.copy(activeEffectsPlan = plan.copy(visualEffects = updated))
                     }
+                },
+                showPipLanes = isPipToolMode,
+                selectedPipId = selectedPipClipId,
+                onSelectPip = { id -> selectedPipClipId = id },
+                onLiveTrimPipLeft = { id, deltaMs ->
+                    onUpdateEdit { s ->
+                        val updated = s.pipClips.map { pc ->
+                            if (pc.id == id) {
+                                val oldEnd = pc.startTimeMs + pc.durationMs
+                                val newStart = (pc.startTimeMs + deltaMs).coerceIn(0L, (oldEnd - 300L).coerceAtLeast(0L))
+                                pc.copy(startTimeMs = newStart, durationMs = (oldEnd - newStart).coerceAtLeast(300L))
+                            } else pc
+                        }
+                        s.copy(pipClips = updated)
+                    }
+                },
+                onLiveTrimPipRight = { id, deltaMs ->
+                    onUpdateEdit { s ->
+                        val updated = s.pipClips.map { pc ->
+                            if (pc.id == id) {
+                                val maxDur = (totalProjectDurMs - pc.startTimeMs).coerceAtLeast(300L)
+                                val newDur = (pc.durationMs + deltaMs).coerceIn(300L, maxDur)
+                                pc.copy(durationMs = newDur)
+                            } else pc
+                        }
+                        s.copy(pipClips = updated)
+                    }
+                },
+                onMovePip = { id, reqStartMs ->
+                    onUpdateEdit { s ->
+                        val updated = s.pipClips.map { pc ->
+                            if (pc.id == id) {
+                                val clamped = reqStartMs.coerceIn(0L, (totalProjectDurMs - pc.durationMs).coerceAtLeast(0L))
+                                pc.copy(startTimeMs = clamped)
+                            } else pc
+                        }
+                        s.copy(pipClips = updated)
+                    }
                 }
             )
         }
     }
 
     val isManualVideoSheet = (dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool in setOf(
-        VideoTool.OVERLAYS, VideoTool.CUTOUT
+        VideoTool.CUTOUT
     )) || (isAnimToolMode && isAnimPickerOpen) || (isEffectToolMode && isEffectPickerOpen)
     val isManualAudioSheet = dockLevel == DockLevel.TOOL_DETAIL && activeAudioTool in setOf(
         AudioTool.SFX, AudioTool.SWEEP
@@ -1141,12 +1221,6 @@ fun EditorScreen(
                     selectedClipId = selectedEffectClipId,
                     startInDirectEdit = isEffectDirectEditOpen,
                     onSelectClipId = { id -> selectedEffectClipId = id }
-                )
-                activeVideoTool == VideoTool.OVERLAYS -> ManualOverlaysSheet(
-                    project = project,
-                    currentTimeMs = currentTimeMsState.value,
-                    onUpdateEdit = onUpdateEdit,
-                    onDone = onConfirmToolEditSession
                 )
                 activeVideoTool == VideoTool.CUTOUT -> ManualCutoutSheet(
                     project = project,
@@ -1526,6 +1600,12 @@ private fun StudioStagePreview(
     isCropToolActive: Boolean = false,
     onUpdateCrop: (Float, Float, Float, Float) -> Unit = { _, _, _, _ -> },
     isMaskToolActive: Boolean = false,
+    isPipToolMode: Boolean = false,
+    selectedPipClipId: String? = null,
+    onSelectPipClip: (String?) -> Unit = {},
+    onOpenPipEdit: () -> Unit = {},
+    onDeletePipClip: (String) -> Unit = {},
+    onUpdatePipClip: (String, (PipClipItem) -> PipClipItem) -> Unit = { _, _ -> },
     onUpdateMask: ((EffectsMaskLayer) -> EffectsMaskLayer) -> Unit = {},
     bypassColorAdjust: Boolean = false,
     isTextToolMode: Boolean = false,
@@ -1710,26 +1790,17 @@ private fun StudioStagePreview(
                 state = state,
                 modifier = Modifier.fillMaxSize()
             )
-        }
-
-        if (state.pipEnabled && !isAudioOnly) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = if (isDspCacheRendering) 34.dp else 8.dp, end = 8.dp)
-                    .size(width = 64.dp, height = 40.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(StudioAmber.copy(alpha = 0.25f))
-                    .border(1.dp, StudioAmber, RoundedCornerShape(8.dp)),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "PIP LAYER",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = StudioAmber,
-                    fontSize = 9.sp
-                )
-            }
+            InteractivePipStageOverlay(
+                pipClips = state.pipClips,
+                currentTimeMsState = currentTimeMsState,
+                isPipToolMode = isPipToolMode,
+                selectedPipId = selectedPipClipId,
+                onSelectPip = onSelectPipClip,
+                onOpenEditSubPanel = onOpenPipEdit,
+                onDeletePip = onDeletePipClip,
+                onUpdatePip = onUpdatePipClip,
+                modifier = Modifier.fillMaxSize()
+            )
         }
 
         if (!hasRealVideo) {
@@ -2497,15 +2568,6 @@ private fun VideoToolDetailPanel(
                 )
             }
 
-            VideoTool.PIP -> {
-                VideoPipBottomScreen(
-                    state = state,
-                    onUpdateEdit = onUpdateEdit,
-                    onCancel = onCancelToolDetail,
-                    onConfirm = onCloseToolDetail
-                )
-            }
-
             VideoTool.SPEED -> {
                 val clipSpeed = activeVideoClip?.speed ?: state.playbackSpeed
                 val clipKeepPitch = activeVideoClip?.keepPitch ?: true
@@ -3025,7 +3087,6 @@ private fun videoToolIcon(tool: VideoTool): ImageVector = when (tool) {
     VideoTool.CROP -> StudioIcons.CropFrame
     VideoTool.ANIMATION -> StudioIcons.MotionBlurAnim
     VideoTool.EFFECTS -> StudioIcons.SparklesMagic
-    VideoTool.OVERLAYS -> StudioIcons.LayersPip
     VideoTool.MASK -> StudioIcons.MaskSquareCircle
     VideoTool.CUTOUT -> StudioIcons.PersonCutout
     VideoTool.BACKGROUND -> StudioIcons.BackgroundImage

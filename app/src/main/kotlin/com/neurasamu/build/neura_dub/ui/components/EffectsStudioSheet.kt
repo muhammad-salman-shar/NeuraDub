@@ -31,6 +31,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -49,6 +50,7 @@ import com.neurasamu.build.neura_dub.media.MakeEffectsSanitizer
 import com.neurasamu.build.neura_dub.media.SanitizeResult
 import com.neurasamu.build.neura_dub.model.CompiledEffectsPlan
 import com.neurasamu.build.neura_dub.model.EditSnapshot
+import com.neurasamu.build.neura_dub.model.EffectsOverlayLayer
 import com.neurasamu.build.neura_dub.model.EffectsVisualItem
 import com.neurasamu.build.neura_dub.model.SavedEffectsPreset
 import com.neurasamu.build.neura_dub.model.StudioProject
@@ -127,14 +129,25 @@ fun ManualEffectsShaderSheet(
 
     val categories = remember {
         linkedMapOf(
+            "Glow & Style" to listOf("smooth_bloom", "bloom", "lens_flare", "vhs", "toon_shade", "ripple", "red_light_leak", "stretch_reveal"),
             "Motion & Blur" to listOf("shake", "rotational_shake", "motion_blur", "radial_blur", "blur_in", "blur_out", "defocus"),
             "Glitch & Flash" to listOf("glitch", "rgb_split", "crt_bars", "flash", "strobe", "invert_flash", "ghost_echo"),
-            "Glow & Style" to listOf("bloom", "lens_flare", "vhs", "toon_shade", "ripple", "red_light_leak", "stretch_reveal"),
             "Particles" to listOf("embers", "dust", "rain", "snow", "halftone", "starfield")
         )
     }
+    val overlayTypes = remember {
+        listOf(
+            "smoke", "film_burn", "anime_speedlines", "paper_tear",
+            "flash_flare", "red_eye_flare", "light_leak_gold",
+            "light_leak_crimson", "bokeh_orbs", "vignette_pulse", "gradient_wash"
+        )
+    }
+    val blendModes = remember { listOf("screen", "add", "overlay", "normal", "multiply", "difference") }
+    var selectedBlend by remember { mutableStateOf("screen") }
+    var overlayOpacity by remember { mutableFloatStateOf(0.75f) }
+    val activeOverlays = project.editState.activeEffectsPlan?.overlayLayers.orEmpty()
 
-    var selectedTab by remember { mutableStateOf("Motion & Blur") }
+    var selectedTab by remember { mutableStateOf("Glow & Style") }
     var showCreateJson by remember { mutableStateOf(false) }
     var editingPresetId by remember { mutableStateOf<String?>(null) }
     var customName by remember { mutableStateOf("") }
@@ -499,6 +512,7 @@ fun ManualEffectsShaderSheet(
             categories.keys.forEach { cat ->
                 FxTabPill(cat, selectedTab == cat) { selectedTab = cat }
             }
+            FxTabPill("Overlays (${activeOverlays.size})", selectedTab == "Overlays") { selectedTab = "Overlays" }
         }
 
         if (selectedTab == "My Creates") {
@@ -589,6 +603,83 @@ fun ManualEffectsShaderSheet(
                     }
                 }
             }
+        } else if (selectedTab == "Overlays") {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    blendModes.forEach { bm ->
+                        FxTabPill(bm.uppercase(), selectedBlend == bm) { selectedBlend = bm }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    overlayTypes.forEach { ovType ->
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color(0xFF1C1C22))
+                                .border(1.dp, Color(0xFF2F2F38), RoundedCornerShape(10.dp))
+                                .clickable {
+                                    val start = currentTimeMs.coerceIn(0L, (totalDurMs - 200L).coerceAtLeast(0L))
+                                    val layer = EffectsOverlayLayer(
+                                        id = "ov_${UUID.randomUUID().toString().take(8)}",
+                                        type = ovType,
+                                        blendMode = selectedBlend,
+                                        startMs = start,
+                                        durationMs = 2000L.coerceAtMost((totalDurMs - start).coerceAtLeast(200L)),
+                                        opacity = overlayOpacity
+                                    )
+                                    onUpdateEdit { snap ->
+                                        val plan = snap.ensureFxPlan()
+                                        snap.copy(activeEffectsPlan = plan.copy(overlayLayers = plan.overlayLayers + layer))
+                                    }
+                                    statusMsg = "Added overlay ${ovType.replace('_', ' ')} (${selectedBlend.uppercase()})"
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                        ) {
+                            Text(ovType.replace('_', ' '), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+                Text("Overlay Opacity: ${(overlayOpacity * 100).toInt()}%", color = Color(0xFFA0A0AA), fontSize = 11.sp)
+                Slider(
+                    value = overlayOpacity.coerceIn(0.1f, 1f),
+                    onValueChange = { overlayOpacity = it },
+                    valueRange = 0.1f..1f,
+                    colors = SliderDefaults.colors(thumbColor = StudioCyan, activeTrackColor = StudioCyan)
+                )
+                if (activeOverlays.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        activeOverlays.forEach { ov ->
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color(0xFF222228))
+                                    .border(1.dp, StudioRose.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        onUpdateEdit { snap ->
+                                            val plan = snap.ensureFxPlan()
+                                            snap.copy(activeEffectsPlan = plan.copy(overlayLayers = plan.overlayLayers.filterNot { it.id == ov.id }))
+                                        }
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text("${ov.type.replace('_', ' ')} ×", color = StudioRose, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+            }
         } else {
             val fxList = categories[selectedTab].orEmpty()
             Row(
@@ -598,28 +689,35 @@ fun ManualEffectsShaderSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 fxList.forEach { fxType ->
+                    val isSmoothBloom = fxType == "smooth_bloom"
+                    val displayLabel = if (isSmoothBloom) "Smooth Bloom" else fxType.replace('_', ' ')
+                    val subLabel = if (isSmoothBloom) "Glow · 1600ms" else "VFX · 1200ms"
                     Column(
                         modifier = Modifier
-                            .width(108.dp)
+                            .width(114.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xFF1C1C22))
-                            .border(1.dp, Color(0xFF2F2F38), RoundedCornerShape(10.dp))
+                            .background(if (isSmoothBloom) Color(0xFF261E34) else Color(0xFF1C1C22))
+                            .border(
+                                1.dp,
+                                if (isSmoothBloom) Color(0xFFC084FC) else Color(0xFF2F2F38),
+                                RoundedCornerShape(10.dp)
+                            )
                             .clickable {
                                 try {
                                     val start = currentTimeMs.coerceIn(0L, (totalDurMs - 150L).coerceAtLeast(0L))
                                     val item = EffectsVisualItem(
                                         id = "vfx_${UUID.randomUUID().toString().take(8)}",
-                                        type = fxType,
+                                        type = if (isSmoothBloom) "bloom" else fxType,
                                         startMs = start,
-                                        durationMs = 1200L.coerceAtMost((totalDurMs - start).coerceAtLeast(200L)),
-                                        intensity = 65f
+                                        durationMs = (if (isSmoothBloom) 1600L else 1200L).coerceAtMost((totalDurMs - start).coerceAtLeast(200L)),
+                                        intensity = if (isSmoothBloom) 48f else 65f
                                     )
                                     onUpdateEdit { snap ->
                                         val plan = snap.ensureFxPlan()
                                         snap.copy(activeEffectsPlan = plan.copy(visualEffects = plan.visualEffects + item))
                                     }
                                     onSelectClipId(item.id)
-                                    statusMsg = "Added ${fxType.replace('_', ' ')} at ${String.format(Locale.US, "%.2fs", start / 1000f)}"
+                                    statusMsg = "Added $displayLabel at ${String.format(Locale.US, "%.2fs", start / 1000f)}"
                                 } catch (e: Throwable) {
                                     statusMsg = "Could not add effect: ${e.message ?: "error"}"
                                 }
@@ -627,8 +725,8 @@ fun ManualEffectsShaderSheet(
                             .padding(horizontal = 10.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
-                        Text(fxType.replace('_', ' '), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                        Text("VFX · 1200ms", color = Color(0xFFC084FC), fontSize = 10.sp)
+                        Text(displayLabel, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        Text(subLabel, color = Color(0xFFC084FC), fontSize = 10.sp)
                     }
                 }
             }

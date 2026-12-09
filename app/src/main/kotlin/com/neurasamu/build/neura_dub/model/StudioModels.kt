@@ -192,6 +192,41 @@ data class TextClipItem(
     fun endMs(): Long = startMs + durationMs.coerceAtLeast(300L)
 }
 
+
+@Serializable
+data class PipClipItem(
+    val id: String,
+    val uriString: String,
+    val isPhoto: Boolean = true,
+    val label: String = "PIP",
+    val startTimeMs: Long = 0L,
+    val durationMs: Long = 3000L,
+    val sourceDurationMs: Long = 3000L,
+    val trimStartMs: Long = 0L,
+    val x: Float = 0.5f,
+    val y: Float = 0.5f,
+    val widthFrac: Float = 0.44f,
+    val aspectRatio: Float = 1.0f,
+    val rotationDeg: Float = 0f,
+    val opacity: Float = 1.0f,
+    val flipHorizontal: Boolean = false,
+    val cornerRadius: Float = 0f,
+    val borderWidthDp: Float = 0f,
+    val borderColorHex: Long = 0xFFFFFFFF,
+    val speed: Float = 1.0f,
+    val volume: Float = 1.0f,
+    val filterPresetId: String = "original",
+    val animationIn: String = "none",
+    val animationOut: String = "none",
+    val cropLeft: Float = 0f,
+    val cropTop: Float = 0f,
+    val cropRight: Float = 1f,
+    val cropBottom: Float = 1f,
+    val maskShape: String = "none",
+    val maskFeather: Float = 0.05f,
+    val cutoutPath: String? = null
+)
+
 @Serializable
 data class EditSnapshot(
     val videoClips: List<VideoClipItem> = emptyList(),
@@ -234,7 +269,7 @@ data class EditSnapshot(
     val hslLum: List<Float> = listOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f),
     val filterPresetId: String = "original",
     val filterStrength: Float = 1.0f,
-    val pipEnabled: Boolean = false,
+    val pipClips: List<PipClipItem> = emptyList(),
     val watermarkEnabled: Boolean = true,
     val watermarkX: Float = 0.04f,
     val watermarkY: Float = 0.04f,
@@ -351,7 +386,6 @@ enum class VideoTool(val title: String, val subtitle: String) {
     CROP("Crop", "8-handle interactive crop box"),
     ANIMATION("Animation", "My Creates, In, Out & Combo clips"),
     EFFECTS("Effects", "VFX shaders, glow, blur & glitch"),
-    OVERLAYS("Overlays", "Smoke, film burn & blend modes"),
     MASK("Mask", "Circle, rect, split & linear masks"),
     CUTOUT("Cutout", "On-device high-res subject cutout"),
     BACKGROUND("Add BG", "Colors, gradients & image background"),
@@ -359,7 +393,7 @@ enum class VideoTool(val title: String, val subtitle: String) {
     TEXT("Text", "Subtitles, styling & motion"),
     MAKE_EFFECTS("AI Edit", "AI programmable JSON effects"),
     DURATION("Duration", "Photo clip time 0.1s-600s"),
-    PIP("PIP", "Overlay / watermark layer"),
+    PIP("PIP", "Photo & video Picture-in-Picture"),
     SPEED("Speed", "0.5x slow-mo to 2.0x fast"),
     SPLIT("Split", "Cut clip at playhead"),
     DELETE("Delete", "Remove selected clip")

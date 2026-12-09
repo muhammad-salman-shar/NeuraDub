@@ -419,7 +419,7 @@ object EffectsMotionEngine {
                             motionBlurAngleRad = (fx.angleDeg * PI / 180.0).toFloat()
                         }
                     }
-                    "bloom" -> bloom = maxOf(bloom, amp)
+                    "bloom" -> bloom = maxOf(bloom, amp * env)
                     "lens_flare" -> lensFlare = maxOf(lensFlare, amp * env)
                     "vhs" -> vhs = maxOf(vhs, amp)
                     "ripple" -> ripple = maxOf(ripple, amp)
@@ -1072,17 +1072,28 @@ object EffectsMotionEngine {
                 rgb = clamp(rgb + (rgb - sBlur) * (uSharpen * 2.2), 0.0, 1.0);
             }
 
-            // 12. Bloom / Soft Highlight Glow
+            // 12. Cinematic Soft-Knee Bloom (threshold=0.65, softness=0.80, dual-ring halo)
             if (uBloom > 0.005 || uSubjectGlow > 0.005) {
                 float gAmt = max(uBloom, uSubjectGlow * (1.0 - smoothstep(0.25, 0.85, centerDist)));
-                float3 gBlur = (
-                    content.eval(clamp(sampleCoord + float2(4.0, 0.0), float2(0.0), res)).rgb +
-                    content.eval(clamp(sampleCoord - float2(4.0, 0.0), float2(0.0), res)).rgb +
-                    content.eval(clamp(sampleCoord + float2(0.0, 4.0), float2(0.0), res)).rgb +
-                    content.eval(clamp(sampleCoord - float2(0.0, 4.0), float2(0.0), res)).rgb
+                float r1 = 4.0 + gAmt * 4.0;
+                float r2 = 9.0 + gAmt * 9.0;
+                float3 ring1 = (
+                    content.eval(clamp(sampleCoord + float2(r1, 0.0), float2(0.0), res)).rgb +
+                    content.eval(clamp(sampleCoord - float2(r1, 0.0), float2(0.0), res)).rgb +
+                    content.eval(clamp(sampleCoord + float2(0.0, r1), float2(0.0), res)).rgb +
+                    content.eval(clamp(sampleCoord - float2(0.0, r1), float2(0.0), res)).rgb
                 ) * 0.25;
-                float3 bright = max(gBlur - float3(0.55), float3(0.0));
-                rgb = clamp(rgb + bright * (gAmt * 1.35), 0.0, 1.0);
+                float3 ring2 = (
+                    content.eval(clamp(sampleCoord + float2(r2, r2 * 0.7), float2(0.0), res)).rgb +
+                    content.eval(clamp(sampleCoord - float2(r2, r2 * 0.7), float2(0.0), res)).rgb +
+                    content.eval(clamp(sampleCoord + float2(-r2 * 0.7, r2), float2(0.0), res)).rgb +
+                    content.eval(clamp(sampleCoord + float2(r2 * 0.7, -r2), float2(0.0), res)).rgb
+                ) * 0.25;
+                float3 gBlur = ring1 * 0.60 + ring2 * 0.40;
+                float luma = dot(gBlur, float3(0.299, 0.587, 0.114));
+                float knee = smoothstep(0.32, 0.92, luma);
+                float3 bright = max(gBlur - float3(0.38), float3(0.0)) * (0.45 + 0.55 * knee);
+                rgb = clamp(rgb + bright * (gAmt * 1.45), 0.0, 1.0);
             }
 
             // 13. Sobel Neon Subject Outline Glow
