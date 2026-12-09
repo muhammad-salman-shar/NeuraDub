@@ -34,6 +34,136 @@ object SubjectCutoutEngine {
 
     private val bitmapMemCache = ConcurrentHashMap<String, Bitmap>()
 
+    /**
+     * Resolves either a single PNG path or a frame-by-frame sequence descriptor ("seq:<dir>|<stepMs>|<count>").
+     */
+    fun loadCutoutFrameAt(path: String?, elapsedMs: Long): Bitmap? {
+        if (path.isNullOrBlank()) return null
+        if (!path.startsWith("seq:")) return loadCachedBitmap(path)
+        val parts = path.removePrefix("seq:").split("|")
+        if (parts.size < 3) return null
+        val dir = parts[0]
+        val stepMs = parts[1].toLongOrNull()?.coerceAtLeast(40L) ?: 160L
+        val count = parts[2].toIntOrNull()?.coerceAtLeast(1) ?: 1
+        val idx = (elapsedMs.coerceAtLeast(0L) / stepMs).toInt().coerceIn(0, count - 1)
+        return loadCachedBitmap("$dir/f_$idx.png")
+    }
+
+    /**
+     * Extracts either a single clean cutout (for photos) or a frame-by-frame ML cutout sequence (for videos).
+     * mode: "person" keeps only the subject; "background" removes the subject and keeps only the background.
+     */
+    suspend fun extractCleanCutoutToCache(
+        context: Context,
+        clip: VideoClipItem?,
+        startMs: Long,
+        durationMs: Long,
+        mode: String,
+        cacheTag: String,
+        maxDim: Int = 540,
+        onProgress: (Float) -> Unit = {}
+    ): String? = withContext(Dispatchers.IO) {
+        if (clip == null) return@withContext null
+        val isBgMode = mode == "background"
+
+        if (clip.isPhoto) {
+            onProgress(0.25f)
+            val raw = extractVideoFrame(context, clip, startMs, maxDim) ?: return@withContext null
+            val fg = segmentSubjectWithMlKit(raw) ?: buildFallbackSoftCutout(raw)
+            val finalBmp = if (isBgMode) subtractForegroundFromRaw(raw, fg) else fg
+            if (fg !== finalBmp && !fg.isRecycled) fg.recycle()
+            if (raw !== finalBmp && !raw.isRecycled) raw.recycle()
+            onProgress(1f)
+            return@withContext saveBitmapToCache(context, finalBmp, "clean_${mode}_${cacheTag}.png", isPng = true)
+        }
+
+        // Video: Frame-by-frame ML segmentation sequence (~6 fps, capped at 36 frames for fast on-device speed)
+        val spanMs = durationMs.coerceIn(400L, 12_000L)
+        val stepMs = (spanMs / 36L).coerceAtLeast(160L)
+        val frameCount = ((spanMs / stepMs).toInt() + 1).coerceIn(1, 36)
+
+        val seqDir = File(File(context.cacheDir, "make_effects_assets"), "seq_${mode}_${cacheTag}")
+        if (!seqDir.exists()) seqDir.mkdirs()
+
+        val src = clip.playbackSourceString() ?: return@withContext null
+        val retriever = MediaMetadataRetriever()
+        val options = SubjectSegmenterOptions.Builder().enableForegroundBitmap().build()
+        val segmenter = try { SubjectSegmentation.getClient(options) } catch (_: Throwable) { null }
+
+        var savedCount = 0
+        try {
+            if (src.startsWith("content://") || src.startsWith("file://")) {
+                retriever.setDataSource(context, Uri.parse(src))
+            } else {
+                retriever.setDataSource(src)
+            }
+            for (i in 0 until frameCount) {
+                val sampleMs = (startMs + i * stepMs).coerceIn(0L, (clip.durationMs - 50L).coerceAtLeast(0L))
+                val rawBmp = retriever.getFrameAtTime(sampleMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    ?: retriever.getFrameAtTime(sampleMs * 1000L)
+                    ?: continue
+                val scaled = scaleDownIfNeeded(rawBmp, maxDim)
+                val fg = if (segmenter != null) {
+                    segmentBitmapWithClient(segmenter, scaled) ?: buildFallbackSoftCutout(scaled)
+                } else {
+                    buildFallbackSoftCutout(scaled)
+                }
+                val finalBmp = if (isBgMode) subtractForegroundFromRaw(scaled, fg) else fg
+                val outFile = File(seqDir, "f_$savedCount.png")
+                FileOutputStream(outFile).use { fos ->
+                    finalBmp.compress(Bitmap.CompressFormat.PNG, 90, fos)
+                }
+                if (savedCount < 16) {
+                    bitmapMemCache[outFile.absolutePath] = finalBmp
+                } else if (!finalBmp.isRecycled) {
+                    finalBmp.recycle()
+                }
+                if (fg !== finalBmp && !fg.isRecycled) fg.recycle()
+                if (scaled !== finalBmp && !scaled.isRecycled) scaled.recycle()
+                savedCount++
+                onProgress((i + 1).toFloat() / frameCount.toFloat())
+            }
+        } catch (_: Exception) {
+        } finally {
+            try { retriever.release() } catch (_: Exception) {}
+            try { segmenter?.close() } catch (_: Exception) {}
+        }
+
+        if (savedCount <= 0) return@withContext null
+        "seq:${seqDir.absolutePath}|$stepMs|$savedCount"
+    }
+
+    private suspend fun segmentBitmapWithClient(
+        segmenter: com.google.mlkit.vision.segmentation.subject.SubjectSegmenter,
+        src: Bitmap
+    ): Bitmap? = withTimeoutOrNull(4500L) {
+        suspendCancellableCoroutine { cont ->
+            try {
+                val input = InputImage.fromBitmap(src, 0)
+                segmenter.process(input)
+                    .addOnSuccessListener { result ->
+                        if (cont.isActive) cont.resume(result.foregroundBitmap)
+                    }
+                    .addOnFailureListener {
+                        if (cont.isActive) cont.resume(null)
+                    }
+            } catch (_: Throwable) {
+                if (cont.isActive) cont.resume(null)
+            }
+        }
+    }
+
+    private fun subtractForegroundFromRaw(raw: Bitmap, fg: Bitmap): Bitmap {
+        val out = Bitmap.createBitmap(raw.width, raw.height, Bitmap.Config.ARGB_8888)
+        val c = Canvas(out)
+        c.drawBitmap(raw, 0f, 0f, null)
+        val erasePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
+        }
+        c.drawBitmap(fg, null, android.graphics.Rect(0, 0, raw.width, raw.height), erasePaint)
+        return out
+    }
+
     fun loadCachedBitmap(path: String?): Bitmap? {
         if (path.isNullOrBlank()) return null
         bitmapMemCache[path]?.let { if (!it.isRecycled) return it }

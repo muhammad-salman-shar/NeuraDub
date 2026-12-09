@@ -190,7 +190,25 @@ object CapCutLayerRenderer {
         val endMs = cutout.startMs + cutout.durationMs
         if (timeMs !in cutout.startMs..endMs) return
 
-        val bmp = SubjectCutoutEngine.loadCachedBitmap(cutout.cachedCutoutPath) ?: return
+        // Clean Person / Background cutout mode: zero black silhouette, zero forced zoom animation, frame-by-frame video support
+        if (cutout.revealStyle == "clean_person" || cutout.revealStyle == "clean_background") {
+            val frameBmp = SubjectCutoutEngine.loadCutoutFrameAt(cutout.cachedCutoutPath, timeMs - cutout.startMs) ?: return
+            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.FILL
+                color = Color.BLACK
+            }
+            canvas.drawRect(0f, 0f, w, h, bgPaint)
+            val fitScale = min(w / frameBmp.width.coerceAtLeast(1).toFloat(), h / frameBmp.height.coerceAtLeast(1).toFloat())
+            val drawW = frameBmp.width * fitScale
+            val drawH = frameBmp.height * fitScale
+            val left = (w - drawW) / 2f
+            val top = (h - drawH) / 2f
+            val cleanPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            canvas.drawBitmap(frameBmp, null, RectF(left, top, left + drawW, top + drawH), cleanPaint)
+            return
+        }
+
+        val bmp = SubjectCutoutEngine.loadCutoutFrameAt(cutout.cachedCutoutPath, timeMs - cutout.startMs) ?: return
         val elapsed = timeMs - cutout.startMs
         val totalU = (elapsed.toFloat() / cutout.durationMs.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
         val outU = ((endMs - timeMs).toFloat() / minOf(260L, cutout.durationMs / 4L).coerceAtLeast(60L).toFloat()).coerceIn(0f, 1f)
