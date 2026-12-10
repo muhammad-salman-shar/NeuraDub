@@ -88,6 +88,8 @@ object StudioContractRegistry {
 - Audio Ops: ${AUDIO_OPS.joinToString(", ")}.
 - Mask Shapes (9): ${MASK_SHAPES.joinToString(", ")}.
 - Overlay Types: ${OVERLAY_TYPES.joinToString(", ")}.
+- On-Device HD Reverse Clip: Set root `"reverse": true` (reverses all video clips + audio) OR add `{ "op": "reverse_clip", "clip_index": 0 }` inside `timeline_ops` (reverses a specific clip + its audio in HD).
+- GPU Optical Flow Smooth Slow-Mo: Set root `"smooth_slow_mo": true` together with `set_clip_speed` (< 0.95x) or `speed_ramps` to synthesize crisp motion-compensated intermediate frames on GPU during export (zero blur, full HD).
 - Unknown top-level JSON keys trigger explicit warnings — use ONLY keys from this contract!
 """.trimIndent()
 }

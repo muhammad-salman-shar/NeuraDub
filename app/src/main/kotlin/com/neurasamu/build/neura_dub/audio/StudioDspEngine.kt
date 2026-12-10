@@ -139,12 +139,17 @@ object StudioDspEngine {
     ): FloatArray? {
         val uriStr = clip.uriString ?: return null
         val effSpeed = (clip.speed * globalSpeed).coerceIn(0.1f, 4.0f)
+        val audioTrimStart = if (clip.isReversed && clip.preReverseDurationMs > 0L) clip.preReverseTrimStart else clip.trimStartRatio
+        val audioTrimEnd = if (clip.isReversed && clip.preReverseDurationMs > 0L) clip.preReverseTrimEnd else clip.trimEndRatio
+        val audioTotalDurMs = if (clip.isReversed && clip.preReverseDurationMs > 0L) clip.preReverseDurationMs else clip.durationMs
         val sig = listOf(
             "video",
             clip.id,
             uriStr,
-            clip.trimStartRatio,
-            clip.trimEndRatio,
+            clip.isReversed,
+            audioTrimStart,
+            audioTrimEnd,
+            audioTotalDurMs,
             effSpeed,
             clip.keepPitch,
             clip.pitchSemitones,
@@ -156,13 +161,27 @@ object StudioDspEngine {
 
         renderOnceCache[sig]?.let { return it }
 
-        val raw48k = decodeUriTo48kStereoFloat(
+        val raw48kDecoded = decodeUriTo48kStereoFloat(
             context = context,
             uri = Uri.parse(uriStr),
-            trimStartRatio = clip.trimStartRatio,
-            trimEndRatio = clip.trimEndRatio,
-            totalDurationMs = clip.durationMs
+            trimStartRatio = audioTrimStart,
+            trimEndRatio = audioTrimEnd,
+            totalDurationMs = audioTotalDurMs
         ) ?: return null
+
+        val raw48k = if (clip.isReversed && raw48kDecoded.size >= 4) {
+            val frames = raw48kDecoded.size / 2
+            val rev = FloatArray(raw48kDecoded.size)
+            for (f in 0 until frames) {
+                val srcIdx = (frames - 1 - f) * 2
+                val dstIdx = f * 2
+                rev[dstIdx] = raw48kDecoded[srcIdx]
+                rev[dstIdx + 1] = raw48kDecoded[srcIdx + 1]
+            }
+            rev
+        } else {
+            raw48kDecoded
+        }
 
         val processed = buildClipGraph(
             interleaved48kStereo = raw48k,

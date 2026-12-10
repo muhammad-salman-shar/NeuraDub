@@ -28,6 +28,9 @@ import android.opengl.GLES20
 import android.graphics.BitmapFactory
 import android.opengl.GLUtils
 import android.os.Build
+import com.neurasamu.build.neura_dub.media.slowmo.OpticalFlowGlPipeline
+import android.os.HandlerThread
+import android.os.Handler
 import android.os.Environment
 import android.provider.MediaStore
 import android.view.Surface
@@ -819,6 +822,8 @@ object StudioExportEngine {
         var decoderOutputSurface: Surface? = null
         var surfaceTexture: SurfaceTexture? = null
         var oesRenderer: OesVideoGlRenderer? = null
+        var opticalFlow: OpticalFlowGlPipeline? = null
+        var stCallbackThread: HandlerThread? = null
 
         try {
             val bitrate = computeSmartVideoBitrate(outWidth, outHeight, targetFps)
@@ -826,7 +831,7 @@ object StudioExportEngine {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                 setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
                 setInteger(MediaFormat.KEY_FRAME_RATE, targetFps)
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                     setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
                 }
@@ -835,7 +840,7 @@ object StudioExportEngine {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                 setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
                 setInteger(MediaFormat.KEY_FRAME_RATE, targetFps)
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                     setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
                 }
@@ -865,18 +870,27 @@ object StudioExportEngine {
             eglHelper.makeCurrent()
             val renderer = OesVideoGlRenderer(context, exportState, outWidth, outHeight, firstSrcRatio)
             oesRenderer = renderer
+            val needsOpticalFlow = exportState.smoothSlowMoEnabled ||
+                (exportState.activeEffectsPlan?.smoothSlowMo == true) ||
+                rawClips.any { it.smoothSlowMo } ||
+                (exportState.activeEffectsPlan?.speedRamps?.any { it.speed < 0.95f } == true)
+            if (needsOpticalFlow) {
+                opticalFlow = OpticalFlowGlPipeline(outWidth, outHeight)
+            }
             val st = SurfaceTexture(renderer.textureId)
             surfaceTexture = st
 
+            stCallbackThread = HandlerThread("SaMuDubExportSt").apply { start() }
+            val stHandler = Handler(stCallbackThread!!.looper)
             val frameLock = ReentrantLock()
             val frameCondition = frameLock.newCondition()
             var frameAvailable = false
-            st.setOnFrameAvailableListener {
+            st.setOnFrameAvailableListener({
                 frameLock.withLock {
                     frameAvailable = true
                     frameCondition.signalAll()
                 }
-            }
+            }, stHandler)
             decoderOutputSurface = Surface(st)
 
             val outAudioFormat = MediaFormat.createAudioFormat(
@@ -1061,7 +1075,7 @@ object StudioExportEngine {
                 val clipExtractor = MediaExtractor()
                 var clipDecoder: MediaCodec? = null
                 try {
-                    val srcPath = clip.playbackSourceString() ?: clipUriStr
+                    val srcPath = clip.exportSourceString() ?: clipUriStr
                     val localFile = File(srcPath)
                     if (localFile.exists() && localFile.isFile) {
                         clipExtractor.setDataSource(localFile.absolutePath)
@@ -1099,6 +1113,19 @@ object StudioExportEngine {
                         var decInputDone = false
                         var decOutputDone = false
                         val clipSpeed = (clip.speed * exportState.playbackSpeed).coerceIn(0.1f, 4.0f)
+                        val clipOpticalFlowActive = opticalFlow != null && clipSpeed < 0.95f && (
+                            clip.smoothSlowMo ||
+                                exportState.smoothSlowMoEnabled ||
+                                (exportState.activeEffectsPlan?.smoothSlowMo == true)
+                            )
+                        opticalFlow?.resetClip()
+                        val identityMat = floatArrayOf(
+                            1f, 0f, 0f, 0f,
+                            0f, 1f, 0f, 0f,
+                            0f, 0f, 1f, 0f,
+                            0f, 0f, 0f, 1f
+                        )
+                        var prevScaledPtsUs = -1L
                         var safetySpins = 0
 
                         while (!decOutputDone && safetySpins < 60_000) {
@@ -1144,16 +1171,53 @@ object StudioExportEngine {
 
                                     val localScaledUs = (((decInfo.presentationTimeUs - startUs).coerceAtLeast(0L)) / clipSpeed).toLong()
                                     val targetPtsUs = clipBasePtsUs + localScaledUs
-                                    val finalPtsUs = if (lastVideoPtsUs < 0L) {
-                                        0L
+
+                                    // Fast-speed frame decimation: drop overly dense frames so high-speed playback never stretches or bloats bitrate
+                                    if (clipSpeed > 1.05f && lastVideoPtsUs >= 0L && targetPtsUs < lastVideoPtsUs + (minFrameStepUs * 3L) / 4L) {
+                                        // Skip redundant dense frame
+                                    } else if (clipOpticalFlowActive && opticalFlow != null) {
+                                        val flow = opticalFlow!!
+                                        flow.pushDecodedOesFrame(renderer.textureId, stMatrix)
+                                        if (prevScaledPtsUs >= 0L && flow.canInterpolate()) {
+                                            val gapUs = targetPtsUs - prevScaledPtsUs
+                                            val targetStepUs = minFrameStepUs.coerceAtLeast(16_666L)
+                                            val subCount = ((gapUs / targetStepUs).toInt() - 1).coerceIn(0, 6)
+                                            for (k in 1..subCount) {
+                                                val alpha = k.toFloat() / (subCount + 1).toFloat()
+                                                val interpTex = flow.synthesizeFrame(alpha)
+                                                val interpPtsUs = prevScaledPtsUs + (gapUs * alpha).toLong()
+                                                val safeSubPtsUs = if (lastVideoPtsUs < 0L) 0L else max(interpPtsUs, lastVideoPtsUs + 4_000L)
+                                                lastVideoPtsUs = safeSubPtsUs
+                                                renderer.drawFrame(identityMat, safeSubPtsUs / 1000L, null, external2dTexId = interpTex)
+                                                eglHelper.setPresentationTime(safeSubPtsUs * 1000L)
+                                                eglHelper.swapBuffers()
+                                                pumpEncodersAndAudio(nonBlocking = true)
+                                            }
+                                        }
+                                        val finalPtsUs = if (lastVideoPtsUs < 0L) {
+                                            0L
+                                        } else {
+                                            max(targetPtsUs, lastVideoPtsUs + 4_000L)
+                                        }
+                                        lastVideoPtsUs = finalPtsUs
+                                        prevScaledPtsUs = finalPtsUs
+                                        renderer.drawFrame(identityMat, finalPtsUs / 1000L, null, external2dTexId = flow.currentFrameTexId())
+                                        eglHelper.setPresentationTime(finalPtsUs * 1000L)
+                                        eglHelper.swapBuffers()
+                                        onProgress((finalPtsUs.toFloat() / totalTimelineUs.toFloat()).coerceIn(0f, 0.99f))
                                     } else {
-                                        max(targetPtsUs, lastVideoPtsUs + minFrameStepUs)
+                                        val finalPtsUs = if (lastVideoPtsUs < 0L) {
+                                            0L
+                                        } else {
+                                            max(targetPtsUs, lastVideoPtsUs + minFrameStepUs)
+                                        }
+                                        lastVideoPtsUs = finalPtsUs
+                                        prevScaledPtsUs = finalPtsUs
+                                        renderer.drawFrame(stMatrix, finalPtsUs / 1000L, null)
+                                        eglHelper.setPresentationTime(finalPtsUs * 1000L)
+                                        eglHelper.swapBuffers()
+                                        onProgress((finalPtsUs.toFloat() / totalTimelineUs.toFloat()).coerceIn(0f, 0.99f))
                                     }
-                                    lastVideoPtsUs = finalPtsUs
-                                    renderer.drawFrame(stMatrix, finalPtsUs / 1000L, null)
-                                    eglHelper.setPresentationTime(finalPtsUs * 1000L)
-                                    eglHelper.swapBuffers()
-                                    onProgress((finalPtsUs.toFloat() / totalTimelineUs.toFloat()).coerceIn(0f, 0.99f))
                                 }
 
                                 if (isEos) {
@@ -1180,7 +1244,9 @@ object StudioExportEngine {
             }
             onProgress(1f)
         } finally {
+            try { opticalFlow?.release() } catch (_: Exception) {}
             try { oesRenderer?.release() } catch (_: Exception) {}
+            try { stCallbackThread?.quitSafely() } catch (_: Exception) {}
             try { videoEncoder?.stop() } catch (_: Exception) {}
             try { videoEncoder?.release() } catch (_: Exception) {}
             try { audioEncoder?.stop() } catch (_: Exception) {}
@@ -1422,15 +1488,15 @@ object StudioExportEngine {
      */
     private fun computeSmartVideoBitrate(width: Int, height: Int, fps: Int): Int {
         val pixels = (width.toLong() * height.toLong()).coerceAtLeast(160L * 120L)
-        val fpsScale = (fps.coerceIn(24, 120) / 30.0).let { r -> Math.pow(r, 0.72) }
+        val fpsScale = (fps.coerceIn(24, 120) / 30.0).let { r -> Math.pow(r, 0.78) }
         val base30FpsBps = when {
-            pixels <= 640L * 360L -> 1_650_000.0
-            pixels <= 854L * 480L -> 2_600_000.0
-            pixels <= 1280L * 720L -> 4_800_000.0
-            pixels <= 1920L * 1080L -> 8_500_000.0
-            else -> 15_000_000.0
+            pixels <= 640L * 360L -> 2_600_000.0
+            pixels <= 854L * 480L -> 4_500_000.0
+            pixels <= 1280L * 720L -> 8_500_000.0
+            pixels <= 1920L * 1080L -> 15_000_000.0
+            else -> 24_000_000.0
         }
-        return (base30FpsBps * fpsScale).toInt().coerceIn(900_000, 24_000_000)
+        return (base30FpsBps * fpsScale).toInt().coerceIn(1_800_000, 36_000_000)
     }
 
     private fun computeAlignedDimensions(canvasRatio: Float, targetHeight: Int): Pair<Int, Int> {
@@ -2255,7 +2321,7 @@ object StudioExportEngine {
             vertexBuffer.position(0)
         }
 
-        fun drawFrame(stMatrix: FloatArray, globalTimeMs: Long = 0L, photoBitmap: Bitmap? = null) {
+        fun drawFrame(stMatrix: FloatArray, globalTimeMs: Long = 0L, photoBitmap: Bitmap? = null, external2dTexId: Int = 0) {
             if (state.canvasBgMode == "solid_color") {
                 val c = state.canvasBgColorHex.toInt()
                 GLES20.glClearColor(
@@ -2269,7 +2335,8 @@ object StudioExportEngine {
             }
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
             val isPhotoFrame = photoBitmap != null
-            val activeProg = if (isPhotoFrame) photoProgramId else programId
+            val use2dShader = isPhotoFrame || external2dTexId != 0
+            val activeProg = if (use2dShader) photoProgramId else programId
             GLES20.glUseProgram(activeProg)
 
             val aPos = GLES20.glGetAttribLocation(activeProg, "aPos")
@@ -2313,9 +2380,8 @@ object StudioExportEngine {
             GLES20.glUniform1f(GLES20.glGetUniformLocation(activeProg, "uTime"), fx.timeSec)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(activeProg, "uRgbSplit"), fx.rgbSplit)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(activeProg, "uGlitch"), fx.glitch)
-            val smoothSlowActive = state.smoothSlowMoEnabled || (state.activeEffectsPlan?.smoothSlowMo == true) || state.videoClips.any { it.smoothSlowMo && it.speed < 0.95f }
-            val smoothBlendBlur = if (smoothSlowActive) 0.14f else 0f
-            GLES20.glUniform1f(GLES20.glGetUniformLocation(activeProg, "uRadialBlur"), max(fx.radialBlur, smoothBlendBlur))
+            // Smooth Slow-Mo now uses real GPU OpticalFlowGlPipeline frame synthesis (zero artificial blur!)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(activeProg, "uRadialBlur"), fx.radialBlur)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(activeProg, "uMotionBlur"), fx.motionBlur)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(activeProg, "uMotionBlurAngle"), fx.motionBlurAngleRad)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(activeProg, "uGlitchSlice"), fx.glitchSliceScale)
@@ -2342,7 +2408,9 @@ object StudioExportEngine {
             GLES20.glUniform3f(GLES20.glGetUniformLocation(activeProg, "uHighlightTint"), fx.highlightTintR, fx.highlightTintG, fx.highlightTintB)
 
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-            if (isPhotoFrame && photoBitmap != null) {
+            if (external2dTexId != 0) {
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, external2dTexId)
+            } else if (isPhotoFrame && photoBitmap != null) {
                 GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, photoTexId)
                 if (lastUploadedPhoto !== photoBitmap) {
                     GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, photoBitmap, 0)

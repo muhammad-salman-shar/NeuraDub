@@ -66,6 +66,10 @@ data class VideoClipItem(
     val speed: Float = 1.0f,
     val smoothSlowMo: Boolean = false,
     val isReversed: Boolean = false,
+    val reversedFilePath: String? = null,
+    val preReverseTrimStart: Float = 0f,
+    val preReverseTrimEnd: Float = 1f,
+    val preReverseDurationMs: Long = 0L,
     val isPhoto: Boolean = false,
     val transitionOutType: String = "none",
     val transitionOutDurationMs: Long = 350L,
@@ -95,7 +99,17 @@ data class VideoClipItem(
     }
 
     fun playbackSourceString(): String? {
+        if (isReversed && !reversedFilePath.isNullOrBlank()) return reversedFilePath
         return proxyFilePath?.takeIf { it.isNotBlank() } ?: uriString
+    }
+
+    /**
+     * Full-resolution source for final MP4 export:
+     * Always prefers the original gallery URI (or 1080p reversed file) over the low-res preview proxy.
+     */
+    fun exportSourceString(): String? {
+        if (isReversed && !reversedFilePath.isNullOrBlank()) return reversedFilePath
+        return uriString?.takeIf { it.isNotBlank() } ?: proxyFilePath
     }
 }
 

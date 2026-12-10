@@ -38,10 +38,10 @@ import kotlin.math.roundToInt
 
 object PreviewProxyTranscoder {
 
-    const val PROXY_SHORT_SIDE_PX = 540
+    const val PROXY_SHORT_SIDE_PX = 720
     const val PROXY_CFR_FPS = 30
     const val PROXY_KEYFRAME_INTERVAL_SEC = 0.5f
-    const val PROXY_BITRATE_BPS = 1_500_000
+    const val PROXY_BITRATE_BPS = 4_500_000
     private const val TIMEOUT_US = 10_000L
 
     /**
@@ -159,7 +159,7 @@ object PreviewProxyTranscoder {
 
         val proxyDir = File(context.cacheDir, "preview_proxies").apply { mkdirs() }
         val sig = abs("${sourceUri}_${meta.width}x${meta.height}_${meta.durationMs}".hashCode())
-        val proxyFile = File(proxyDir, "proxy_${sig}_540p30.mp4")
+        val proxyFile = File(proxyDir, "proxy_${sig}_720p30.mp4")
         if (proxyFile.exists() && proxyFile.length() > 16_384L) {
             onProgress(1f)
             return@withContext proxyFile

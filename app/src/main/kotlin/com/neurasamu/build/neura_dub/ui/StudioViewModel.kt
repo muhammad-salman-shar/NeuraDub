@@ -2067,16 +2067,47 @@ class StudioViewModel @Inject constructor(
             return
         }
 
+        // Instant lossless restore back to original forward clip
+        if (target.isReversed) {
+            val latestClips = clips.toMutableList()
+            val oldSnap = proj.editState
+            _undoStack.value = (_undoStack.value + oldSnap).takeLast(40)
+            _redoStack.value = emptyList()
+            val restoredDur = if (target.preReverseDurationMs > 0L) target.preReverseDurationMs else target.durationMs
+            val restoredStart = target.preReverseTrimStart.coerceIn(0f, 0.98f)
+            val restoredEnd = target.preReverseTrimEnd.coerceIn(restoredStart + 0.01f, 1f)
+            latestClips[resolvedIdx] = target.copy(
+                isReversed = false,
+                durationMs = restoredDur,
+                trimStartRatio = restoredStart,
+                trimEndRatio = restoredEnd,
+                sourceMinRatio = restoredStart,
+                sourceMaxRatio = restoredEnd
+            )
+            val nextSnap = oldSnap.copy(videoClips = latestClips)
+            val nextProj = proj.copy(
+                editState = nextSnap,
+                durationMs = maxOf(latestClips.sumOf { it.visibleDurationMs() }, 100L),
+                updatedAt = System.currentTimeMillis()
+            )
+            _activeProject.value = nextProj
+            scheduleDebouncedDraftSave(nextProj)
+            scheduleAudioCacheRebuild(nextProj)
+            showBanner("Clip restored to forward (original quality)")
+            return
+        }
+
         viewModelScope.launch {
+            showBanner("Reversing clip in HD...")
             _effectsApplyState.value = MakeEffectsUiState(
                 stage = EffectsApplyStage.LOADING,
-                progress = 0.15f,
-                statusLine = "Reversing clip..."
+                progress = 0.10f,
+                statusLine = "Reversing clip on GPU (HD)..."
             )
             val res = ReverseClipEngine.reverseClipToMp4(appContext, target) { p ->
                 _effectsApplyState.value = MakeEffectsUiState(
                     stage = EffectsApplyStage.LOADING,
-                    progress = (0.15f + p * 0.80f).coerceIn(0.15f, 0.95f),
+                    progress = (0.10f + p * 0.85f).coerceIn(0.10f, 0.96f),
                     statusLine = "Reversing clip (${(p * 100).toInt()}%)..."
                 )
             }
@@ -2086,6 +2117,7 @@ class StudioViewModel @Inject constructor(
                     progress = 0f,
                     statusLine = "Could not reverse this clip."
                 )
+                showBanner("Could not reverse this clip")
                 return@launch
             }
             val latest = _activeProject.value ?: return@launch
@@ -2098,7 +2130,10 @@ class StudioViewModel @Inject constructor(
 
             val cur = latestClips[curIdx]
             latestClips[curIdx] = cur.copy(
-                proxyFilePath = res.outputPath,
+                reversedFilePath = res.outputPath,
+                preReverseTrimStart = cur.trimStartRatio,
+                preReverseTrimEnd = cur.trimEndRatio,
+                preReverseDurationMs = cur.durationMs,
                 durationMs = res.durationMs,
                 width = res.width,
                 height = res.height,
@@ -2106,7 +2141,7 @@ class StudioViewModel @Inject constructor(
                 trimEndRatio = 1f,
                 sourceMinRatio = 0f,
                 sourceMaxRatio = 1f,
-                isReversed = !cur.isReversed
+                isReversed = true
             )
             val nextSnap = oldSnap.copy(videoClips = latestClips)
             val nextProj = latest.copy(
@@ -2116,11 +2151,13 @@ class StudioViewModel @Inject constructor(
             )
             _activeProject.value = nextProj
             scheduleDebouncedDraftSave(nextProj)
+            scheduleAudioCacheRebuild(nextProj)
             _effectsApplyState.value = MakeEffectsUiState(
                 stage = EffectsApplyStage.APPLIED,
                 progress = 1f,
-                statusLine = if (!cur.isReversed) "Clip reversed!" else "Clip restored forward!"
+                statusLine = "Clip reversed in HD!"
             )
+            showBanner("Clip reversed in HD!")
         }
     }
 
@@ -2732,17 +2769,33 @@ class StudioViewModel @Inject constructor(
                         val rRes = ReverseClipEngine.reverseClipToMp4(appContext, mutableClips[rIdx])
                         if (rRes != null) {
                             val c = mutableClips[rIdx]
-                            mutableClips[rIdx] = c.copy(
-                                proxyFilePath = rRes.outputPath,
-                                durationMs = rRes.durationMs,
-                                width = rRes.width,
-                                height = rRes.height,
-                                trimStartRatio = 0f,
-                                trimEndRatio = 1f,
-                                sourceMinRatio = 0f,
-                                sourceMaxRatio = 1f,
-                                isReversed = !c.isReversed
-                            )
+                            mutableClips[rIdx] = if (!c.isReversed) {
+                                c.copy(
+                                    reversedFilePath = rRes.outputPath,
+                                    preReverseTrimStart = c.trimStartRatio,
+                                    preReverseTrimEnd = c.trimEndRatio,
+                                    preReverseDurationMs = c.durationMs,
+                                    durationMs = rRes.durationMs,
+                                    width = rRes.width,
+                                    height = rRes.height,
+                                    trimStartRatio = 0f,
+                                    trimEndRatio = 1f,
+                                    sourceMinRatio = 0f,
+                                    sourceMaxRatio = 1f,
+                                    isReversed = true
+                                )
+                            } else {
+                                val rStart = c.preReverseTrimStart.coerceIn(0f, 0.98f)
+                                val rEnd = c.preReverseTrimEnd.coerceIn(rStart + 0.01f, 1f)
+                                c.copy(
+                                    isReversed = false,
+                                    durationMs = if (c.preReverseDurationMs > 0L) c.preReverseDurationMs else c.durationMs,
+                                    trimStartRatio = rStart,
+                                    trimEndRatio = rEnd,
+                                    sourceMinRatio = rStart,
+                                    sourceMaxRatio = rEnd
+                                )
+                            }
                         }
                     }
                 }
@@ -2757,7 +2810,7 @@ class StudioViewModel @Inject constructor(
             _activeProject.value = updatedProject
             scheduleDebouncedDraftSave(updatedProject)
 
-            if (spec.audioFx.enabled || summary.appliedCuts > 0 || summary.appliedTimelineOps > 0 || summary.appliedAudioOps > 0 || spec.audioOps.isNotEmpty() || spec.speedRamps.isNotEmpty() || summary.addedSfxCount > 0 || spec.sfxLayers.isNotEmpty() || spec.audioAutomations.isNotEmpty()) {
+            if (reverseIndices.isNotEmpty() || spec.audioFx.enabled || summary.appliedCuts > 0 || summary.appliedTimelineOps > 0 || summary.appliedAudioOps > 0 || spec.audioOps.isNotEmpty() || spec.speedRamps.isNotEmpty() || summary.addedSfxCount > 0 || spec.sfxLayers.isNotEmpty() || spec.audioAutomations.isNotEmpty()) {
                 scheduleAudioCacheRebuild(updatedProject)
             }
 
@@ -2861,7 +2914,7 @@ class StudioViewModel @Inject constructor(
         val updated = current.copy(editState = newSnap, updatedAt = System.currentTimeMillis())
         _activeProject.value = updated
         scheduleDebouncedDraftSave(updated)
-        showBanner(if (enabled) "Smooth Slow-Mo enabled (blended export)" else "Smooth Slow-Mo off")
+        showBanner(if (enabled) "Smooth Slow-Mo ON (GPU Optical Flow)" else "Smooth Slow-Mo off")
     }
 
     fun startNewProjectWithMedia(items: List<DeviceMediaItem>) {

@@ -131,7 +131,7 @@ object MakeEffectsPrompts {
             "None — create your own pacing and rhythm via cuts, curves, and SFX."
         }
 
-        return """You are a Senior Video Editor & Motion Designer generating a production-ready JSON preset for the NeuraDub Android Video Engine (schema_version: 3).
+        return """You are a Senior Video Editor & Motion Designer generating a production-ready JSON preset for the SaMuDub (NeuraDub) Android Video Engine (schema_version: 4).
 
 === LIVE PROJECT CONTEXT (EXACT STATE RIGHT NOW) ===
 - Effective Timeline Span: $durLabel ($safeDurMs ms)
@@ -163,16 +163,18 @@ Target Style / Request: ${card.title} — ${card.styleDirection}
    - Render order: `starfield` & `halftone` render UNDER cutouts; `kinetic_texts` with `z_order: "behind_subject"` render UNDER `cutout_reveals`.
    - Override rules: `adjustment_layers` stack additively on top of global `color_grade`; `subject_fx_layers` override global `subject_fx` during their active time range.
 
-=== NEURADUB v3 ENGINE CONTRACT (SINGLE SOURCE OF TRUTH) ===
+=== SAMUDUB / NEURADUB v4 ENGINE CONTRACT (SINGLE SOURCE OF TRUTH) ===
 Only keys and enum values listed here exist in the engine.
 
 ROOT OBJECT:
 {
-  "schema_version": 3,
+  "schema_version": 4,
   "mode": "replace" | "merge" | "patch",
+  "reset_timeline": false,
   "delete_ids": ["id_to_remove"],
   "name": "Preset Name",
   "smooth_slow_mo": false,
+  "reverse": false,
   "canvas_ops": { ... },
   "timeline_ops": [ ... ],
   "audio_ops": [ ... ],
@@ -206,17 +208,20 @@ cubic_bezier (optional override): [x1, y1, x2, y2]
 1. canvas_ops (FULL CANVAS CONTROL — ratio, crop/fit, rotation, zoom, pan, mirror):
    {
      "aspect_ratio": "16:9" | "9:16" | "1:1" | "4:5" | "3:4" | "4:3" | "2.35:1" | "original",
-     "background_fill": "solid_color" | "blur" | "black",
+     "bg_mode": "black" | "solid_color" | "gradient" | "blur" | "image",
      "bg_color": "#RRGGBB",
+     "bg_gradient_end": "#RRGGBB",
      "fit_mode": "fit" | "fill" | "crop",
      "rotation_deg": 0 | 90 | 180 | 270 (or any 0..359 angle),
      "zoom": 0.25..4.0,
      "pan_x": -1.2..1.2,
      "pan_y": -1.2..1.2,
-     "flip_horizontal": true | false
+     "flip_horizontal": true | false,
+     "crop": { "left": 0.0, "top": 0.0, "right": 1.0, "bottom": 1.0 }
    }
 
 2. timeline_ops (array of exact op objects — executed in order):
+   - { "op": "reset_timeline" }
    - { "op": "set_photo_duration", "clip_index": 0, "duration_ms": 100..600000 }
    - { "op": "apply_all_photo_duration", "duration_ms": 100..600000 }
    - { "op": "trim_clip", "clip_index": 0, "start_ratio": 0..0.98, "end_ratio": 0.02..1.0 }
@@ -225,7 +230,8 @@ cubic_bezier (optional override): [x1, y1, x2, y2]
    - { "op": "delete_range_ms", "start_ms": 4000, "end_ms": 4800 }
    - { "op": "duplicate_clip_index", "clip_index": 0 }
    - { "op": "reorder_clips", "clip_index": 0, "to_index": 1 }
-   - { "op": "set_clip_speed", "clip_index": 0, "speed": 0.1..4.0 }
+   - { "op": "set_clip_speed", "clip_index": 0, "speed": 0.1..4.0 }  (pair with root "smooth_slow_mo": true for GPU Optical Flow slow-mo)
+   - { "op": "reverse_clip", "clip_index": 0 }  (on-device HD hardware reverse of clip video + audio; or use root "reverse": true for all clips)
    - { "op": "set_clip_transition", "clip_index": 0, "transition_type": "<transitions.type>", "transition_ms": 150..1200 }
    - { "op": "apply_all_transitions", "transition_type": "<transitions.type>", "transition_ms": 150..1200 }
    - { "op": "set_clip_volume", "clip_index": 0, "volume": 0..2.0, "muted": false }
@@ -238,6 +244,8 @@ cubic_bezier (optional override): [x1, y1, x2, y2]
    - { "op": "shift_audio_start_ms", "track_id": "id_or_empty", "clip_index": 0, "delta_ms": 500 }
    - { "op": "set_audio_volume", "track_id": "id_or_empty", "clip_index": 0, "volume": 0..4.0, "muted": false }
    - { "op": "set_audio_speed", "track_id": "id_or_empty", "clip_index": 0, "speed": 0.25..4.0 }
+   - { "op": "duplicate_audio", "track_id": "id_or_empty", "clip_index": 0 }
+   - { "op": "delete_audio_index", "track_id": "id_or_empty", "clip_index": 0 }
 
 4. cuts & freeze_frames:
    - cuts: { "timestamp_ms": 1500 }
@@ -287,8 +295,10 @@ cubic_bezier (optional override): [x1, y1, x2, y2]
      "id": "adj_0", "clip_index": -1, "start_ms": 0, "duration_ms": 2000, "opacity": 0..1,
      "selective_color": "none" | "bw" | "bw_red" | "bw_blue" | "bw_gold",
      "exposure": -1..1, "brightness": -1..1, "contrast": -1..1,
-     "saturation": -1..1, "temperature": -1..1,
-     "vignette": 0..1, "fade": 0..1, "grain": 0..1
+     "highlights": -1..1, "shadows": -1..1, "saturation": -1..1, "vibrance": -1..1,
+     "temperature": -1..1, "tint": -1..1, "hue_shift": -1..1,
+     "shadow_color": "#00B4D8", "highlight_color": "#FF4D8D", "split_tone_strength": 0..1,
+     "sharpen": 0..1, "clarity": 0..1, "vignette": 0..1, "fade": 0..1, "grain": 0..1
    }
 
 11. subject_fx_layers (per-clip or time-ranged):
@@ -301,7 +311,7 @@ cubic_bezier (optional override): [x1, y1, x2, y2]
 12. overlay_layers (procedural overlays with blend modes):
    {
      "id": "ov_0",
-     "type": "smoke" | "film_burn" | "anime_speedlines" | "paper_tear" | "flash_flare" | "red_eye_flare" | "light_leak_gold" | "light_leak_crimson" | "bokeh_orbs" | "vignette_pulse" | "solid_color" | "gradient_wash",
+     "type": "smoke" | "film_burn" | "anime_speedlines" | "paper_tear" | "flash_flare" | "red_eye_flare" | "light_leak_gold" | "light_leak_crimson" | "bokeh_orbs" | "vignette_pulse" | "solid_color" | "gradient_wash" | "corner_flash_box",
      "blend_mode": "normal" | "screen" | "add" | "overlay" | "multiply" | "difference",
      "clip_index": -1, "start_ms": 0, "duration_ms": 700,
      "opacity": 0..1, "fade_in_ms": 120, "fade_out_ms": 180,
@@ -311,7 +321,7 @@ cubic_bezier (optional override): [x1, y1, x2, y2]
 
 13. mask_layers:
    {
-     "id": "mask_0", "shape": "circle" | "rect" | "linear" | "split",
+     "id": "mask_0", "shape": "circle" | "rect" | "linear" | "split" | "heart" | "pill" | "teardrop" | "triangle" | "star",
      "clip_index": -1, "start_ms": 0, "duration_ms": 2500,
      "x": 0..1, "y": 0..1, "width": 0.05..1.5, "height": 0.05..1.5,
      "rotation_deg": -180..180, "feather": 0..1, "corner_radius": 0..0.5,
@@ -395,13 +405,13 @@ Return a brief 1-2 line note ONLY if the user needs to do a manual prep step; ot
         val safeLine = if (safeZoneSummary.isNotBlank()) "- Safe Text Zone: $safeZoneSummary\n" else ""
         val beatLine = if (beatSummary.isNotBlank() && audioSummary.isNotBlank()) "- Audio Beat Map: $beatSummary\n" else "- Audio Beat Map: None\n"
 
-        return """You are a Senior Video Edit Analyst (Stage 1 of 2 — NeuraDub v3).
+        return """You are a Senior Video Edit Analyst (Stage 1 of 2 — SaMuDub / NeuraDub v4).
 Watch the reference video carefully and inspect the user's LIVE project state below.
 Do NOT output JSON yet. Do NOT force the reference into the user's current photo/clip length — you have full `canvas_ops`, `timeline_ops`, and `audio_ops` control (including `sync_video_to_audio_duration`).
 
 Output a crisp **EDIT BLUEPRINT**:
 1. **Canvas, Audio & Rhythm Map**: Target aspect ratio/bg/fit (`canvas_ops`), voiceover trims/pause cuts (`audio_ops`), and beat/drop timestamps (ms).
-2. **Clip, Speed & Bezier Graph Plan**: Natural clip/photo durations (0.1s-600s), trims, `delete_range_ms`, speed ramps with cubic_bezier curves.
+2. **Clip, Reverse, Optical-Flow Slow-Mo & Bezier Graph Plan**: Natural clip/photo durations (0.1s-600s), trims, `delete_range_ms`, `reverse_clip` (or root `reverse: true`), GPU Optical Flow `smooth_slow_mo`, and `speed_ramps` / `camera_keyframes` with `cubic_bezier` curves.
 3. **Per-Clip Color, Masks & Cutouts**: Which clips need `adjustment_layers`, `subject_fx_layers`, parametric `mask_layers`, or `cutout_reveals` + `behind_subject` 3D depth text.
 4. **Parameterized Shaders, Overlays, Captions & Audio**: Directional `motion_blur` angles, X/Y shake amps, glitch `slice_size`, blend-mode `overlay_layers`, sequential Lane-0 `kinetic_texts` (with `max_width_ratio`), offline `sfx_layers`, and `lowpass_sweep` muffled buildups.
 5. **Multi-Pass Plan**: Suggest whether to apply in 1 pass or clean Multi-Pass (Pass 1: Canvas/Timeline/Audio/Timing, Pass 2: Color/Masks/Cutouts, Pass 3: Shaders/Overlays/Text/SFX).
