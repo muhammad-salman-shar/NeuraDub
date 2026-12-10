@@ -567,8 +567,7 @@ object MakeEffectsSanitizer {
                 durationMs = durMs,
                 intensity = normInt,
                 clipIndex = (o.intAny("clip_index", "clipIndex") ?: -1).coerceIn(-1, 64)
-            ) ?: -1).coerceIn(-1, 64)
-                id = trId,type = rawType, atMs = atMs, durationMs = durMs, intensity = normInt)
+            )
         }
 
         // 5. Color Grade & Filters
