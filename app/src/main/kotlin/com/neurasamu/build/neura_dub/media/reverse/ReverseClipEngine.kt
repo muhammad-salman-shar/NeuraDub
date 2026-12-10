@@ -22,7 +22,7 @@ import kotlin.math.roundToInt
 
 /**
  * Modular On-Device Reverse Clip Engine.
- * Reverses either a full VideoClipItem or its active trimmed segment [trimStartRatio..trimEndRatio]
+ * Reverses either a full VideoClipItem or its active trimmed segment (trimStartRatio to trimEndRatio)
  * into a hardware-encoded H.264 MP4 cached on-device for butter-smooth preview & export.
  */
 object ReverseClipEngine {
