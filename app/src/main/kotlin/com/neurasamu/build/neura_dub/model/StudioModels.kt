@@ -65,6 +65,7 @@ data class VideoClipItem(
     val sourceMaxRatio: Float = 1f,
     val speed: Float = 1.0f,
     val smoothSlowMo: Boolean = false,
+    val isReversed: Boolean = false,
     val isPhoto: Boolean = false,
     val transitionOutType: String = "none",
     val transitionOutDurationMs: Long = 350L,
@@ -396,6 +397,7 @@ enum class VideoTool(val title: String, val subtitle: String) {
     DURATION("Duration", "Photo clip time 0.1s-600s"),
     PIP("PIP", "Photo & video Picture-in-Picture"),
     SPEED("Speed", "0.5x slow-mo to 2.0x fast"),
+    REVERSE("Reverse", "Play selected clip backwards"),
     SPLIT("Split", "Cut clip at playhead"),
     DELETE("Delete", "Remove selected clip")
 }

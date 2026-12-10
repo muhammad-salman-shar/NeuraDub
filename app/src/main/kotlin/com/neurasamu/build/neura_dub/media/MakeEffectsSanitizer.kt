@@ -70,7 +70,7 @@ object MakeEffectsSanitizer {
 
     private val VALID_TIMELINE_OPS = setOf(
         "reset_timeline", "set_photo_duration", "apply_all_photo_duration", "trim_clip", "split_at_ms",
-        "delete_clip_index", "delete_range_ms", "duplicate_clip_index", "reorder_clips", "set_clip_speed",
+        "delete_clip_index", "delete_range_ms", "duplicate_clip_index", "reorder_clips", "set_clip_speed", "reverse_clip",
         "set_clip_transition", "apply_all_transitions", "set_clip_volume"
     )
 
@@ -1132,6 +1132,7 @@ object MakeEffectsSanitizer {
             raw in setOf("duplicate", "duplicate_clip", "copy_clip", "clone_clip") -> "duplicate_clip_index"
             raw in setOf("reorder", "move_clip", "swap_clips") -> "reorder_clips"
             raw in setOf("speed", "clip_speed", "set_speed") -> "set_clip_speed"
+            raw in setOf("reverse", "reverse_video", "invert_clip", "play_backwards") -> "reverse_clip"
             raw in setOf("transition", "clip_transition", "set_transition") -> "set_clip_transition"
             raw in setOf("all_transitions", "set_all_transitions") -> "apply_all_transitions"
             raw in setOf("volume", "clip_volume", "mute_clip", "set_volume") -> "set_clip_volume"

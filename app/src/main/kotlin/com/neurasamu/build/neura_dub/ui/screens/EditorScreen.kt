@@ -3166,6 +3166,7 @@ private fun videoToolIcon(tool: VideoTool): ImageVector = when (tool) {
     VideoTool.MAKE_EFFECTS -> StudioIcons.AiEditChip
     VideoTool.PIP -> StudioIcons.LayersPip
     VideoTool.SPEED -> StudioIcons.SpeedGauge
+    VideoTool.REVERSE -> StudioIcons.ResetArrow
     VideoTool.DURATION -> StudioIcons.SpeedGauge
     VideoTool.SPLIT -> StudioIcons.Scissors
     VideoTool.DELETE -> StudioIcons.Trash

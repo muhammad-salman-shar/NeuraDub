@@ -45,7 +45,7 @@ object StudioContractRegistry {
         "reset_timeline",
         "set_photo_duration", "apply_all_photo_duration",
         "trim_clip", "split_at_ms", "delete_clip_index", "delete_range_ms",
-        "duplicate_clip_index", "reorder_clips", "set_clip_speed",
+        "duplicate_clip_index", "reorder_clips", "set_clip_speed", "reverse_clip",
         "set_clip_transition", "apply_all_transitions", "set_clip_volume"
     )
 

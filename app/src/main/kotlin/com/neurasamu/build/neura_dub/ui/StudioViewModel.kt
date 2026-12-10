@@ -35,6 +35,7 @@ import com.neurasamu.build.neura_dub.ui.components.EffectsApplyStage
 import com.neurasamu.build.neura_dub.model.SavedEffectsPreset
 import com.neurasamu.build.neura_dub.media.SanitizeResult
 import com.neurasamu.build.neura_dub.media.MakeEffectsSanitizer
+import com.neurasamu.build.neura_dub.media.reverse.ReverseClipEngine
 import com.neurasamu.build.neura_dub.media.MakeEffectsCompiler
 import com.neurasamu.build.neura_dub.media.SubjectCutoutEngine
 import com.neurasamu.build.neura_dub.data.EffectsPresetRepository
@@ -2037,6 +2038,7 @@ class StudioViewModel @Inject constructor(
         when (tool) {
             VideoTool.SPLIT -> splitVideoClipAtPlayhead()
             VideoTool.DELETE -> deleteSelectedVideoClip()
+            VideoTool.REVERSE -> reverseSelectedVideoClip()
             else -> {
                 stagedToolSnapshot = _activeProject.value?.editState
                 _selectedAudioClipId.value = null
@@ -2044,6 +2046,70 @@ class StudioViewModel @Inject constructor(
                 _activeAudioTool.value = null
                 _dockLevel.value = DockLevel.TOOL_DETAIL
             }
+        }
+    }
+
+    fun reverseSelectedVideoClip() {
+        val proj = _activeProject.value ?: return
+        val clips = proj.effectiveVideoClips()
+        if (clips.isEmpty()) return
+        val idx = _selectedVideoClipIndex.value.coerceIn(0, clips.lastIndex)
+        val target = clips[idx]
+        if (target.isPhoto) return
+
+        viewModelScope.launch {
+            _effectsApplyState.value = MakeEffectsUiState(
+                stage = EffectsApplyStage.LOADING,
+                progress = 0.15f,
+                statusLine = "Reversing clip..."
+            )
+            val res = ReverseClipEngine.reverseClipToMp4(appContext, target) { p ->
+                _effectsApplyState.value = MakeEffectsUiState(
+                    stage = EffectsApplyStage.LOADING,
+                    progress = (0.15f + p * 0.80f).coerceIn(0.15f, 0.95f),
+                    statusLine = "Reversing clip (${(p * 100).toInt()}%)..."
+                )
+            }
+            if (res == null) {
+                _effectsApplyState.value = MakeEffectsUiState(
+                    stage = EffectsApplyStage.ERROR,
+                    progress = 0f,
+                    statusLine = "Could not reverse this clip."
+                )
+                return@launch
+            }
+            val latest = _activeProject.value ?: return@launch
+            val latestClips = latest.effectiveVideoClips().toMutableList()
+            if (idx !in latestClips.indices) return@launch
+            val oldSnap = latest.editState
+            _undoStack.value = (_undoStack.value + oldSnap).takeLast(40)
+            _redoStack.value = emptyList()
+
+            val cur = latestClips[idx]
+            latestClips[idx] = cur.copy(
+                proxyFilePath = res.outputPath,
+                durationMs = res.durationMs,
+                width = res.width,
+                height = res.height,
+                trimStartRatio = 0f,
+                trimEndRatio = 1f,
+                sourceMinRatio = 0f,
+                sourceMaxRatio = 1f,
+                isReversed = !cur.isReversed
+            )
+            val nextSnap = oldSnap.copy(videoClips = latestClips)
+            val nextProj = latest.copy(
+                editState = nextSnap,
+                durationMs = maxOf(latestClips.sumOf { it.visibleDurationMs() }, 100L),
+                updatedAt = System.currentTimeMillis()
+            )
+            _activeProject.value = nextProj
+            scheduleDebouncedDraftSave(nextProj)
+            _effectsApplyState.value = MakeEffectsUiState(
+                stage = EffectsApplyStage.APPLIED,
+                progress = 1f,
+                statusLine = if (!cur.isReversed) "Clip reversed!" else "Clip restored forward!"
+            )
         }
     }
 
@@ -2635,9 +2701,46 @@ class StudioViewModel @Inject constructor(
             val audioDurAfter = summary.updatedSnapshot.audioClips.maxOfOrNull { it.endMs() } ?: 0L
             val newDur = maxOf(videoDurAfter, audioDurAfter, if (videoDurAfter > 0L) 100L else latestProject.durationMs)
 
+            // Phase 3: Execute on-device Reverse Clip if AI requested reverse:true or timeline_op reverse_clip
+            val reverseIndices = buildSet {
+                if (spec.reverse) {
+                    summary.updatedSnapshot.videoClips.indices.forEach { add(it) }
+                }
+                spec.timelineOps.filter { it.op == "reverse_clip" }.forEach { add(it.clipIndex) }
+            }
+            var finalSnapAfterReverse = summary.updatedSnapshot
+            if (reverseIndices.isNotEmpty() && finalSnapAfterReverse.videoClips.isNotEmpty()) {
+                val mutableClips = finalSnapAfterReverse.videoClips.toMutableList()
+                for (rIdx in reverseIndices) {
+                    if (rIdx in mutableClips.indices && !mutableClips[rIdx].isPhoto) {
+                        _effectsApplyState.value = MakeEffectsUiState(
+                            stage = EffectsApplyStage.LOADING,
+                            progress = 0.92f,
+                            statusLine = "Reversing Clip #${rIdx + 1}..."
+                        )
+                        val rRes = ReverseClipEngine.reverseClipToMp4(appContext, mutableClips[rIdx])
+                        if (rRes != null) {
+                            val c = mutableClips[rIdx]
+                            mutableClips[rIdx] = c.copy(
+                                proxyFilePath = rRes.outputPath,
+                                durationMs = rRes.durationMs,
+                                width = rRes.width,
+                                height = rRes.height,
+                                trimStartRatio = 0f,
+                                trimEndRatio = 1f,
+                                sourceMinRatio = 0f,
+                                sourceMaxRatio = 1f,
+                                isReversed = !c.isReversed
+                            )
+                        }
+                    }
+                }
+                finalSnapAfterReverse = finalSnapAfterReverse.copy(videoClips = mutableClips)
+            }
+
             val updatedProject = latestProject.copy(
                 durationMs = newDur,
-                editState = summary.updatedSnapshot,
+                editState = finalSnapAfterReverse,
                 updatedAt = System.currentTimeMillis()
             )
             _activeProject.value = updatedProject
