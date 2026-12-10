@@ -158,7 +158,7 @@ object MakeEffectsCompiler {
                         sourceMinRatio = 0f,
                         sourceMaxRatio = 1f,
                         speed = 1.0f,
-                        transitionType = "none"
+                        transitionOutType = "none"
                     )
                 )
             )
@@ -178,7 +178,7 @@ object MakeEffectsCompiler {
                                     sourceMinRatio = 0f,
                                     sourceMaxRatio = 1f,
                                     speed = 1.0f,
-                                    transitionType = "none"
+                                    transitionOutType = "none"
                                 )
                             )
                             appliedTimelineOps++
