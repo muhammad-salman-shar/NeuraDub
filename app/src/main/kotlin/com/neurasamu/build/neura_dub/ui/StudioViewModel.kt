@@ -2053,9 +2053,19 @@ class StudioViewModel @Inject constructor(
         val proj = _activeProject.value ?: return
         val clips = proj.effectiveVideoClips()
         if (clips.isEmpty()) return
-        val idx = _selectedVideoClipIndex.value.coerceIn(0, clips.lastIndex)
-        val target = clips[idx]
-        if (target.isPhoto) return
+        val selectedId = _selectedVideoClipId.value
+        val fallbackId = resolveGlobalTimeMsToClip(
+            clips,
+            _currentTimeMs.value.coerceAtLeast(0L)
+        ).second.id
+        val resolvedIdx = clips.indexOfFirst { it.id == selectedId }.takeIf { it >= 0 }
+            ?: clips.indexOfFirst { it.id == fallbackId }.takeIf { it >= 0 }
+            ?: 0
+        val target = clips[resolvedIdx]
+        if (target.isPhoto) {
+            showBanner("Photos cannot be reversed")
+            return
+        }
 
         viewModelScope.launch {
             _effectsApplyState.value = MakeEffectsUiState(
@@ -2080,13 +2090,14 @@ class StudioViewModel @Inject constructor(
             }
             val latest = _activeProject.value ?: return@launch
             val latestClips = latest.effectiveVideoClips().toMutableList()
-            if (idx !in latestClips.indices) return@launch
+            val curIdx = latestClips.indexOfFirst { it.id == target.id }
+            if (curIdx !in latestClips.indices) return@launch
             val oldSnap = latest.editState
             _undoStack.value = (_undoStack.value + oldSnap).takeLast(40)
             _redoStack.value = emptyList()
 
-            val cur = latestClips[idx]
-            latestClips[idx] = cur.copy(
+            val cur = latestClips[curIdx]
+            latestClips[curIdx] = cur.copy(
                 proxyFilePath = res.outputPath,
                 durationMs = res.durationMs,
                 width = res.width,
