@@ -33,7 +33,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.neurasamu.build.neura_dub.model.EffectsCameraKeyframe
 import com.neurasamu.build.neura_dub.ui.components.InShotTimelineConstants
-import com.neurasamu.build.neura_dub.ui.components.TextTimelineConstants
 import com.neurasamu.build.neura_dub.ui.theme.StudioAmber
 import com.neurasamu.build.neura_dub.ui.theme.StudioCyan
 
@@ -43,12 +42,13 @@ fun KeyframeTimelineLane(
     selectedKeyframeId: String?,
     totalDurationMs: Long,
     pxPerSec: Float,
+    trackHeightDp: Float = 36f,
     onSelectAndJump: (String, Long) -> Unit,
     onDragStart: () -> Unit,
     onDragEnd: () -> Unit,
     onMoveKeyframe: (String, Long) -> Unit
 ) {
-    val trackH = TextTimelineConstants.TEXT_TRACK_HEIGHT_DP.dp
+    val trackH = trackHeightDp.dp
     val sorted = remember(keyframes) { keyframes.sortedBy { it.timeMs } }
 
     Box(
@@ -93,6 +93,7 @@ fun KeyframeTimelineLane(
                     isSelected = kf.id == selectedKeyframeId,
                     totalDurationMs = totalDurationMs,
                     pxPerSec = pxPerSec,
+                    trackHeightDp = trackHeightDp,
                     onSelectAndJump = onSelectAndJump,
                     onDragStart = onDragStart,
                     onDragEnd = onDragEnd,
@@ -109,6 +110,7 @@ private fun KeyframeDiamondMarker(
     isSelected: Boolean,
     totalDurationMs: Long,
     pxPerSec: Float,
+    trackHeightDp: Float = 36f,
     onSelectAndJump: (String, Long) -> Unit,
     onDragStart: () -> Unit,
     onDragEnd: () -> Unit,
@@ -130,7 +132,7 @@ private fun KeyframeDiamondMarker(
     Box(
         modifier = Modifier
             .zIndex(if (isDragging) 30f else if (isSelected) 12f else 4f)
-            .offset(x = leftDp, y = ((TextTimelineConstants.TEXT_TRACK_HEIGHT_DP - 26f) * 0.5f).dp)
+            .offset(x = leftDp, y = ((trackHeightDp - 26f) * 0.5f).dp)
             .graphicsLayer { translationX = dragTx }
             .size(markerSizeDp)
             .pointerInput(kf.id, pxPerSec) {

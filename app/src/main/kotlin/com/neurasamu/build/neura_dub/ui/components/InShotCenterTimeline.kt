@@ -1,5 +1,7 @@
 package com.neurasamu.build.neura_dub.ui.components
 
+import com.neurasamu.build.neura_dub.ui.components.keyframes.KeyframeTimelineLane
+
 import android.graphics.Bitmap
 import android.util.Log
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -852,6 +854,7 @@ fun InShotCenterTimeline(
                             selectedKeyframeId = selectedKeyframeId,
                             totalDurationMs = totalDurationMs,
                             pxPerSec = pxPerSec,
+                            trackHeightDp = TextTimelineConstants.TEXT_TRACK_HEIGHT_DP,
                             onSelectAndJump = onSelectAndJumpKeyframe,
                             onDragStart = {
                                 isDraggingTrimHandle = true
