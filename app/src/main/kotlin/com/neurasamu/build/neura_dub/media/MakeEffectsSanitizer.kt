@@ -561,8 +561,13 @@ object MakeEffectsSanitizer {
             val normInt = if (rawInt > 1.5f) (rawInt / 100f).coerceIn(0.1f, 1f) else rawInt.coerceIn(0.1f, 1f)
             val trId = o.strAny("id")?.take(48)?.ifBlank { null } ?: "tr_${transitions.size}"
             transitions += EffectsTransitionItem(
-                id = trId,type = rawType, atMs = atMs, durationMs = durMs, intensity = normInt,
-                id = trId,type = rawType, atMs = atMs, durationMs = durMs, intensity = normInt    clipIndex = (o.intAny("clip_index", "clipIndex") ?: -1).coerceIn(-1, 64)
+                id = trId,
+                type = rawType,
+                atMs = atMs,
+                durationMs = durMs,
+                intensity = normInt,
+                clipIndex = (o.intAny("clip_index", "clipIndex") ?: -1).coerceIn(-1, 64)
+            ) ?: -1).coerceIn(-1, 64)
                 id = trId,type = rawType, atMs = atMs, durationMs = durMs, intensity = normInt)
         }
 
