@@ -383,6 +383,7 @@ enum class DockLevel {
 
 enum class VideoTool(val title: String, val subtitle: String) {
     CANVAS("Canvas", "Aspect ratio, zoom & rotation"),
+    KEYFRAME("Keyframe", "Smooth motion diamond keyframes"),
     CROP("Crop", "8-handle interactive crop box"),
     ANIMATION("Animation", "My Creates, In, Out & Combo clips"),
     EFFECTS("Effects", "VFX shaders, glow, blur & glitch"),

@@ -25,6 +25,9 @@ import com.neurasamu.build.neura_dub.ui.components.BackgroundToolPanel
 import com.neurasamu.build.neura_dub.ui.components.MaskToolBottomPanel
 import com.neurasamu.build.neura_dub.ui.components.InteractivePipStageOverlay
 import com.neurasamu.build.neura_dub.ui.components.PipToolBottomPanel
+import com.neurasamu.build.neura_dub.ui.components.keyframes.KeyframeStageOverlay
+import com.neurasamu.build.neura_dub.ui.components.keyframes.KeyframeToolBottomPanel
+import com.neurasamu.build.neura_dub.ui.components.keyframes.upsertCameraKeyframe
 import com.neurasamu.build.neura_dub.model.PipClipItem
 import com.neurasamu.build.neura_dub.model.EffectsMaskLayer
 import com.neurasamu.build.neura_dub.ui.components.computeCenteredCropForPreset
@@ -387,6 +390,8 @@ fun EditorScreen(
     val isMaskToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.MASK
     val isBgToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.BACKGROUND
     val isPipToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.PIP
+    val isKeyframeToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.KEYFRAME
+    var selectedKeyframeId by remember { mutableStateOf<String?>(null) }
     var selectedPipClipId by remember { mutableStateOf<String?>(null) }
     var pipEditOpenTrigger by remember { mutableStateOf(0) }
     val isTextToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.TEXT
@@ -420,6 +425,9 @@ fun EditorScreen(
         } else if (selectedAnimClipId == null) {
             selectedAnimClipId = project.editState.activeEffectsPlan?.comboAnimations?.firstOrNull()?.id
         }
+    }
+    LaunchedEffect(isKeyframeToolMode) {
+        if (!isKeyframeToolMode) selectedKeyframeId = null
     }
     LaunchedEffect(isPipToolMode) {
         if (!isPipToolMode) {
@@ -505,6 +513,29 @@ fun EditorScreen(
                 },
                 isMaskToolActive = isMaskToolMode,
                 isPipToolMode = isPipToolMode,
+                isKeyframeToolMode = isKeyframeToolMode,
+                onUpsertKeyframeTransform = { timeMs, scaleMul, dPanX, dPanY, dRot ->
+                    var newId: String? = null
+                    onUpdateEdit { s ->
+                        val (nextSnap, id) = upsertCameraKeyframe(s, timeMs) { k ->
+                            var nx = (k.panX + dPanX).coerceIn(-0.6f, 0.6f)
+                            var ny = (k.panY + dPanY).coerceIn(-0.6f, 0.6f)
+                            if (kotlin.math.abs(nx) < 0.015f) nx = 0f
+                            if (kotlin.math.abs(ny) < 0.015f) ny = 0f
+                            var nr = (k.rotationDeg + dRot) % 360f
+                            if (kotlin.math.abs(nr) < 2.5f) nr = 0f
+                            k.copy(
+                                scale = (k.scale * scaleMul).coerceIn(0.5f, 3.0f),
+                                panX = nx,
+                                panY = ny,
+                                rotationDeg = nr
+                            )
+                        }
+                        newId = id
+                        nextSnap
+                    }
+                    if (newId != null) selectedKeyframeId = newId
+                },
                 selectedPipClipId = selectedPipClipId,
                 onSelectPipClip = { id -> selectedPipClipId = id },
                 onOpenPipEdit = { pipEditOpenTrigger += 1 },
@@ -577,7 +608,7 @@ fun EditorScreen(
             onRedo = onRedo,
             onTogglePlay = onTogglePlay,
             onToggleFullscreen = onToggleFullscreen,
-            onKeyframeClick = { onSelectVideoTool(VideoTool.CANVAS) }
+            onKeyframeClick = { onSelectVideoTool(VideoTool.KEYFRAME) }
         )
 
         if (!isFullscreenPreview && isWatermarkEditorOpen) {
@@ -659,6 +690,23 @@ fun EditorScreen(
                     onUpdateEdit = onUpdateEdit,
                     onCancel = onCancelToolEditSession,
                     onConfirm = onConfirmToolEditSession
+                )
+            } else if (isKeyframeToolMode) {
+                KeyframeToolBottomPanel(
+                    state = project.editState,
+                    currentTimeMs = currentPlayheadMs,
+                    selectedKeyframeId = selectedKeyframeId,
+                    onSelectKeyframe = { id -> selectedKeyframeId = id },
+                    onJumpToMs = { ms -> onSeekSoloEditTimeMs(ms) },
+                    onUpdateEdit = onUpdateEdit,
+                    onCancel = {
+                        selectedKeyframeId = null
+                        onCancelToolEditSession()
+                    },
+                    onConfirm = {
+                        selectedKeyframeId = null
+                        onConfirmToolEditSession()
+                    }
                 )
             } else if (isPipToolMode) {
                 PipToolBottomPanel(
@@ -1111,6 +1159,18 @@ fun EditorScreen(
                             } else fx
                         }
                         s.copy(activeEffectsPlan = plan.copy(visualEffects = updated))
+                    }
+                },
+                showKeyframeLanes = isKeyframeToolMode,
+                selectedKeyframeId = selectedKeyframeId,
+                onSelectAndJumpKeyframe = { id, ms -> selectedKeyframeId = id; onSeekSoloEditTimeMs(ms) },
+                onMoveKeyframe = { id, newMs ->
+                    onUpdateEdit { s ->
+                        val plan = s.activeEffectsPlan ?: return@onUpdateEdit s
+                        val updated = plan.cameraKeyframes.map { kf ->
+                            if (kf.id == id) kf.copy(timeMs = newMs.coerceIn(0L, totalProjectDurMs.coerceAtLeast(100L))) else kf
+                        }.sortedBy { it.timeMs }
+                        s.copy(activeEffectsPlan = plan.copy(cameraKeyframes = updated))
                     }
                 },
                 showPipLanes = isPipToolMode,
@@ -1601,6 +1661,8 @@ private fun StudioStagePreview(
     onUpdateCrop: (Float, Float, Float, Float) -> Unit = { _, _, _, _ -> },
     isMaskToolActive: Boolean = false,
     isPipToolMode: Boolean = false,
+    isKeyframeToolMode: Boolean = false,
+    onUpsertKeyframeTransform: (Long, Float, Float, Float, Float) -> Unit = { _, _, _, _, _ -> },
     selectedPipClipId: String? = null,
     onSelectPipClip: (String?) -> Unit = {},
     onOpenPipEdit: () -> Unit = {},
@@ -1801,6 +1863,14 @@ private fun StudioStagePreview(
                 onUpdatePip = onUpdatePipClip,
                 modifier = Modifier.fillMaxSize()
             )
+            if (isKeyframeToolMode) {
+                KeyframeStageOverlay(
+                    keyframes = state.activeEffectsPlan?.cameraKeyframes.orEmpty(),
+                    currentTimeMsState = currentTimeMsState,
+                    onUpsertTransformAtTime = onUpsertKeyframeTransform,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
         }
 
         if (!hasRealVideo) {
@@ -3084,6 +3154,7 @@ private fun formatEstimatedMbSize(bytes: Long): String {
 
 private fun videoToolIcon(tool: VideoTool): ImageVector = when (tool) {
     VideoTool.CANVAS -> StudioIcons.CropFrame
+    VideoTool.KEYFRAME -> StudioIcons.KeyframeDiamond
     VideoTool.CROP -> StudioIcons.CropFrame
     VideoTool.ANIMATION -> StudioIcons.MotionBlurAnim
     VideoTool.EFFECTS -> StudioIcons.SparklesMagic

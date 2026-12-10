@@ -180,7 +180,11 @@ fun InShotCenterTimeline(
     onSelectPip: (String?) -> Unit = {},
     onLiveTrimPipLeft: (String, Long) -> Unit = { _, _ -> },
     onLiveTrimPipRight: (String, Long) -> Unit = { _, _ -> },
-    onMovePip: (String, Long) -> Unit = { _, _ -> }
+    onMovePip: (String, Long) -> Unit = { _, _ -> },
+    showKeyframeLanes: Boolean = false,
+    selectedKeyframeId: String? = null,
+    onSelectAndJumpKeyframe: (String, Long) -> Unit = { _, _ -> },
+    onMoveKeyframe: (String, Long) -> Unit = { _, _ -> }
 ) {
     val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
@@ -841,6 +845,21 @@ fun InShotCenterTimeline(
                                 }
                             }
                         }
+                    } else if (showKeyframeLanes && !isRecordMode) {
+                        val kfList = project.editState.activeEffectsPlan?.cameraKeyframes.orEmpty()
+                        KeyframeTimelineLane(
+                            keyframes = kfList,
+                            selectedKeyframeId = selectedKeyframeId,
+                            totalDurationMs = totalDurationMs,
+                            pxPerSec = pxPerSec,
+                            onSelectAndJump = onSelectAndJumpKeyframe,
+                            onDragStart = {
+                                isDraggingTrimHandle = true
+                                onCommitTrimSnapshot()
+                            },
+                            onDragEnd = { isDraggingTrimHandle = false },
+                            onMoveKeyframe = onMoveKeyframe
+                        )
                     } else if (showPipLanes && !isRecordMode) {
                         val pipClips = project.editState.pipClips
                         val pipTrackH = TextTimelineConstants.TEXT_TRACK_HEIGHT_DP.dp
@@ -1252,6 +1271,8 @@ fun InShotCenterTimeline(
                 showEffectLanes && !isRecordMode ->
                     (TextTimelineConstants.TEXT_TRACK_HEIGHT_DP + TextTimelineConstants.TEXT_TRACK_SPACING_DP).dp
                 showPipLanes && !isRecordMode ->
+                    (TextTimelineConstants.TEXT_TRACK_HEIGHT_DP + TextTimelineConstants.TEXT_TRACK_SPACING_DP).dp
+                showKeyframeLanes && !isRecordMode ->
                     (TextTimelineConstants.TEXT_TRACK_HEIGHT_DP + TextTimelineConstants.TEXT_TRACK_SPACING_DP).dp
                 showAudioLanes && !isRecordMode && visibleAudioRows > 0 ->
                     (visibleAudioRows * (AudioTimelineConstants.AUDIO_TRACK_HEIGHT_DP + AudioTimelineConstants.AUDIO_TRACK_SPACING_DP)).dp
