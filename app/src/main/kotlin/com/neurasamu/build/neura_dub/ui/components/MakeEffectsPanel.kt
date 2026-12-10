@@ -294,7 +294,7 @@ fun MakeEffectsBottomSheetContent(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "AI ZERO-TOUCH WORKFLOW (v3)",
+                    text = "AI ZERO-TOUCH WORKFLOW (v4)",
                     color = StudioCyan,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.ExtraBold,

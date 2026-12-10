@@ -50,7 +50,8 @@ data class EffectsComboAnim(
     val phase: String = "combo",
     val startMs: Long = 0L,
     val durationMs: Long = 500L,
-    val intensity: Float = 0.65f
+    val intensity: Float = 0.65f,
+    val clipIndex: Int = -1
 )
 
 @Serializable
@@ -67,7 +68,8 @@ data class EffectsVisualItem(
     val xAmp: Float = 1.0f,
     val yAmp: Float = 1.0f,
     val sliceSize: Float = 1.0f,
-    val rgbOffset: Float = 1.0f
+    val rgbOffset: Float = 1.0f,
+    val clipIndex: Int = -1
 )
 
 @Serializable
@@ -76,7 +78,8 @@ data class EffectsTransitionItem(
     val type: String = "cross_dissolve",
     val atMs: Long = 0L,
     val durationMs: Long = 350L,
-    val intensity: Float = 0.8f
+    val intensity: Float = 0.8f,
+    val clipIndex: Int = -1
 )
 
 @Serializable
@@ -239,7 +242,11 @@ data class EffectsAdjustmentLayer(
     val clarity: Float = 0f,
     val vignette: Float = 0f,
     val fade: Float = 0f,
-    val grain: Float = 0f
+    val grain: Float = 0f,
+    val hueShift: Float = 0f,
+    val shadowColorHex: Long = 0x00000000,
+    val highlightColorHex: Long = 0x00000000,
+    val splitToneStrength: Float = 0f
 )
 
 @Serializable
@@ -272,7 +279,10 @@ data class EffectsOverlayLayer(
     val rotationDeg: Float = 0f,
     val speed: Float = 1.0f,
     val colorHex: Long = 0xFFFFFFFF,
-    val syncToBeats: Boolean = false
+    val syncToBeats: Boolean = false,
+    val widthFrac: Float = 0f,
+    val heightFrac: Float = 0f,
+    val cornerRadius: Float = 0f
 )
 
 @Serializable
@@ -354,7 +364,15 @@ data class EffectsCanvasOps(
     val hasPanY: Boolean = false,
     val panY: Float = 0f,
     val hasFlipHorizontal: Boolean = false,
-    val flipHorizontal: Boolean = false
+    val flipHorizontal: Boolean = false,
+    val hasBgGradientEnd: Boolean = false,
+    val bgGradientEndHex: Long = 0xFF000000,
+    val hasCrop: Boolean = false,
+    val cropLeft: Float = 0f,
+    val cropTop: Float = 0f,
+    val cropRight: Float = 1f,
+    val cropBottom: Float = 1f,
+    val cropAspectPreset: String = "free"
 )
 
 @Serializable
@@ -376,8 +394,9 @@ data class EffectsAudioOp(
 
 @Serializable
 data class MakeEffectsSpec(
-    val schemaVersion: Int = 3,
+    val schemaVersion: Int = 4,
     val mode: String = "replace",
+    val resetTimeline: Boolean = false,
     val deleteIds: List<String> = emptyList(),
     val name: String = "Custom AI Effect",
     val smoothSlowMo: Boolean = false,

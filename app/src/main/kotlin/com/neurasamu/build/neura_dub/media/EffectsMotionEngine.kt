@@ -72,6 +72,14 @@ data class FrameEffectEval(
     val adjShadow: Float = 0f,
     val adjVignette: Float = 0f,
     val adjSharpen: Float = 0f,
+    val hueShift: Float = 0f,
+    val splitToneStrength: Float = 0f,
+    val shadowTintR: Float = 0f,
+    val shadowTintG: Float = 0f,
+    val shadowTintB: Float = 0f,
+    val highlightTintR: Float = 0f,
+    val highlightTintG: Float = 0f,
+    val highlightTintB: Float = 0f,
     val hasAdjLayer: Boolean = false,
     val timeSec: Float = 0f
 ) {
@@ -82,7 +90,7 @@ data class FrameEffectEval(
             toonShade > 0.004f || bloom > 0.004f || vhs > 0.004f ||
             ripple > 0.004f || fade > 0.004f || grain > 0.004f ||
             abs(tint) > 0.004f || bgBlur > 0.004f || darkSpotlight > 0.004f ||
-            neonOutline > 0.004f || subjectGlow > 0.004f || hasAdjLayer
+            neonOutline > 0.004f || subjectGlow > 0.004f || abs(hueShift) > 0.004f || splitToneStrength > 0.004f || hasAdjLayer
 
     fun hasOverlayFx(): Boolean =
         flashAlpha > 0.004f || lightLeak > 0.004f || lensFlare > 0.004f ||
@@ -512,6 +520,14 @@ object EffectsMotionEngine {
         var adjVignette = 0f
         var adjSharpen = 0f
         var hasAdjLayer = false
+        var hueShift = 0f
+        var splitToneStrength = 0f
+        var shadowTintR = 0f
+        var shadowTintG = 0f
+        var shadowTintB = 0f
+        var highlightTintR = 0f
+        var highlightTintG = 0f
+        var highlightTintB = 0f
 
         for (al in plan.adjustmentLayers) {
             if (timeMs in al.startMs..(al.startMs + al.durationMs)) {
@@ -536,6 +552,25 @@ object EffectsMotionEngine {
                     fade = maxOf(fade, al.fade * op)
                     grain = maxOf(grain, al.grain * op)
                     tint += al.tint * op
+                    hueShift += al.hueShift * op
+                    val stStr = al.splitToneStrength.coerceIn(0f, 1f) * op
+                    if (stStr > 0.005f) {
+                        if (stStr >= splitToneStrength) {
+                            splitToneStrength = stStr
+                            if (al.shadowColorHex != 0L) {
+                                val sc = al.shadowColorHex.toInt()
+                                shadowTintR = android.graphics.Color.red(sc) / 255f
+                                shadowTintG = android.graphics.Color.green(sc) / 255f
+                                shadowTintB = android.graphics.Color.blue(sc) / 255f
+                            }
+                            if (al.highlightColorHex != 0L) {
+                                val hc = al.highlightColorHex.toInt()
+                                highlightTintR = android.graphics.Color.red(hc) / 255f
+                                highlightTintG = android.graphics.Color.green(hc) / 255f
+                                highlightTintB = android.graphics.Color.blue(hc) / 255f
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -616,6 +651,14 @@ object EffectsMotionEngine {
             adjShadow = adjShadow.coerceIn(-1f, 1f),
             adjVignette = adjVignette.coerceIn(0f, 1f),
             adjSharpen = adjSharpen.coerceIn(0f, 1f),
+            hueShift = hueShift.coerceIn(-1f, 1f),
+            splitToneStrength = splitToneStrength.coerceIn(0f, 1f),
+            shadowTintR = shadowTintR,
+            shadowTintG = shadowTintG,
+            shadowTintB = shadowTintB,
+            highlightTintR = highlightTintR,
+            highlightTintG = highlightTintG,
+            highlightTintB = highlightTintB,
             hasAdjLayer = hasAdjLayer,
             timeSec = tSec
         )
@@ -934,6 +977,10 @@ object EffectsMotionEngine {
         uniform float uNeonOutline;
         uniform float3 uNeonColor;
         uniform float uSubjectGlow;
+        uniform float uHueShift;
+        uniform float uSplitTone;
+        uniform float3 uShadowTint;
+        uniform float3 uHighlightTint;
 
         float hash12(float2 p) {
             float3 p3 = fract(float3(p.xyx) * 0.1031);
@@ -1126,6 +1173,25 @@ object EffectsMotionEngine {
                 rgb.g = clamp(rgb.g - uTint * 0.14, 0.0, 1.0);
                 rgb.r = clamp(rgb.r + uTint * 0.07, 0.0, 1.0);
                 rgb.b = clamp(rgb.b + uTint * 0.07, 0.0, 1.0);
+            }
+            if (abs(uHueShift) > 0.005) {
+                float hAng = uHueShift * 3.14159265;
+                float cH = cos(hAng);
+                float sH = sin(hAng);
+                float3 k = float3(0.57735, 0.57735, 0.57735);
+                rgb = clamp(rgb * cH + cross(k, rgb) * sH + k * dot(k, rgb) * (1.0 - cH), 0.0, 1.0);
+            }
+            if (uSplitTone > 0.005) {
+                float lumST = dot(rgb, float3(0.2126, 0.7152, 0.0722));
+                float shW = (1.0 - smoothstep(0.08, 0.58, lumST)) * uSplitTone * 0.55;
+                float hiW = smoothstep(0.42, 0.92, lumST) * uSplitTone * 0.55;
+                if (dot(uShadowTint, float3(1.0)) > 0.01) {
+                    rgb = mix(rgb, rgb * (float3(0.55) + uShadowTint * 0.90) + uShadowTint * 0.18, shW);
+                }
+                if (dot(uHighlightTint, float3(1.0)) > 0.01) {
+                    rgb = mix(rgb, rgb * (float3(0.55) + uHighlightTint * 0.90) + uHighlightTint * 0.18, hiW);
+                }
+                rgb = clamp(rgb, 0.0, 1.0);
             }
             float luma1 = dot(rgb, float3(0.2126, 0.7152, 0.0722));
             rgb = clamp(mix(float3(luma1), rgb, uSaturation), 0.0, 1.0);

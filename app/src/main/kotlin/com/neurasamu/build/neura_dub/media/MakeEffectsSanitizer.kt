@@ -1,5 +1,6 @@
 package com.neurasamu.build.neura_dub.media
 
+import com.neurasamu.build.neura_dub.media.contract.StudioContractRegistry
 import com.neurasamu.build.neura_dub.model.EffectsAudioFxSpec
 import com.neurasamu.build.neura_dub.model.EffectsBeatSyncSpec
 import com.neurasamu.build.neura_dub.model.EffectsCameraKeyframe
@@ -68,21 +69,21 @@ object MakeEffectsSanitizer {
     private val VALID_SELECTIVE_MODES = setOf("none", "bw", "bw_red", "bw_blue", "bw_gold")
 
     private val VALID_TIMELINE_OPS = setOf(
-        "set_photo_duration", "apply_all_photo_duration", "trim_clip", "split_at_ms",
+        "reset_timeline", "set_photo_duration", "apply_all_photo_duration", "trim_clip", "split_at_ms",
         "delete_clip_index", "delete_range_ms", "duplicate_clip_index", "reorder_clips", "set_clip_speed",
         "set_clip_transition", "apply_all_transitions", "set_clip_volume"
     )
 
     private val VALID_AUDIO_OPS = setOf(
         "split_audio_at_ms", "trim_audio", "delete_audio_range", "shift_audio_start_ms",
-        "set_audio_volume", "set_audio_speed", "sync_video_to_audio_duration"
+        "set_audio_volume", "set_audio_speed", "duplicate_audio", "delete_audio_index", "sync_video_to_audio_duration"
     )
 
     private val VALID_CANVAS_RATIOS = setOf(
         "16:9", "9:16", "1:1", "4:5", "3:4", "4:3", "2:3", "3:2", "2.35:1", "2:1", "1:2", "original", "fit"
     )
 
-    private val VALID_CANVAS_BG_MODES = setOf("solid_color", "blur", "black")
+    private val VALID_CANVAS_BG_MODES = setOf("solid_color", "gradient", "blur", "black", "image")
     private val VALID_CANVAS_FIT_MODES = setOf("fit", "fill", "crop")
 
     /**
@@ -193,10 +194,15 @@ object MakeEffectsSanitizer {
         val root = unwrapRootObject(rawRoot)
 
         val warnings = mutableListOf<String>()
-        val schemaVer = root.intAny("schema_version", "schemaVersion") ?: 2
-        if (schemaVer > 3) {
-            warnings += "Newer schema v$schemaVer adapted to v3 engine."
+        val unknownTopKeys = StudioContractRegistry.findUnknownTopLevelKeys(root.keys)
+        for (uk in unknownTopKeys.take(8)) {
+            warnings += "Unknown top-level key ignored: '$uk'"
         }
+        val schemaVer = root.intAny("schema_version", "schemaVersion") ?: 4
+        if (schemaVer > StudioContractRegistry.SCHEMA_VERSION) {
+            warnings += "Newer schema v$schemaVer adapted to v${StudioContractRegistry.SCHEMA_VERSION} engine."
+        }
+        val resetTimeline = root.boolAny("reset_timeline", "resetTimeline") ?: false
         val name = root.strAny("name", "title", "preset_name")?.take(48)?.ifBlank { "Custom AI Effect" }
             ?: "Custom AI Effect"
         val rawMode = normalizeToken(root.strAny("mode", "apply_mode", "applyMode") ?: "replace")
@@ -225,6 +231,8 @@ object MakeEffectsSanitizer {
             val rawBg = normalizeToken(canvasObj.strAny("background_fill", "bg_mode", "bgMode", "background", "bg_fill") ?: "")
             val normBg = when (rawBg) {
                 "solid", "color", "solid_color", "green_screen", "chroma" -> "solid_color"
+                "gradient", "grad", "linear_gradient" -> "gradient"
+                "image", "photo", "picture" -> "image"
                 "blur", "blurred", "blur_bg" -> "blur"
                 "black", "none", "default" -> "black"
                 else -> if (rawBg in VALID_CANVAS_BG_MODES) rawBg else ""
@@ -238,10 +246,18 @@ object MakeEffectsSanitizer {
             val parsedPanX = canvasObj.floatAny("pan_x", "canvas_pan_x", "x")?.coerceIn(-1.2f, 1.2f)
             val parsedPanY = canvasObj.floatAny("pan_y", "canvas_pan_y", "y")?.coerceIn(-1.2f, 1.2f)
             val parsedFlip = canvasObj.boolAny("flip_horizontal", "flip_h", "mirror", "flipHorizontal")
+            val parsedBgGradEnd = parseColorHex(canvasObj.strAny("bg_gradient_end", "gradient_end", "bgGradientEnd", "bg_color_end"))
+            val cropObj = canvasObj.objAny("crop", "crop_box", "cropBox")
+            val cLeft = (cropObj?.floatAny("left", "x1") ?: canvasObj.floatAny("crop_left", "cropLeft"))?.coerceIn(0f, 0.92f)
+            val cTop = (cropObj?.floatAny("top", "y1") ?: canvasObj.floatAny("crop_top", "cropTop"))?.coerceIn(0f, 0.92f)
+            val cRight = (cropObj?.floatAny("right", "x2") ?: canvasObj.floatAny("crop_right", "cropRight"))?.coerceIn(0.08f, 1f)
+            val cBottom = (cropObj?.floatAny("bottom", "y2") ?: canvasObj.floatAny("crop_bottom", "cropBottom"))?.coerceIn(0.08f, 1f)
+            val hasCrop = (cLeft != null || cTop != null || cRight != null || cBottom != null)
+            val cropPreset = normalizeToken(cropObj?.strAny("preset", "aspect_preset") ?: canvasObj.strAny("crop_preset", "cropAspectPreset") ?: "free")
             EffectsCanvasOps(
                 enabled = normAr.isNotEmpty() || effectiveBgMode.isNotEmpty() || parsedBgHex != null ||
                     normFit.isNotEmpty() || parsedRot != null || parsedZoom != null ||
-                    parsedPanX != null || parsedPanY != null || parsedFlip != null,
+                    parsedPanX != null || parsedPanY != null || parsedFlip != null || parsedBgGradEnd != null || hasCrop,
                 aspectRatio = normAr,
                 bgMode = effectiveBgMode,
                 bgColorHex = parsedBgHex ?: if (rawBg == "green_screen" || rawBg == "chroma") 0xFF00FF00 else 0xFF000000,
@@ -256,7 +272,15 @@ object MakeEffectsSanitizer {
                 hasPanY = parsedPanY != null,
                 panY = parsedPanY ?: 0f,
                 hasFlipHorizontal = parsedFlip != null,
-                flipHorizontal = parsedFlip ?: false
+                flipHorizontal = parsedFlip ?: false,
+                hasBgGradientEnd = parsedBgGradEnd != null,
+                bgGradientEndHex = parsedBgGradEnd ?: 0xFF000000,
+                hasCrop = hasCrop,
+                cropLeft = cLeft ?: 0f,
+                cropTop = cTop ?: 0f,
+                cropRight = (cRight ?: 1f).coerceAtLeast((cLeft ?: 0f) + 0.06f),
+                cropBottom = (cBottom ?: 1f).coerceAtLeast((cTop ?: 0f) + 0.06f),
+                cropAspectPreset = cropPreset.ifBlank { "free" }
             )
         } else {
             EffectsCanvasOps(enabled = false)
@@ -422,7 +446,8 @@ object MakeEffectsSanitizer {
                 phase = phase,
                 startMs = startMs,
                 durationMs = durMs,
-                intensity = normInt
+                intensity = normInt,
+                clipIndex = (o.intAny("clip_index", "clipIndex") ?: -1).coerceIn(-1, 64)
             )
         }
 
@@ -512,7 +537,8 @@ object MakeEffectsSanitizer {
                 xAmp = xAmp,
                 yAmp = yAmp,
                 sliceSize = sliceSize,
-                rgbOffset = rgbOffset
+                rgbOffset = rgbOffset,
+                clipIndex = (o.intAny("clip_index", "clipIndex") ?: -1).coerceIn(-1, 64)
             )
         }
 
@@ -535,6 +561,8 @@ object MakeEffectsSanitizer {
             val normInt = if (rawInt > 1.5f) (rawInt / 100f).coerceIn(0.1f, 1f) else rawInt.coerceIn(0.1f, 1f)
             val trId = o.strAny("id")?.take(48)?.ifBlank { null } ?: "tr_${transitions.size}"
             transitions += EffectsTransitionItem(
+                id = trId,type = rawType, atMs = atMs, durationMs = durMs, intensity = normInt,
+                id = trId,type = rawType, atMs = atMs, durationMs = durMs, intensity = normInt    clipIndex = (o.intAny("clip_index", "clipIndex") ?: -1).coerceIn(-1, 64)
                 id = trId,type = rawType, atMs = atMs, durationMs = durMs, intensity = normInt)
         }
 
@@ -800,7 +828,11 @@ object MakeEffectsSanitizer {
                 clarity = (o.floatAny("clarity") ?: 0f).coerceIn(0f, 1f),
                 vignette = (o.floatAny("vignette") ?: 0f).coerceIn(0f, 1f),
                 fade = (o.floatAny("fade") ?: 0f).coerceIn(0f, 1f),
-                grain = (o.floatAny("grain") ?: 0f).coerceIn(0f, 1f)
+                grain = (o.floatAny("grain") ?: 0f).coerceIn(0f, 1f),
+                hueShift = (o.floatAny("hue_shift", "hueShift", "hue") ?: 0f).coerceIn(-1f, 1f),
+                shadowColorHex = parseColorHex(o.strAny("shadow_color", "shadowColor", "shadow_tint", "shadows_color")) ?: 0x00000000,
+                highlightColorHex = parseColorHex(o.strAny("highlight_color", "highlightColor", "highlight_tint", "highlights_color")) ?: 0x00000000,
+                splitToneStrength = (o.floatAny("split_tone_strength", "splitToneStrength", "split_tone", "toning_strength") ?: if (o.strAny("shadow_color", "shadowColor", "highlight_color", "highlightColor") != null) 0.75f else 0f).coerceIn(0f, 1f)
             )
         }
 
@@ -863,7 +895,10 @@ object MakeEffectsSanitizer {
                 rotationDeg = (o.floatAny("rotation", "rotation_deg", "rotationDeg") ?: 0f).coerceIn(-180f, 180f),
                 speed = (o.floatAny("speed") ?: 1.0f).coerceIn(0.1f, 4.0f),
                 colorHex = parseColorHex(o.strAny("color", "color_hex", "colorHex")) ?: 0xFFFFFFFF,
-                syncToBeats = syncBeats
+                syncToBeats = syncBeats,
+                widthFrac = (o.floatAny("width", "w", "width_frac", "widthFrac") ?: 0f).coerceIn(0f, 1.2f),
+                heightFrac = (o.floatAny("height", "h", "height_frac", "heightFrac") ?: 0f).coerceIn(0f, 1.2f),
+                cornerRadius = (o.floatAny("corner_radius", "cornerRadius", "radius") ?: 0f).coerceIn(0f, 0.5f)
             )
         }
 
@@ -899,8 +934,16 @@ object MakeEffectsSanitizer {
                 "circle", "oval", "ellipse", "radial" -> "circle"
                 "rect", "rectangle", "box", "frame" -> "rect"
                 "linear", "line", "half", "wipe" -> "linear"
-                "split", "bars", "cinematic_bars", "letterbox", "mirror_split" -> "split"
-                else -> "circle"
+                "split", "mirror", "bars", "cinematic_bars", "letterbox", "mirror_split" -> "split"
+                "heart" -> "heart"
+                "pill", "rounded_rect", "capsule" -> "pill"
+                "teardrop", "drop" -> "teardrop"
+                "triangle", "tri" -> "triangle"
+                "star" -> "star"
+                else -> {
+                    warnings += "Unknown mask shape '$rawShape' mapped to circle."
+                    "circle"
+                }
             }
             val st = (o.longAny("start_ms", "startMs", "at_ms") ?: 0L).coerceIn(0L, 3_600_000L)
             val endOpt = o.longAny("end_ms", "endMs")
@@ -967,6 +1010,7 @@ object MakeEffectsSanitizer {
         val spec = MakeEffectsSpec(
             schemaVersion = schemaVer,
             mode = applyMode,
+            resetTimeline = resetTimeline,
             deleteIds = deleteIds,
             name = name,
             smoothSlowMo = autoSmoothSlowMo,
@@ -1074,6 +1118,7 @@ object MakeEffectsSanitizer {
     private fun resolveTimelineOp(raw: String): String? {
         if (raw in VALID_TIMELINE_OPS) return raw
         return when {
+            raw in setOf("reset", "reset_clips", "clear_cuts", "restore_timeline") -> "reset_timeline"
             raw in setOf("extend_photo", "photo_duration", "set_duration", "resize_photo", "stretch_photo", "set_clip_duration") -> "set_photo_duration"
             raw in setOf("set_all_photo_duration", "all_photo_duration", "all_photos_duration") -> "apply_all_photo_duration"
             raw in setOf("trim", "crop_time", "trim_video") -> "trim_clip"
@@ -1099,6 +1144,8 @@ object MakeEffectsSanitizer {
             raw in setOf("shift_audio", "move_audio", "offset_audio", "delay_audio", "set_audio_start_ms") -> "shift_audio_start_ms"
             raw in setOf("audio_volume", "volume", "mute_audio", "gain") -> "set_audio_volume"
             raw in setOf("audio_speed", "speed") -> "set_audio_speed"
+            raw in setOf("duplicate_audio_clip", "copy_audio", "clone_audio") -> "duplicate_audio"
+            raw in setOf("delete_audio", "remove_audio", "delete_audio_clip", "remove_audio_index") -> "delete_audio_index"
             raw in setOf("sync_to_audio", "match_audio_duration", "extend_to_audio", "fit_video_to_audio", "match_voiceover") -> "sync_video_to_audio_duration"
             else -> null
         }
@@ -1168,6 +1215,7 @@ object MakeEffectsSanitizer {
             raw in setOf("gradient", "color_wash", "tint_wash") -> "gradient_wash"
             raw in setOf("fog", "mist", "haze", "clouds", "steam") -> "smoke"
             raw in setOf("dark_vignette", "pulse_vignette") -> "vignette_pulse"
+            raw in setOf("rect_flash", "flash_box", "box_flash", "corner_box", "corner_flash") -> "corner_flash_box"
             else -> null
         }
     }

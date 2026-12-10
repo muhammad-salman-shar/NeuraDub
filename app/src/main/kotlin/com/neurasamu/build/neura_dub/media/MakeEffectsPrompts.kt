@@ -1,5 +1,6 @@
 package com.neurasamu.build.neura_dub.media
 
+import com.neurasamu.build.neura_dub.media.contract.StudioContractRegistry
 import java.util.Locale
 
 data class EffectPromptCard(
@@ -64,7 +65,7 @@ object MakeEffectsPrompts {
         EffectPromptCard(
             id = "custom_cloner",
             title = "Custom Reference Cloner",
-            styleDirection = "Clone the user's exact reference edit, CapCut template, or anime/dubbing style with surgical precision using NeuraDub v3 JSON — translating only the canvas_ops, timeline_ops, audio_ops, bezier speed/camera graphs, per-clip adjustment_layers, masks, blend-mode overlays, cutouts, depth text, muffled audio sweeps, and SFX that genuinely appear in the reference."
+            styleDirection = "Clone the user's exact reference edit, CapCut template, or anime/dubbing style with surgical precision using NeuraDub v4 JSON — translating only the canvas_ops, timeline_ops, audio_ops, bezier speed/camera graphs, per-clip adjustment_layers, masks, blend-mode overlays, cutouts, depth text, muffled audio sweeps, and SFX that genuinely appear in the reference."
         )
     )
 
@@ -74,6 +75,33 @@ object MakeEffectsPrompts {
     }
 
     fun buildMasterPrompt(
+        card: EffectPromptCard,
+        videoDurationMs: Long = 15_000L,
+        videoWidth: Int = 1080,
+        videoHeight: Int = 1920,
+        clipCount: Int = 1,
+        clipSummary: String = "",
+        canvasSummary: String = "",
+        audioSummary: String = "",
+        safeZoneSummary: String = "",
+        beatSummary: String = ""
+    ): String {
+        val base = buildMasterPromptCore(
+            card = card,
+            videoDurationMs = videoDurationMs,
+            videoWidth = videoWidth,
+            videoHeight = videoHeight,
+            clipCount = clipCount,
+            clipSummary = clipSummary,
+            canvasSummary = canvasSummary,
+            audioSummary = audioSummary,
+            safeZoneSummary = safeZoneSummary,
+            beatSummary = beatSummary
+        )
+        return base + "\n\n" + StudioContractRegistry.buildAutoContractAddendum()
+    }
+
+    private fun buildMasterPromptCore(
         card: EffectPromptCard,
         videoDurationMs: Long = 15_000L,
         videoWidth: Int = 1080,
@@ -383,7 +411,7 @@ LIVE REAL-TIME PROJECT CONTEXT:
 - Active Canvas: $orientation
 - Clip Count: $clipCount
 ${clipLine}${audioLine}${safeLine}${beatLine}
-After giving this Blueprint, tell the user: 'Ready for Stage 2 — copy Prompt 2 to generate the NeuraDub v3 JSON edit.'""".trimIndent()
+After giving this Blueprint, tell the user: 'Ready for Stage 2 — copy Prompt 2 to generate the NeuraDub v4 JSON edit.'""".trimIndent()
     }
 
     fun buildStage2JsonPrompt(

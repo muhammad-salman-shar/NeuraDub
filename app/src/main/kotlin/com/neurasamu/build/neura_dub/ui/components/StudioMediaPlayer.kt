@@ -683,6 +683,10 @@ fun StudioVideoSurfacePlayer(
                                 setFloatUniform("uNeonOutline", fxEval.neonOutline)
                                 setFloatUniform("uNeonColor", fxEval.neonR, fxEval.neonG, fxEval.neonB)
                                 setFloatUniform("uSubjectGlow", fxEval.subjectGlow)
+                                setFloatUniform("uHueShift", fxEval.hueShift)
+                                setFloatUniform("uSplitTone", fxEval.splitToneStrength)
+                                setFloatUniform("uShadowTint", fxEval.shadowTintR, fxEval.shadowTintG, fxEval.shadowTintB)
+                                setFloatUniform("uHighlightTint", fxEval.highlightTintR, fxEval.highlightTintG, fxEval.highlightTintB)
                             }
                             RenderEffect.createRuntimeShaderEffect(proSh, "content")
                         } else null

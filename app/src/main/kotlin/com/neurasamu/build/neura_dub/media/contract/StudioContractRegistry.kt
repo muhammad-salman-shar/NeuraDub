@@ -1,0 +1,93 @@
+package com.neurasamu.build.neura_dub.media.contract
+
+/**
+ * Single-Source Capability Registry for SaMuDub AI/JSON Engine (Contract v4).
+ * Both MakeEffectsSanitizer (unknown-key validation) and MakeEffectsPrompts (auto-generated AI spec)
+ * read from this registry so the engine and AI prompt never drift apart.
+ */
+object StudioContractRegistry {
+
+    const val SCHEMA_VERSION = 4
+
+    val KNOWN_TOP_LEVEL_KEYS = setOf(
+        "schema_version", "schemaversion",
+        "mode", "apply_mode", "applymode",
+        "reset_timeline", "resettimeline",
+        "delete_ids", "deleteids", "remove_ids", "removeids",
+        "name", "title", "preset_name", "description", "notes", "comment",
+        "smooth_slow_mo", "smoothslowmo", "optical_flow", "smooth_slowmo",
+        "canvas_ops", "canvasops", "canvas",
+        "timeline_ops", "timelineops", "timeline",
+        "audio_ops", "audioops", "voiceover_ops",
+        "cuts", "speed_ramps", "speedramps", "velocity",
+        "freeze_frames", "freezeframes", "reverse",
+        "camera_keyframes", "camerakeyframes", "keyframes",
+        "combo_animations", "animations", "comboanimations",
+        "visual_effects", "visualeffects", "effects", "vfx",
+        "transitions",
+        "color_grade", "colorgrade", "color", "adjust",
+        "adjustment_layers", "adjustmentlayers", "color_layers", "colorlayers",
+        "beat_sync", "beatsync",
+        "subject_fx", "subjectfx",
+        "subject_fx_layers", "subjectfxlayers",
+        "collage_layers", "collagelayers", "collage", "pip_cards",
+        "cutout_reveals", "cutouts", "subject_cutouts", "cutoutreveals",
+        "motion_graphics", "motiongraphics", "graphics",
+        "overlay_layers", "overlaylayers", "overlays",
+        "sfx_layers", "sfx", "sfx_tracks", "sound_effects", "sfxlayers",
+        "mask_layers", "masks", "masklayers",
+        "audio_automations", "audioautomations", "audio_automation", "audio_sweeps", "sweeps",
+        "kinetic_texts", "kinetictexts", "texts", "captions", "subtitles",
+        "audio_fx", "audiofx", "audio"
+    )
+
+    val TIMELINE_OPS = listOf(
+        "reset_timeline",
+        "set_photo_duration", "apply_all_photo_duration",
+        "trim_clip", "split_at_ms", "delete_clip_index", "delete_range_ms",
+        "duplicate_clip_index", "reorder_clips", "set_clip_speed",
+        "set_clip_transition", "apply_all_transitions", "set_clip_volume"
+    )
+
+    val AUDIO_OPS = listOf(
+        "split_audio_at_ms", "trim_audio", "delete_audio_range",
+        "shift_audio_start_ms", "set_audio_volume", "set_audio_speed",
+        "duplicate_audio", "delete_audio_index", "sync_video_to_audio_duration"
+    )
+
+    val MASK_SHAPES = listOf(
+        "circle", "rect", "linear", "split",
+        "heart", "pill", "teardrop", "triangle", "star"
+    )
+
+    val OVERLAY_TYPES = listOf(
+        "smoke", "film_burn", "anime_speedlines", "paper_tear",
+        "flash_flare", "red_eye_flare", "light_leak_gold", "light_leak_crimson",
+        "bokeh_orbs", "vignette_pulse", "solid_color", "gradient_wash",
+        "corner_flash_box"
+    )
+
+    val CANVAS_BG_MODES = listOf("black", "solid_color", "gradient", "blur", "image")
+
+    fun findUnknownTopLevelKeys(keys: Set<String>): List<String> {
+        return keys.filter { k -> k.trim().lowercase() !in KNOWN_TOP_LEVEL_KEYS }.sorted()
+    }
+
+    /**
+     * Auto-generated v4 contract block appended directly to Master AI Prompts.
+     */
+    fun buildAutoContractAddendum(): String = """
+=== SAMUDUB ENGINE v$SCHEMA_VERSION AUTO-GENERATED CAPABILITIES (STRICT CONTRACT) ===
+- Multi-Pass Recommended: For complex edits, split into passes with "mode": "merge" (Pass 1: structure/cuts, Pass 2: color/grade, Pass 3: VFX/motion, Pass 4: audio/text) so output never truncates.
+- Idempotent Cuts & Reset: Set "reset_timeline": true (or timeline_op "reset_timeline") to restore the single uncut source clip before applying fresh cuts. Existing boundaries within 150ms are never double-cut.
+- Clip-Linked Binding (ALL Layers): You may pass "clip_index": N (0-based) inside visual_effects, combo_animations, transitions, adjustment_layers, overlay_layers, subject_fx_layers, and mask_layers so effects stay locked to that clip even after duplicate/reorder.
+- Cinematic Split-Toning in adjustment_layers: Supports exposure, brightness, contrast, highlights, shadows, saturation, vibrance, temperature, tint, hue_shift (-1..1), shadow_color ("#00B4D8"), highlight_color ("#FF4D8D"), split_tone_strength (0..1), sharpen, clarity, vignette, fade, grain, selective_color ("none"|"bw"|"bw_red"|"bw_blue"|"bw_gold").
+- Corner Flash Box in overlay_layers: Use "type": "corner_flash_box" with independent "x" (0..1), "y" (0..1), "width" (0.05..1), "height" (0.05..1), "corner_radius" (0..0.5), "color" ("#FFFFFF"), "blend_mode" ("add"|"screen"|"normal").
+- Canvas Ops v4: Supports aspect_ratio, fit_mode ("fit"|"fill"), bg_mode (${CANVAS_BG_MODES.joinToString("|")}), bg_color, bg_gradient_end, zoom, pan_x, pan_y, rotation_deg, flip_horizontal, and crop { "left": 0..1, "top": 0..1, "right": 0..1, "bottom": 0..1 }.
+- Timeline Ops: ${TIMELINE_OPS.joinToString(", ")}.
+- Audio Ops: ${AUDIO_OPS.joinToString(", ")}.
+- Mask Shapes (9): ${MASK_SHAPES.joinToString(", ")}.
+- Overlay Types: ${OVERLAY_TYPES.joinToString(", ")}.
+- Unknown top-level JSON keys trigger explicit warnings — use ONLY keys from this contract!
+""".trimIndent()
+}

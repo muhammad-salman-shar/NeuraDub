@@ -1703,6 +1703,10 @@ object StudioExportEngine {
                 uniform float uNeonOutline;
                 uniform vec3 uNeonColor;
                 uniform float uSubjectGlow;
+                uniform float uHueShift;
+                uniform float uSplitTone;
+                uniform vec3 uShadowTint;
+                uniform vec3 uHighlightTint;
 
                 float hash12(vec2 p) {
                     vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -1901,6 +1905,25 @@ object StudioExportEngine {
                         rgb.g -= uTint * 0.14;
                         rgb.r += uTint * 0.07;
                         rgb.b += uTint * 0.07;
+                        rgb = clamp(rgb, 0.0, 1.0);
+                    }
+                    if (abs(uHueShift) > 0.005) {
+                        float hAng = uHueShift * 3.14159265;
+                        float cH = cos(hAng);
+                        float sH = sin(hAng);
+                        vec3 k = vec3(0.57735, 0.57735, 0.57735);
+                        rgb = clamp(rgb * cH + cross(k, rgb) * sH + k * dot(k, rgb) * (1.0 - cH), 0.0, 1.0);
+                    }
+                    if (uSplitTone > 0.005) {
+                        float lumST = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
+                        float shW = (1.0 - smoothstep(0.08, 0.58, lumST)) * uSplitTone * 0.55;
+                        float hiW = smoothstep(0.42, 0.92, lumST) * uSplitTone * 0.55;
+                        if (dot(uShadowTint, vec3(1.0)) > 0.01) {
+                            rgb = mix(rgb, rgb * (vec3(0.55) + uShadowTint * 0.90) + uShadowTint * 0.18, shW);
+                        }
+                        if (dot(uHighlightTint, vec3(1.0)) > 0.01) {
+                            rgb = mix(rgb, rgb * (vec3(0.55) + uHighlightTint * 0.90) + uHighlightTint * 0.18, hiW);
+                        }
                         rgb = clamp(rgb, 0.0, 1.0);
                     }
 
@@ -2313,6 +2336,10 @@ object StudioExportEngine {
             GLES20.glUniform1f(GLES20.glGetUniformLocation(activeProg, "uNeonOutline"), fx.neonOutline)
             GLES20.glUniform3f(GLES20.glGetUniformLocation(activeProg, "uNeonColor"), fx.neonR, fx.neonG, fx.neonB)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(activeProg, "uSubjectGlow"), fx.subjectGlow)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(activeProg, "uHueShift"), fx.hueShift)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(activeProg, "uSplitTone"), fx.splitToneStrength)
+            GLES20.glUniform3f(GLES20.glGetUniformLocation(activeProg, "uShadowTint"), fx.shadowTintR, fx.shadowTintG, fx.shadowTintB)
+            GLES20.glUniform3f(GLES20.glGetUniformLocation(activeProg, "uHighlightTint"), fx.highlightTintR, fx.highlightTintG, fx.highlightTintB)
 
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
             if (isPhotoFrame && photoBitmap != null) {

@@ -103,18 +103,43 @@ object MakeEffectsCompiler {
                 nextFlip = co.flipHorizontal
                 appliedCanvasOps = true
             }
+            var nextBgGradEnd = next.canvasBgGradientEndHex
+            if (co.hasBgGradientEnd) {
+                nextBgGradEnd = co.bgGradientEndHex
+                if (nextBgMode != "gradient") nextBgMode = "gradient"
+                appliedCanvasOps = true
+            }
+            var nextCL = next.cropLeft
+            var nextCT = next.cropTop
+            var nextCR = next.cropRight
+            var nextCB = next.cropBottom
+            var nextCP = next.cropAspectPreset
+            if (co.hasCrop) {
+                nextCL = co.cropLeft.coerceIn(0f, 0.92f)
+                nextCT = co.cropTop.coerceIn(0f, 0.92f)
+                nextCR = co.cropRight.coerceIn((nextCL + 0.06f).coerceAtMost(1f), 1f)
+                nextCB = co.cropBottom.coerceIn((nextCT + 0.06f).coerceAtMost(1f), 1f)
+                nextCP = co.cropAspectPreset
+                appliedCanvasOps = true
+            }
             if (appliedCanvasOps) {
                 next = next.copy(
                     aspectRatio = nextAr,
                     canvasPresetId = nextPreset,
                     canvasBgMode = nextBgMode,
                     canvasBgColorHex = nextBgColor,
+                    canvasBgGradientEndHex = nextBgGradEnd,
                     canvasFitMode = nextFitMode,
                     rotationDeg = nextRot,
                     canvasZoom = nextZoom,
                     canvasPanX = nextPanX,
                     canvasPanY = nextPanY,
-                    flipHorizontal = nextFlip
+                    flipHorizontal = nextFlip,
+                    cropLeft = nextCL,
+                    cropTop = nextCT,
+                    cropRight = nextCR,
+                    cropBottom = nextCB,
+                    cropAspectPreset = nextCP
                 )
             }
         }
@@ -123,10 +148,42 @@ object MakeEffectsCompiler {
         // MODULE 0B: Full-Control Timeline Commander (Runs BEFORE duration lock!)
         // ------------------------------------------------------------------
         var appliedTimelineOps = 0
+        if (spec.resetTimeline && next.videoClips.isNotEmpty()) {
+            val base = next.videoClips.first()
+            next = next.copy(
+                videoClips = listOf(
+                    base.copy(
+                        trimStartRatio = 0f,
+                        trimEndRatio = 1f,
+                        sourceMinRatio = 0f,
+                        sourceMaxRatio = 1f,
+                        speed = 1.0f,
+                        transitionType = "none"
+                    )
+                )
+            )
+            appliedTimelineOps++
+        }
         if (spec.timelineOps.isNotEmpty() && next.videoClips.isNotEmpty()) {
             var clips = next.videoClips.toMutableList()
             for (op in spec.timelineOps) {
                 when (op.op) {
+                    "reset_timeline" -> {
+                        if (clips.isNotEmpty()) {
+                            val base = clips.first()
+                            clips = mutableListOf(
+                                base.copy(
+                                    trimStartRatio = 0f,
+                                    trimEndRatio = 1f,
+                                    sourceMinRatio = 0f,
+                                    sourceMaxRatio = 1f,
+                                    speed = 1.0f,
+                                    transitionType = "none"
+                                )
+                            )
+                            appliedTimelineOps++
+                        }
+                    }
                     "set_photo_duration" -> {
                         if (op.clipIndex in clips.indices && clips[op.clipIndex].isPhoto) {
                             val dur = op.durationMs.coerceIn(100L, 600_000L)
@@ -286,7 +343,14 @@ object MakeEffectsCompiler {
         var appliedCuts = 0
         if (uniqueCuts.isNotEmpty() && next.videoClips.isNotEmpty()) {
             var clips = next.videoClips
+            val existingBounds = mutableListOf<Long>()
+            var bAcc = 0L
+            for (c in clips) {
+                bAcc += c.visibleDurationMs()
+                existingBounds += bAcc
+            }
             for (cutMs in uniqueCuts) {
+                if (existingBounds.any { kotlin.math.abs(it - cutMs) < 150L }) continue
                 val splitAttempt = splitVideoListAtTime(clips, cutMs)
                 if (splitAttempt != null) {
                     clips = splitAttempt
@@ -610,6 +674,27 @@ object MakeEffectsCompiler {
                 layer.copy(startMs = cStart, durationMs = cDur)
             } else layer
         }
+        val boundCombos = expandedCombos.map { cb ->
+            if (cb.clipIndex in clipRanges.indices) {
+                val (cStart, cDur) = clipRanges[cb.clipIndex]
+                val dur = cb.durationMs.coerceIn(120L, cDur.coerceAtLeast(120L))
+                cb.copy(startMs = cStart, durationMs = dur)
+            } else cb
+        }
+        val boundVisuals = expandedVisuals.map { fx ->
+            if (fx.clipIndex in clipRanges.indices) {
+                val (cStart, cDur) = clipRanges[fx.clipIndex]
+                val rel = if (fx.startMs < cDur) fx.startMs else 0L
+                val dur = fx.durationMs.coerceIn(120L, (cDur - rel).coerceAtLeast(120L))
+                fx.copy(startMs = cStart + rel, durationMs = dur)
+            } else fx
+        }
+        val boundTransitions = expandedTransitions.map { tr ->
+            if (tr.clipIndex in clipRanges.indices) {
+                val (cStart, _) = clipRanges[tr.clipIndex]
+                tr.copy(atMs = cStart)
+            } else tr
+        }
         val resolvedSfxLayers = spec.sfxLayers.map { sfx ->
             val targetStart = if (sfx.syncToBeatIndex >= 0 && sfx.syncToBeatIndex in detectedBeatsMs.indices) {
                 detectedBeatsMs[sfx.syncToBeatIndex]
@@ -640,9 +725,9 @@ object MakeEffectsCompiler {
                 speedRamps = if (spec.speedRamps.isNotEmpty()) spec.speedRamps else prevPlan.speedRamps,
                 freezeFrames = if (spec.freezeFrames.isNotEmpty()) spec.freezeFrames else prevPlan.freezeFrames,
                 cameraKeyframes = mergeById(prevPlan.cameraKeyframes, spec.cameraKeyframes) { it.id }.sortedBy { it.timeMs },
-                comboAnimations = mergeById(prevPlan.comboAnimations, expandedCombos) { it.id },
-                visualEffects = mergeById(prevPlan.visualEffects, expandedVisuals) { it.id },
-                transitions = mergeById(prevPlan.transitions, expandedTransitions) { it.id }.sortedBy { it.atMs },
+                comboAnimations = mergeById(prevPlan.comboAnimations, boundCombos) { it.id },
+                visualEffects = mergeById(prevPlan.visualEffects, boundVisuals) { it.id },
+                transitions = mergeById(prevPlan.transitions, boundTransitions) { it.id }.sortedBy { it.atMs },
                 colorGrade = if (spec.colorGrade.enabled) spec.colorGrade else prevPlan.colorGrade,
                 adjustmentLayers = mergeById(prevPlan.adjustmentLayers, resolvedAdjLayers) { it.id },
                 subjectFx = if (spec.subjectFx.enabled) spec.subjectFx else prevPlan.subjectFx,
@@ -664,9 +749,9 @@ object MakeEffectsCompiler {
                 speedRamps = spec.speedRamps,
                 freezeFrames = spec.freezeFrames,
                 cameraKeyframes = spec.cameraKeyframes,
-                comboAnimations = expandedCombos,
-                visualEffects = expandedVisuals,
-                transitions = expandedTransitions,
+                comboAnimations = boundCombos,
+                visualEffects = boundVisuals,
+                transitions = boundTransitions,
                 colorGrade = spec.colorGrade,
                 adjustmentLayers = resolvedAdjLayers,
                 subjectFx = spec.subjectFx,
@@ -835,6 +920,28 @@ object MakeEffectsCompiler {
 
         for (op in ops) {
             when (op.op) {
+                "duplicate_audio" -> {
+                    val idx = findTargetIndices(op).firstOrNull()
+                    if (idx != null && idx in audioClips.indices && audioClips.size < 40) {
+                        val orig = audioClips[idx]
+                        val copyStart = if (op.atMs > 0L) op.atMs else orig.endMs()
+                        audioClips.add(
+                            orig.copy(
+                                id = UUID.randomUUID().toString(),
+                                title = "${orig.title} (Copy)",
+                                startMs = copyStart
+                            )
+                        )
+                        applied++
+                    }
+                }
+                "delete_audio_index" -> {
+                    val idx = findTargetIndices(op).firstOrNull()
+                    if (idx != null && idx in audioClips.indices) {
+                        audioClips.removeAt(idx)
+                        applied++
+                    }
+                }
                 "split_audio_at_ms" -> {
                     val splitAt = op.atMs
                     val targetIdx = if (op.trackId.isNotBlank()) {

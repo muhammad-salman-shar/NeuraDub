@@ -9,6 +9,7 @@ import android.graphics.Path
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.RadialGradient
+import android.graphics.RectF
 import android.graphics.Shader
 import android.os.Build
 import com.neurasamu.build.neura_dub.model.CompiledEffectsPlan
@@ -29,7 +30,7 @@ object ProceduralOverlayRenderer {
     val SUPPORTED_OVERLAY_TYPES = setOf(
         "smoke", "film_burn", "anime_speedlines", "paper_tear",
         "flash_flare", "red_eye_flare", "light_leak_gold", "light_leak_crimson",
-        "bokeh_orbs", "vignette_pulse", "solid_color", "gradient_wash"
+        "bokeh_orbs", "vignette_pulse", "solid_color", "gradient_wash", "corner_flash_box"
     )
 
     val SUPPORTED_BLEND_MODES = setOf(
@@ -90,6 +91,7 @@ object ProceduralOverlayRenderer {
                     "vignette_pulse" -> drawVignettePulse(canvas, paint, w, h, t, effAlpha, layer.colorHex)
                     "solid_color" -> drawSolidColor(canvas, paint, w, h, effAlpha, layer.colorHex)
                     "gradient_wash" -> drawGradientWash(canvas, paint, w, h, t, effAlpha, layer.colorHex)
+                    "corner_flash_box" -> drawCornerFlashBox(canvas, paint, w, h, cx, cy, layer, effAlpha)
                 }
             } finally {
                 canvas.restore()
@@ -432,5 +434,33 @@ object ProceduralOverlayRenderer {
         )
         canvas.drawRect(0f, 0f, w, h, paint)
         paint.shader = null
+    }
+
+    private fun drawCornerFlashBox(
+        canvas: Canvas,
+        paint: Paint,
+        w: Float,
+        h: Float,
+        cx: Float,
+        cy: Float,
+        layer: EffectsOverlayLayer,
+        alpha: Float
+    ) {
+        val bw = (if (layer.widthFrac > 0.01f) layer.widthFrac else 0.34f).coerceIn(0.04f, 1.2f) * w
+        val bh = (if (layer.heightFrac > 0.01f) layer.heightFrac else 0.22f).coerceIn(0.04f, 1.2f) * h
+        val rect = RectF(cx - bw * 0.5f, cy - bh * 0.5f, cx + bw * 0.5f, cy + bh * 0.5f)
+        val c = layer.colorHex.toInt()
+        paint.color = Color.argb(
+            (alpha * 255f).roundToInt().coerceIn(0, 255),
+            Color.red(c),
+            Color.green(c),
+            Color.blue(c)
+        )
+        val corner = min(bw, bh) * layer.cornerRadius.coerceIn(0f, 0.5f)
+        if (corner > 1f) {
+            canvas.drawRoundRect(rect, corner, corner, paint)
+        } else {
+            canvas.drawRect(rect, paint)
+        }
     }
 }
