@@ -202,9 +202,42 @@ object TextClipRenderer {
 
     fun loadAppWatermarkBitmap(context: Context): Bitmap? {
         return try {
-            BitmapFactory.decodeResource(context.resources, R.mipmap.ic_launcher)
+            // Decode unscaled full-resolution (432x432) launcher artwork so watermark stays 100% razor-sharp at every export resolution
+            val opts = BitmapFactory.Options().apply {
+                inScaled = false
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val raw = BitmapFactory.decodeResource(context.resources, R.drawable.ic_launcher_foreground, opts)
+                ?: BitmapFactory.decodeResource(context.resources, R.mipmap.ic_launcher, opts)
+                ?: return null
+            val side = minOf(raw.width, raw.height).coerceAtLeast(64)
+            val out = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
+            val c = Canvas(out)
+            val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
+            val clipPath = android.graphics.Path().apply {
+                addRoundRect(
+                    android.graphics.RectF(0f, 0f, side.toFloat(), side.toFloat()),
+                    side * 0.22f,
+                    side * 0.22f,
+                    android.graphics.Path.Direction.CW
+                )
+            }
+            c.save()
+            c.clipPath(clipPath)
+            // Tightly crop adaptive safe-zone margin (10% inset) so the vibrant S-filmstrip icon fills the badge cleanly
+            val inset = (side * 0.10f).toInt()
+            val srcRect = android.graphics.Rect(inset, inset, raw.width - inset, raw.height - inset)
+            val dstRect = android.graphics.Rect(0, 0, side, side)
+            c.drawBitmap(raw, srcRect, dstRect, p)
+            c.restore()
+            if (raw !== out && !raw.isRecycled) raw.recycle()
+            out
         } catch (_: Exception) {
-            null
+            try {
+                BitmapFactory.decodeResource(context.resources, R.mipmap.ic_launcher)
+            } catch (_: Exception) {
+                null
+            }
         }
     }
 
@@ -230,7 +263,7 @@ object TextClipRenderer {
         val padV = minDim * 0.010f * scale
         val margin = minDim * 0.024f
 
-        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG or Paint.DITHER_FLAG).apply {
             color = applyAlphaToArgb(Color.WHITE, alphaFactor)
             textSize = textSizePx
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)

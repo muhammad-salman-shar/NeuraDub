@@ -956,6 +956,9 @@ fun EditorScreen(
                     isVideoClipSelected = isVideoClipSelected,
                     canSplitAudio = canSplitAudio,
                     project = project,
+                    currentPlayheadMs = currentPlayheadMs,
+                    filmstripThumbs = filmstripThumbs,
+                    onSeekMs = onUserScrubTimeMs,
                     isMicWarmed = isMicWarmed,
                     isRecordingDub = isRecordingDub,
                     countdownSeconds = countdownSeconds,
@@ -2232,6 +2235,9 @@ private fun StudioToolsRibbon(
     isVideoClipSelected: Boolean,
     canSplitAudio: Boolean,
     project: StudioProject,
+    currentPlayheadMs: Long = 0L,
+    filmstripThumbs: List<android.graphics.Bitmap> = emptyList(),
+    onSeekMs: (Long) -> Unit = {},
     isMicWarmed: Boolean,
     isRecordingDub: Boolean,
     countdownSeconds: Int,
@@ -2440,6 +2446,10 @@ private fun StudioToolsRibbon(
                             tool = activeVideoTool,
                             state = project.editState,
                             activeVideoClip = activeVideoClip,
+                            totalDurationMs = project.effectiveTotalDurationMs().coerceAtLeast(1000L),
+                            currentPlayheadMs = currentPlayheadMs,
+                            filmstripThumbs = filmstripThumbs,
+                            onSeekMs = onSeekMs,
                             onSelectCanvasPreset = onSelectCanvasPreset,
                             onSetCanvasZoom = onSetCanvasZoom,
                             onResetCanvasFraming = onResetCanvasFraming,
@@ -2583,6 +2593,10 @@ private fun VideoToolDetailPanel(
     tool: VideoTool,
     state: EditSnapshot,
     activeVideoClip: VideoClipItem?,
+    totalDurationMs: Long = 5_000L,
+    currentPlayheadMs: Long = 0L,
+    filmstripThumbs: List<android.graphics.Bitmap> = emptyList(),
+    onSeekMs: (Long) -> Unit = {},
     onSelectCanvasPreset: (String, String) -> Unit,
     onSetCanvasZoom: (Float) -> Unit,
     onResetCanvasFraming: () -> Unit,
@@ -2641,11 +2655,6 @@ private fun VideoToolDetailPanel(
             VideoTool.SPEED -> {
                 val clipSpeed = activeVideoClip?.speed ?: state.playbackSpeed
                 val clipKeepPitch = activeVideoClip?.keepPitch ?: true
-                BottomToolActionHeader(
-                    title = "Video Speed",
-                    onCancel = onCancelToolDetail,
-                    onConfirm = onCloseToolDetail
-                )
                 ClipSpeedBottomSheet(
                     title = activeVideoClip?.label ?: "Video Speed",
                     speed = clipSpeed,
@@ -2653,8 +2662,9 @@ private fun VideoToolDetailPanel(
                     showSmoothSlowMo = true,
                     smoothSlowMo = activeVideoClip?.smoothSlowMo ?: state.smoothSlowMoEnabled,
                     speedRamps = state.activeEffectsPlan?.speedRamps.orEmpty(),
-                    clipDurationMs = project.effectiveTotalDurationMs().coerceAtLeast(1000L),
+                    clipDurationMs = totalDurationMs,
                     currentTimeMs = currentPlayheadMs,
+                    filmstripThumbs = filmstripThumbs,
                     onSpeedChange = onSetVideoClipSpeed,
                     onKeepPitchToggle = onSetVideoClipKeepPitch,
                     onSmoothSlowMoToggle = onSetVideoClipSmoothSlowMo,
@@ -2672,6 +2682,7 @@ private fun VideoToolDetailPanel(
                             )
                         }
                     },
+                    onSeekMs = onSeekMs,
                     onConfirm = onCloseToolDetail
                 )
             }

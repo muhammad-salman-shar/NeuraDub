@@ -1112,7 +1112,7 @@ object StudioExportEngine {
                         val decInfo = MediaCodec.BufferInfo()
                         var decInputDone = false
                         var decOutputDone = false
-                        val clipSpeed = (clip.speed * exportState.playbackSpeed).coerceIn(0.1f, 4.0f)
+                        val clipSpeed = (clip.speed * exportState.playbackSpeed).coerceIn(0.1f, 10.0f)
                         val hasSpeedCurve = exportState.activeEffectsPlan?.speedRamps?.size ?: 0 >= 2
                         val clipOpticalFlowActive = opticalFlow != null && (clipSpeed < 0.95f || hasSpeedCurve) && (
                             clip.smoothSlowMo ||
@@ -1178,7 +1178,7 @@ object StudioExportEngine {
                                     val curveMul = if (hasSpeedCurve) {
                                         EffectsMotionEngine.evaluateSpeedCurveMultiplier(exportState.activeEffectsPlan, curGlobalApproxMs)
                                     } else 1.0f
-                                    val effFrameSpeed = (clipSpeed * curveMul).coerceIn(0.15f, 4.0f)
+                                    val effFrameSpeed = (clipSpeed * curveMul).coerceIn(0.15f, 10.0f)
                                     val localScaledUs = if (hasSpeedCurve) {
                                         if (prevSourcePtsUs >= 0L) {
                                             val deltaSrcUs = (rawSrcUs - prevSourcePtsUs).coerceIn(0L, 250_000L)
@@ -2093,13 +2093,21 @@ object StudioExportEngine {
             }
         }
 
+        private var overlayBmpW: Int = 0
+        private var overlayBmpH: Int = 0
+
         private fun initOverlayTexture(w: Int, h: Int) {
-            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            // Supersample overlay & SaMuDub watermark canvas to >= 1080px long-edge so watermark & text stay 100% razor-sharp even on low-res video exports
+            val longEdge = max(w, h).coerceAtLeast(1)
+            val upScale = if (longEdge < 1080) (1080f / longEdge.toFloat()).coerceAtMost(2.5f) else 1.0f
+            overlayBmpW = (w * upScale).roundToInt().coerceIn(w, 2160)
+            overlayBmpH = (h * upScale).roundToInt().coerceIn(h, 2160)
+            val bmp = Bitmap.createBitmap(overlayBmpW, overlayBmpH, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bmp)
             overlayBitmap = bmp
             overlayCanvas = canvas
 
-            renderOverlayFrame(canvas, w, h, 0L)
+            renderOverlayFrame(canvas, overlayBmpW, overlayBmpH, 0L)
 
             val overlayQuad = floatArrayOf(
                 -1f, -1f, 0f, 1f,
@@ -2446,7 +2454,7 @@ object StudioExportEngine {
                     val bmp = overlayBitmap
                     val cvs = overlayCanvas
                     if (bmp != null && cvs != null && !bmp.isRecycled) {
-                        renderOverlayFrame(cvs, width, height, globalTimeMs)
+                        renderOverlayFrame(cvs, overlayBmpW.coerceAtLeast(width), overlayBmpH.coerceAtLeast(height), globalTimeMs)
                         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, overlayTextureId)
                         GLUtils.texSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, bmp)
                     }

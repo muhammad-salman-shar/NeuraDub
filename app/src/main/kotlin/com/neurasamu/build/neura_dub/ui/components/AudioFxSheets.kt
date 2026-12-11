@@ -1,5 +1,9 @@
 package com.neurasamu.build.neura_dub.ui.components
 
+import com.neurasamu.build.neura_dub.model.EffectsSpeedRampPoint
+
+import android.graphics.Bitmap
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -181,15 +185,34 @@ fun ClipSpeedBottomSheet(
     speedRamps: List<EffectsSpeedRampPoint> = emptyList(),
     clipDurationMs: Long = 5_000L,
     currentTimeMs: Long = 0L,
+    filmstripThumbs: List<Bitmap> = emptyList(),
     onSpeedChange: (Float) -> Unit,
     onKeepPitchToggle: (Boolean) -> Unit,
     onSmoothSlowMoToggle: (Boolean) -> Unit = {},
     onSpeedRampsChange: (List<EffectsSpeedRampPoint>) -> Unit = {},
+    onSeekMs: (Long) -> Unit = {},
     onConfirm: () -> Unit
 ) {
+    if (showSmoothSlowMo) {
+        ProVideoSpeedPanel(
+            speed = speed,
+            keepPitch = keepPitch,
+            smoothSlowMo = smoothSlowMo,
+            speedRamps = speedRamps,
+            clipDurationMs = clipDurationMs,
+            currentTimeMs = currentTimeMs,
+            filmstripThumbs = filmstripThumbs,
+            onSpeedChange = onSpeedChange,
+            onKeepPitchToggle = onKeepPitchToggle,
+            onSmoothSlowMoToggle = onSmoothSlowMoToggle,
+            onSpeedRampsChange = onSpeedRampsChange,
+            onSeekMs = onSeekMs,
+            onConfirm = onConfirm
+        )
+        return
+    }
     var showTypeDialog by remember { mutableStateOf(false) }
     var speedInput by remember(speed) { mutableStateOf(formatSpeedValue(speed)) }
-    var speedModeTab by remember { mutableStateOf(if (showSmoothSlowMo && speedRamps.size >= 2) "Curve" else "Normal") }
 
     Column(
         modifier = Modifier
@@ -296,46 +319,6 @@ fun ClipSpeedBottomSheet(
             }
         }
 
-        if (showSmoothSlowMo) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                listOf("Normal", "Curve").forEach { tab ->
-                    val sel = speedModeTab == tab
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (sel) FxPurpleDeep else FxCardBg)
-                            .border(
-                                1.dp,
-                                if (sel) FxPurple else Color(0xFF343444),
-                                RoundedCornerShape(10.dp)
-                            )
-                            .clickable { speedModeTab = tab }
-                            .padding(vertical = 6.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = if (tab == "Curve" && speedRamps.size >= 2) "Curve Slow-Mo ●" else if (tab == "Curve") "Curve Slow-Mo" else "Normal Speed",
-                            color = Color.White,
-                            fontSize = 11.5.sp,
-                            fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium
-                        )
-                    }
-                }
-            }
-        }
-
-        if (showSmoothSlowMo && speedModeTab == "Curve") {
-            SpeedCurveEditorPanel(
-                speedRamps = speedRamps,
-                totalDurationMs = clipDurationMs,
-                currentTimeMs = currentTimeMs,
-                onSpeedRampsChange = onSpeedRampsChange
-            )
-        } else {
         // Preset chips: 0.1x 0.2x 0.5x 0.75x 1x 1.2x 1.5x 2x 3x 4x
         LazyRow(
             modifier = Modifier.fillMaxWidth(),
@@ -381,7 +364,6 @@ fun ClipSpeedBottomSheet(
                 inactiveTrackColor = Color(0xFF323240)
             )
         )
-        }
     }
 
     if (showTypeDialog) {
