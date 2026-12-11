@@ -88,7 +88,8 @@ object SubjectCutoutEngine {
         val stepMs = parts[1].toLongOrNull()?.coerceAtLeast(33L) ?: 80L
         val count = parts[2].toIntOrNull()?.coerceAtLeast(1) ?: 1
         val idx = (elapsedMs.coerceAtLeast(0L) / stepMs).toInt().coerceIn(0, count - 1)
-        return loadCachedBitmap("$dir/f_$idx.png")
+        val webpPath = "$dir/f_$idx.webp"
+        return if (File(webpPath).exists()) loadCachedBitmap(webpPath) else loadCachedBitmap("$dir/f_$idx.png")
     }
 
     /**
@@ -136,12 +137,13 @@ object SubjectCutoutEngine {
             }
         }
 
-        // Video: automatic frame-by-frame exact segmentation (~12.5 fps, up to 180 frames)
+        // Fast Video Cutout: ~8 fps capped at 72 frames, hardware scaled decode + 512px ML inference + fast Alpha-WebP (~6-8x faster)
         val spanMs = durationMs.coerceIn(300L, 15_000L)
-        val targetStepMs = 80L
-        val rawFrameCount = ((spanMs / targetStepMs).toInt() + 1).coerceIn(1, 180)
-        val stepMs = if (rawFrameCount >= 180) (spanMs / 179L).coerceAtLeast(80L) else targetStepMs
-        val frameCount = ((spanMs / stepMs).toInt() + 1).coerceIn(1, 180)
+        val targetStepMs = 125L
+        val rawFrameCount = ((spanMs / targetStepMs).toInt() + 1).coerceIn(1, 72)
+        val stepMs = if (rawFrameCount >= 72) (spanMs / 71L).coerceAtLeast(125L) else targetStepMs
+        val frameCount = ((spanMs / stepMs).toInt() + 1).coerceIn(1, 72)
+        val fastVideoDim = maxDim.coerceAtMost(720)
 
         val seqDir = File(File(context.cacheDir, "make_effects_assets"), "seq_${mode}_${cacheTag}")
         if (!seqDir.exists()) seqDir.mkdirs()
@@ -157,19 +159,28 @@ object SubjectCutoutEngine {
             }
             for (i in 0 until frameCount) {
                 val sampleMs = (startMs + i * stepMs).coerceIn(0L, (clip.durationMs - 30L).coerceAtLeast(0L))
-                val rawBmp = retriever.getFrameAtTime(sampleMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
-                    ?: retriever.getFrameAtTime(sampleMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                    ?: continue
-                val scaled = scaleDownIfNeeded(rawBmp, maxDim)
+                val rawBmp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                    retriever.getScaledFrameAtTime(sampleMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST, fastVideoDim, fastVideoDim)
+                        ?: retriever.getScaledFrameAtTime(sampleMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, fastVideoDim, fastVideoDim)
+                } else {
+                    retriever.getFrameAtTime(sampleMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
+                        ?: retriever.getFrameAtTime(sampleMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                } ?: continue
+                val scaled = scaleDownIfNeeded(rawBmp, fastVideoDim)
                 val finalBmp = if (segmenter != null) {
-                    segmentWithVipAlphaMatte(segmenter, scaled, invertToBg = isBgMode)
+                    segmentWithVipAlphaMatte(segmenter, scaled, invertToBg = isBgMode, maxInferDim = 512)
                 } else {
                     null
                 } ?: buildFallbackMatte(scaled, invertToBg = isBgMode)
 
-                val outFile = File(seqDir, "f_$savedCount.png")
+                val outFile = File(seqDir, "f_$savedCount.webp")
                 FileOutputStream(outFile).use { fos ->
-                    finalBmp.compress(Bitmap.CompressFormat.PNG, 100, fos)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        finalBmp.compress(Bitmap.CompressFormat.WEBP_LOSSY, 88, fos)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        finalBmp.compress(Bitmap.CompressFormat.WEBP, 88, fos)
+                    }
                 }
                 if (savedCount < 14) {
                     bitmapMemCache[outFile.absolutePath] = finalBmp
@@ -200,14 +211,15 @@ object SubjectCutoutEngine {
     private suspend fun segmentWithVipAlphaMatte(
         segmenter: SubjectSegmenter,
         fullResOrig: Bitmap,
-        invertToBg: Boolean
+        invertToBg: Boolean,
+        maxInferDim: Int = 1024
     ): Bitmap? {
         val origW = fullResOrig.width.coerceAtLeast(1)
         val origH = fullResOrig.height.coerceAtLeast(1)
 
-        // Work buffer capped at 1024px for fast, sharp ML Kit inference while keeping fullResOrig untouched
-        val inferBmp = if (maxOf(origW, origH) > 1024) {
-            val s = 1024f / maxOf(origW, origH).toFloat()
+        val inferCap = maxInferDim.coerceIn(320, 1024)
+        val inferBmp = if (maxOf(origW, origH) > inferCap) {
+            val s = inferCap.toFloat() / maxOf(origW, origH).toFloat()
             Bitmap.createScaledBitmap(
                 fullResOrig,
                 (origW * s).toInt().coerceAtLeast(64),

@@ -6,6 +6,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.Canvas
 import android.graphics.RuntimeShader
 import android.graphics.ColorMatrixColorFilter
+import android.view.View
+import android.graphics.Paint
 import android.graphics.RenderEffect
 import android.graphics.SurfaceTexture
 import android.media.MediaPlayer
@@ -487,14 +489,19 @@ fun StudioVideoSurfacePlayer(
                         lastHardCorrectMs = nowMs
                         playbackController.seekLocalMsCoalesced(expectedLocalMs, forceImmediate = outsideClipRange)
                     } else {
+                        val curveMul = EffectsMotionEngine.evaluateSpeedCurveMultiplier(
+                            latestEditState.activeEffectsPlan,
+                            audioClockGlobalMs
+                        )
+                        val desiredSpeed = (latestClipSpeed * curveMul).coerceIn(0.25f, 3.0f)
                         val targetRate = when {
                             driftMs > SyncEngineConstants.DRIFT_NUDGE_THRESHOLD_MS ->
-                                (latestClipSpeed * (1f - SyncEngineConstants.DRIFT_NUDGE_RATE_DELTA)).coerceIn(0.1f, 4.0f)
+                                (desiredSpeed * (1f - SyncEngineConstants.DRIFT_NUDGE_RATE_DELTA)).coerceIn(0.25f, 3.0f)
                             driftMs < -SyncEngineConstants.DRIFT_NUDGE_THRESHOLD_MS ->
-                                (latestClipSpeed * (1f + SyncEngineConstants.DRIFT_NUDGE_RATE_DELTA)).coerceIn(0.1f, 4.0f)
-                            else -> latestClipSpeed
+                                (desiredSpeed * (1f + SyncEngineConstants.DRIFT_NUDGE_RATE_DELTA)).coerceIn(0.25f, 3.0f)
+                            else -> desiredSpeed
                         }
-                        if (abs(targetRate - lastRateApplied) > 0.005f) {
+                        if (abs(targetRate - lastRateApplied) > 0.035f) {
                             lastRateApplied = targetRate
                             try {
                                 val params = mp.playbackParams
@@ -745,40 +752,56 @@ fun StudioVideoSurfacePlayer(
                 Box(modifier = stageModifier.background(Color.Black))
             }
         } else {
+            val liveAdjForView = VideoAdjustEngine.resolve(editState)
+            val viewAdjustTrigger = liveAdjForView.hashCode() * 31 + fxEval.hashCode() + (if (bypassColorAdjust) 1 else 0)
             AndroidView(
                 modifier = stageModifier,
-            factory = { ctx ->
-                TextureView(ctx).apply {
-                    isOpaque = false
-                    surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                        override fun onSurfaceTextureAvailable(
-                            surfaceTexture: SurfaceTexture,
-                            width: Int,
-                            height: Int
-                        ) {
-                            surfaceReady = Surface(surfaceTexture)
-                        }
+                factory = { ctx ->
+                    TextureView(ctx).apply {
+                        isOpaque = false
+                        surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                            override fun onSurfaceTextureAvailable(
+                                surfaceTexture: SurfaceTexture,
+                                width: Int,
+                                height: Int
+                            ) {
+                                surfaceReady = Surface(surfaceTexture)
+                            }
 
-                        override fun onSurfaceTextureSizeChanged(
-                            surfaceTexture: SurfaceTexture,
-                            width: Int,
-                            height: Int
-                        ) {
-                        }
+                            override fun onSurfaceTextureSizeChanged(
+                                surfaceTexture: SurfaceTexture,
+                                width: Int,
+                                height: Int
+                            ) {
+                            }
 
-                        override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
-                            val old = surfaceReady
-                            surfaceReady = null
-                            try { old?.release() } catch (_: Exception) {}
-                            return true
-                        }
+                            override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+                                val old = surfaceReady
+                                surfaceReady = null
+                                try { old?.release() } catch (_: Exception) {}
+                                return true
+                            }
 
-                        override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
+                            override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
+                            }
                         }
                     }
+                },
+                update = { tv ->
+                    // Universal Live Adjust/Filter fallback for Android < 13 AND instant frame invalidation on ALL devices
+                    val _trig = viewAdjustTrigger
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                        if (!bypassColorAdjust && !liveAdjForView.isNeutral()) {
+                            val cm = VideoAdjustEngine.buildFallbackColorMatrix(liveAdjForView)
+                            val p = Paint().apply { colorFilter = ColorMatrixColorFilter(cm) }
+                            tv.setLayerType(View.LAYER_TYPE_HARDWARE, p)
+                        } else {
+                            tv.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                        }
+                    }
+                    tv.invalidate()
                 }
-            }
-        )
+            )
         }
         if (!bypassColorAdjust && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
             val adjVig = VideoAdjustEngine.resolve(editState).vignette

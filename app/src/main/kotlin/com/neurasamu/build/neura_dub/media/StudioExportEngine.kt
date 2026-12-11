@@ -1113,11 +1113,15 @@ object StudioExportEngine {
                         var decInputDone = false
                         var decOutputDone = false
                         val clipSpeed = (clip.speed * exportState.playbackSpeed).coerceIn(0.1f, 4.0f)
-                        val clipOpticalFlowActive = opticalFlow != null && clipSpeed < 0.95f && (
+                        val hasSpeedCurve = exportState.activeEffectsPlan?.speedRamps?.size ?: 0 >= 2
+                        val clipOpticalFlowActive = opticalFlow != null && (clipSpeed < 0.95f || hasSpeedCurve) && (
                             clip.smoothSlowMo ||
                                 exportState.smoothSlowMoEnabled ||
-                                (exportState.activeEffectsPlan?.smoothSlowMo == true)
+                                (exportState.activeEffectsPlan?.smoothSlowMo == true) ||
+                                hasSpeedCurve
                             )
+                        var prevSourcePtsUs = -1L
+                        var accumCurveLocalUs = 0L
                         opticalFlow?.resetClip()
                         val identityMat = floatArrayOf(
                             1f, 0f, 0f, 0f,
@@ -1169,11 +1173,26 @@ object StudioExportEngine {
                                     val stMatrix = FloatArray(16)
                                     st.getTransformMatrix(stMatrix)
 
-                                    val localScaledUs = (((decInfo.presentationTimeUs - startUs).coerceAtLeast(0L)) / clipSpeed).toLong()
+                                    val rawSrcUs = (decInfo.presentationTimeUs - startUs).coerceAtLeast(0L)
+                                    val curGlobalApproxMs = (clipBasePtsUs + accumCurveLocalUs) / 1000L
+                                    val curveMul = if (hasSpeedCurve) {
+                                        EffectsMotionEngine.evaluateSpeedCurveMultiplier(exportState.activeEffectsPlan, curGlobalApproxMs)
+                                    } else 1.0f
+                                    val effFrameSpeed = (clipSpeed * curveMul).coerceIn(0.15f, 4.0f)
+                                    val localScaledUs = if (hasSpeedCurve) {
+                                        if (prevSourcePtsUs >= 0L) {
+                                            val deltaSrcUs = (rawSrcUs - prevSourcePtsUs).coerceIn(0L, 250_000L)
+                                            accumCurveLocalUs += (deltaSrcUs / effFrameSpeed).toLong()
+                                        }
+                                        prevSourcePtsUs = rawSrcUs
+                                        accumCurveLocalUs
+                                    } else {
+                                        (rawSrcUs / clipSpeed).toLong()
+                                    }
                                     val targetPtsUs = clipBasePtsUs + localScaledUs
 
                                     // Fast-speed frame decimation: drop overly dense frames so high-speed playback never stretches or bloats bitrate
-                                    if (clipSpeed > 1.05f && lastVideoPtsUs >= 0L && targetPtsUs < lastVideoPtsUs + (minFrameStepUs * 3L) / 4L) {
+                                    if (effFrameSpeed > 1.05f && lastVideoPtsUs >= 0L && targetPtsUs < lastVideoPtsUs + (minFrameStepUs * 3L) / 4L) {
                                         // Skip redundant dense frame
                                     } else if (clipOpticalFlowActive && opticalFlow != null) {
                                         val flow = opticalFlow!!

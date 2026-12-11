@@ -246,6 +246,30 @@ object EffectsMotionEngine {
         return evaluate(mergeClipTransitions(plan, clips), timeMs)
     }
 
+    /**
+     * Evaluates CapCut-style Speed Curve (speed_ramps) multiplier at [timeMs].
+     * Smoothly interpolates between keyframed speed nodes with easing; returns 1.0f when no curve is set.
+     */
+    fun evaluateSpeedCurveMultiplier(plan: CompiledEffectsPlan?, timeMs: Long): Float {
+        val ramps = plan?.speedRamps
+        if (ramps.isNullOrEmpty()) return 1.0f
+        if (ramps.size == 1) return ramps[0].speed.coerceIn(0.2f, 4.0f)
+        val sorted = ramps.sortedBy { it.timeMs }
+        if (timeMs <= sorted.first().timeMs) return sorted.first().speed.coerceIn(0.2f, 4.0f)
+        if (timeMs >= sorted.last().timeMs) return sorted.last().speed.coerceIn(0.2f, 4.0f)
+        for (i in 0 until sorted.lastIndex) {
+            val a = sorted[i]
+            val b = sorted[i + 1]
+            if (timeMs in a.timeMs..b.timeMs) {
+                val span = (b.timeMs - a.timeMs).coerceAtLeast(1L).toFloat()
+                val rawT = ((timeMs - a.timeMs).toFloat() / span).coerceIn(0f, 1f)
+                val e = ease(rawT, b.easing)
+                return (a.speed + (b.speed - a.speed) * e).coerceIn(0.2f, 4.0f)
+            }
+        }
+        return 1.0f
+    }
+
     fun evaluate(plan: CompiledEffectsPlan?, timeMs: Long): FrameEffectEval {
         if (plan == null || plan.isEmpty()) return NEUTRAL
 
@@ -306,7 +330,7 @@ object EffectsMotionEngine {
             val end = anim.startMs + anim.durationMs
             if (timeMs in anim.startMs..end) {
                 val u = ((timeMs - anim.startMs).toFloat() / anim.durationMs.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
-                val env = sin(u * PI).toFloat().coerceIn(0f, 1f)
+                val env = maxOf(sin(u * PI).toFloat(), if (u < 0.08f) 0.55f else 0f).coerceIn(0f, 1f)
                 val amp = anim.intensity.coerceIn(0.05f, 1.0f)
                 when (anim.type) {
                     "zoom_burst", "pop" -> {
@@ -369,7 +393,7 @@ object EffectsMotionEngine {
             if (timeMs in fx.startMs..end) {
                 val u = ((timeMs - fx.startMs).toFloat() / fx.durationMs.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
                 val amp = (fx.intensity / 100f).coerceIn(0f, 1f)
-                val env = if (fx.durationMs <= 600L) (1f - u) else (minOf(u * 5f, (1f - u) * 5f, 1f))
+                val env = if (fx.durationMs <= 600L) (1f - u * 0.85f) else (minOf(0.70f + u * 3.0f, (1f - u) * 4.5f + 0.15f, 1f)).coerceIn(0f, 1f)
                 val freq = fx.speed.coerceIn(0.2f, 4.0f)
 
                 when (fx.type) {

@@ -2652,9 +2652,26 @@ private fun VideoToolDetailPanel(
                     keepPitch = clipKeepPitch,
                     showSmoothSlowMo = true,
                     smoothSlowMo = activeVideoClip?.smoothSlowMo ?: state.smoothSlowMoEnabled,
+                    speedRamps = state.activeEffectsPlan?.speedRamps.orEmpty(),
+                    clipDurationMs = project.effectiveTotalDurationMs().coerceAtLeast(1000L),
+                    currentTimeMs = currentPlayheadMs,
                     onSpeedChange = onSetVideoClipSpeed,
                     onKeepPitchToggle = onSetVideoClipKeepPitch,
                     onSmoothSlowMoToggle = onSetVideoClipSmoothSlowMo,
+                    onSpeedRampsChange = { ramps ->
+                        val hasSlowDip = ramps.any { it.speed < 0.95f }
+                        onUpdateEdit { snap ->
+                            val plan = snap.activeEffectsPlan
+                                ?: com.neurasamu.build.neura_dub.model.CompiledEffectsPlan(schemaVersion = 4, name = "Speed Curve Edit")
+                            snap.copy(
+                                activeEffectsPlan = plan.copy(
+                                    speedRamps = ramps,
+                                    smoothSlowMo = plan.smoothSlowMo || hasSlowDip
+                                ),
+                                smoothSlowMoEnabled = snap.smoothSlowMoEnabled || hasSlowDip
+                            )
+                        }
+                    },
                     onConfirm = onCloseToolDetail
                 )
             }
