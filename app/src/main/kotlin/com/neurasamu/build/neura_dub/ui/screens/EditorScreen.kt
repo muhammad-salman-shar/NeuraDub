@@ -2106,7 +2106,7 @@ private fun InShotTransportBar(
                 containerColor = Color(0xFF1F1F26),
                 title = {
                     Text(
-                        text = "Stop "${backgroundTaskLabel.substringBefore("(").trim()}"?",
+                        text = "Stop '${backgroundTaskLabel.substringBefore("(").trim()}'?",
                         color = Color.White,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold
