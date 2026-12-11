@@ -16,6 +16,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import com.neurasamu.build.neura_dub.ui.components.StabilizerToolPanel
 import com.neurasamu.build.neura_dub.ui.components.WatermarkEditorPanel
 import com.neurasamu.build.neura_dub.ui.components.TextStyleEditorSheet
 import com.neurasamu.build.neura_dub.ui.components.MakeEffectsUiState
@@ -182,6 +183,7 @@ fun EditorScreen(
     onClearEffectsApplyState: () -> Unit = {},
     onCancelBackgroundTask: () -> Unit = {},
     onSetVideoClipSmoothSlowMo: (Boolean) -> Unit = {},
+    onSetVideoClipStabilizeLevel: (String) -> Unit = {},
     onAppendMultiMediaClips: (List<DeviceMediaItem>) -> Unit = {},
     onSetPhotoDurationMs: (Long) -> Unit = {},
     onLiveResizePhotoClip: (String, Long) -> Unit = { _, _ -> },
@@ -834,6 +836,52 @@ fun EditorScreen(
                         }
                     )
                 }
+            } else if (isAnimToolMode && isAnimPickerOpen) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = Color(0xFF141418)
+                ) {
+                    ManualAnimationStudioSheet(
+                        project = project,
+                        currentTimeMs = currentTimeMsState.value,
+                        savedPresets = savedEffectsPresets,
+                        onSavePreset = onSaveEffectsPreset,
+                        onDeletePreset = onDeleteEffectsPreset,
+                        onApplyJsonEffects = onApplyMakeEffects,
+                        onUpdateEdit = onUpdateEdit,
+                        onDone = {
+                            isAnimPickerOpen = false
+                            isAnimDirectEditOpen = false
+                        },
+                        previewThumb = filmstripThumbs.firstOrNull(),
+                        selectedClipId = selectedAnimClipId,
+                        startInDirectEdit = isAnimDirectEditOpen,
+                        onSelectClipId = { id -> selectedAnimClipId = id }
+                    )
+                }
+            } else if (isEffectToolMode && isEffectPickerOpen) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = Color(0xFF141418)
+                ) {
+                    ManualEffectsShaderSheet(
+                        project = project,
+                        currentTimeMs = currentTimeMsState.value,
+                        savedPresets = savedEffectsPresets,
+                        onSavePreset = onSaveEffectsPreset,
+                        onDeletePreset = onDeleteEffectsPreset,
+                        onApplyJsonEffects = onApplyMakeEffects,
+                        onUpdateEdit = onUpdateEdit,
+                        onDone = {
+                            isEffectPickerOpen = false
+                            isEffectDirectEditOpen = false
+                        },
+                        previewThumb = filmstripThumbs.firstOrNull(),
+                        selectedClipId = selectedEffectClipId,
+                        startInDirectEdit = isEffectDirectEditOpen,
+                        onSelectClipId = { id -> selectedEffectClipId = id }
+                    )
+                }
             } else if (isAnimToolMode) {
                 val animClips = project.editState.activeEffectsPlan?.comboAnimations.orEmpty()
                 val selAnimClip = animClips.find { it.id == selectedAnimClipId }
@@ -1028,6 +1076,7 @@ fun EditorScreen(
                     onSetVideoClipSpeed = onSetVideoClipSpeed,
                     onSetVideoClipKeepPitch = onSetVideoClipKeepPitch,
             onSetVideoClipSmoothSlowMo = onSetVideoClipSmoothSlowMo,
+                    onSetVideoClipStabilizeLevel = onSetVideoClipStabilizeLevel,
             onSetPhotoDurationMs = onSetPhotoDurationMs,
             onApplyAllPhotoDurationMs = onApplyAllPhotoDurationMs,
                     onApplyAudioPreset = onApplyAudioPreset,
@@ -1039,6 +1088,7 @@ fun EditorScreen(
                 )
             }
 
+            if (!((isAnimToolMode && isAnimPickerOpen) || (isEffectToolMode && isEffectPickerOpen))) {
             InShotCenterTimeline(
                 project = project,
                 totalDurationMs = totalProjectDurMs,
@@ -1245,12 +1295,13 @@ fun EditorScreen(
                     }
                 }
             )
+            }
         }
     }
 
-    val isManualVideoSheet = (dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool in setOf(
+    val isManualVideoSheet = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool in setOf(
         VideoTool.CUTOUT
-    )) || (isAnimToolMode && isAnimPickerOpen) || (isEffectToolMode && isEffectPickerOpen)
+    )
     val isManualAudioSheet = dockLevel == DockLevel.TOOL_DETAIL && activeAudioTool in setOf(
         AudioTool.SFX, AudioTool.SWEEP
     )
@@ -2368,6 +2419,7 @@ private fun StudioToolsRibbon(
     onSetVideoClipSpeed: (Float) -> Unit,
     onSetVideoClipKeepPitch: (Boolean) -> Unit,
     onSetVideoClipSmoothSlowMo: (Boolean) -> Unit = {},
+    onSetVideoClipStabilizeLevel: (String) -> Unit = {},
     onSetPhotoDurationMs: (Long) -> Unit = {},
     onApplyAllPhotoDurationMs: (Long) -> Unit = {},
     onApplyAudioPreset: (VoiceFxPreset) -> Unit,
@@ -2547,6 +2599,7 @@ private fun StudioToolsRibbon(
                             onSetVideoClipSpeed = onSetVideoClipSpeed,
                             onSetVideoClipKeepPitch = onSetVideoClipKeepPitch,
             onSetVideoClipSmoothSlowMo = onSetVideoClipSmoothSlowMo,
+                    onSetVideoClipStabilizeLevel = onSetVideoClipStabilizeLevel,
                             onOpenCropTool = { onSelectVideoTool(VideoTool.CROP) },
                             onCloseToolDetail = onConfirmToolEditSession,
                             onCancelToolDetail = onCancelToolEditSession,
@@ -2694,6 +2747,7 @@ private fun VideoToolDetailPanel(
     onSetVideoClipSpeed: (Float) -> Unit,
     onSetVideoClipKeepPitch: (Boolean) -> Unit,
     onSetVideoClipSmoothSlowMo: (Boolean) -> Unit = {},
+    onSetVideoClipStabilizeLevel: (String) -> Unit = {},
     onSetPhotoDurationMs: (Long) -> Unit = {},
     onApplyAllPhotoDurationMs: (Long) -> Unit = {},
     onCloseToolDetail: () -> Unit,
@@ -2778,6 +2832,15 @@ private fun VideoToolDetailPanel(
                 )
             }
 
+            VideoTool.STABILIZE -> {
+                StabilizerToolPanel(
+                    currentLevel = activeVideoClip?.stabilizeLevel ?: "off",
+                    hasAnalyzedTrack = !activeVideoClip?.stabilizeTrackPath.isNullOrBlank(),
+                    isPhotoClip = activeVideoClip?.isPhoto == true,
+                    onSelectLevel = onSetVideoClipStabilizeLevel,
+                    onConfirm = onCloseToolDetail
+                )
+            }
             VideoTool.DURATION -> {
                 val photoCount = state.videoClips.count { it.isPhoto }
                 val targetPhoto = activeVideoClip?.takeIf { it.isPhoto }
@@ -3286,6 +3349,7 @@ private fun videoToolIcon(tool: VideoTool): ImageVector = when (tool) {
     VideoTool.PIP -> StudioIcons.LayersPip
     VideoTool.SPEED -> StudioIcons.SpeedGauge
     VideoTool.REVERSE -> StudioIcons.ResetArrow
+    VideoTool.STABILIZE -> StudioIcons.StabilizeGimbal
     VideoTool.DURATION -> StudioIcons.SpeedGauge
     VideoTool.SPLIT -> StudioIcons.Scissors
     VideoTool.DELETE -> StudioIcons.Trash

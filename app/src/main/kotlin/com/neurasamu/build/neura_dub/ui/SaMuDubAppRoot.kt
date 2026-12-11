@@ -96,6 +96,7 @@ fun SaMuDubAppRoot(
                 onClearEffectsApplyState = viewModel::clearEffectsApplyState,
                 onCancelBackgroundTask = viewModel::cancelActiveBackgroundTask,
                 onSetVideoClipSmoothSlowMo = viewModel::setVideoClipSmoothSlowMo,
+                onSetVideoClipStabilizeLevel = viewModel::stabilizeSelectedVideoClip,
                 onAppendMultiMediaClips = viewModel::appendMultipleMediaClips,
                 onSetPhotoDurationMs = viewModel::setPhotoClipDuration,
                 onLiveResizePhotoClip = viewModel::liveResizePhotoClip,

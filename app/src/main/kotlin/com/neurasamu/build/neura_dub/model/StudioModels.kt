@@ -84,7 +84,9 @@ data class VideoClipItem(
     val isAudioExtracted: Boolean = false,
     val extractedAudioWavPath: String? = null,
     val fx: ClipFxState = ClipFxState(),
-    val inputGainDb: Float = 0f
+    val inputGainDb: Float = 0f,
+    val stabilizeLevel: String = "off",
+    val stabilizeTrackPath: String? = null
 ) {
     fun nativeAspectRatio(): Float {
         val w = width.coerceAtLeast(1).toFloat()
@@ -412,6 +414,7 @@ enum class VideoTool(val title: String, val subtitle: String) {
     PIP("PIP", "Photo & video Picture-in-Picture"),
     SPEED("Speed", "0.5x slow-mo to 2.0x fast"),
     REVERSE("Reverse", "Play selected clip backwards"),
+    STABILIZE("Stabilize", "2-pass camera shake stabilizer"),
     SPLIT("Split", "Cut clip at playhead"),
     DELETE("Delete", "Remove selected clip")
 }

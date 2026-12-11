@@ -121,6 +121,7 @@ class StudioViewModel @Inject constructor(
     private var preMakeEffectsSnapshot: EditSnapshot? = null
     private var makeEffectsJob: Job? = null
     private var reverseClipJob: Job? = null
+    private var stabilizeClipJob: Job? = null
 
     private val _activeProject = MutableStateFlow<StudioProject?>(null)
     val activeProject: StateFlow<StudioProject?> = _activeProject.asStateFlow()
@@ -2594,9 +2595,96 @@ class StudioViewModel @Inject constructor(
         }
     }
 
+    fun stabilizeSelectedVideoClip(level: String) {
+        val proj = _activeProject.value ?: return
+        val clips = proj.effectiveVideoClips()
+        if (clips.isEmpty()) return
+        val selectedId = _selectedVideoClipId.value
+        val fallbackId = resolveGlobalTimeMsToClip(
+            clips,
+            _currentTimeMs.value.coerceAtLeast(0L)
+        ).second.id
+        val resolvedIdx = clips.indexOfFirst { it.id == selectedId }.takeIf { it >= 0 }
+            ?: clips.indexOfFirst { it.id == fallbackId }.takeIf { it >= 0 }
+            ?: 0
+        val target = clips[resolvedIdx]
+        if (target.isPhoto) {
+            showBanner("Stabilize works on video clips")
+            return
+        }
+
+        val normalizedLevel = when (level) {
+            "low", "standard", "most_stable" -> level
+            else -> "off"
+        }
+
+        // Turning OFF or reusing already-analyzed track is instantaneous!
+        if (normalizedLevel == "off" || (!target.stabilizeTrackPath.isNullOrBlank() && java.io.File(target.stabilizeTrackPath).exists())) {
+            stabilizeClipJob?.cancel()
+            stabilizeClipJob = null
+            _effectsApplyState.value = MakeEffectsUiState()
+            applyClipStabilizeUpdate(target.id, normalizedLevel, target.stabilizeTrackPath)
+            showBanner(
+                when (normalizedLevel) {
+                    "low" -> "Stabilize: Low applied"
+                    "standard" -> "Stabilize: Standard applied"
+                    "most_stable" -> "Stabilize: Most Stable applied"
+                    else -> "Stabilize: Original restored"
+                }
+            )
+            return
+        }
+
+        stabilizeClipJob?.cancel()
+        stabilizeClipJob = viewModelScope.launch {
+            _effectsApplyState.value = MakeEffectsUiState(
+                stage = EffectsApplyStage.LOADING,
+                progress = 0.04f,
+                statusLine = "Stabilizing"
+            )
+            val trackPath = VideoStabilizerEngine.analyzeClipTrajectory(appContext, target) { p ->
+                _effectsApplyState.value = MakeEffectsUiState(
+                    stage = EffectsApplyStage.LOADING,
+                    progress = (0.04f + p * 0.94f).coerceIn(0.04f, 0.99f),
+                    statusLine = "Stabilizing (${(p * 100).toInt()}%)"
+                )
+            }
+            if (trackPath == null) {
+                _effectsApplyState.value = MakeEffectsUiState()
+                showBanner("Could not analyze clip motion")
+                return@launch
+            }
+            applyClipStabilizeUpdate(target.id, normalizedLevel, trackPath)
+            _effectsApplyState.value = MakeEffectsUiState()
+            showBanner("Stabilize (${normalizedLevel.replace('_', ' ')}) applied")
+        }
+    }
+
+    private fun applyClipStabilizeUpdate(clipId: String, level: String, trackPath: String?) {
+        val latest = _activeProject.value ?: return
+        val latestClips = latest.effectiveVideoClips().toMutableList()
+        val idx = latestClips.indexOfFirst { it.id == clipId }
+        if (idx !in latestClips.indices) return
+        val oldSnap = latest.editState
+        _undoStack.value = (_undoStack.value + oldSnap).takeLast(40)
+        _redoStack.value = emptyList()
+        latestClips[idx] = latestClips[idx].copy(
+            stabilizeLevel = level,
+            stabilizeTrackPath = trackPath
+        )
+        val nextProj = latest.copy(
+            editState = oldSnap.copy(videoClips = latestClips),
+            updatedAt = System.currentTimeMillis()
+        )
+        _activeProject.value = nextProj
+        scheduleDebouncedDraftSave(nextProj)
+    }
+
     fun cancelActiveBackgroundTask() {
         reverseClipJob?.cancel()
         reverseClipJob = null
+        stabilizeClipJob?.cancel()
+        stabilizeClipJob = null
         makeEffectsJob?.cancel()
         makeEffectsJob = null
         _effectsApplyState.value = MakeEffectsUiState()

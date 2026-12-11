@@ -1925,4 +1925,44 @@ object StudioIcons {
             }
         }.build()
     }
+
+    val StabilizeGimbal: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "StabilizeGimbal",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                // Inner steady frame
+                moveTo(7f, 7f)
+                horizontalLineTo(17f)
+                verticalLineTo(17f)
+                horizontalLineTo(7f)
+                close()
+                // Corner gimbal brackets
+                moveTo(3f, 8f)
+                verticalLineTo(4f)
+                horizontalLineTo(8f)
+                moveTo(16f, 4f)
+                horizontalLineTo(21f)
+                verticalLineTo(8f)
+                moveTo(21f, 16f)
+                verticalLineTo(20f)
+                horizontalLineTo(16f)
+                moveTo(8f, 20f)
+                horizontalLineTo(3f)
+                verticalLineTo(16f)
+                // Center horizon line
+                moveTo(9.5f, 12f)
+                horizontalLineTo(14.5f)
+            }
+        }.build()
+    }
 }

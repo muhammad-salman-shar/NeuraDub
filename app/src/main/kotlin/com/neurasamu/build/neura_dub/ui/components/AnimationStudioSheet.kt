@@ -1,5 +1,7 @@
 package com.neurasamu.build.neura_dub.ui.components
 
+import android.graphics.Bitmap
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -101,6 +103,7 @@ fun ManualAnimationStudioSheet(
     onApplyJsonEffects: (String) -> Unit,
     onUpdateEdit: ((EditSnapshot) -> EditSnapshot) -> Unit,
     onDone: () -> Unit,
+    previewThumb: Bitmap? = null,
     selectedClipId: String? = null,
     startInDirectEdit: Boolean = false,
     onSelectClipId: (String?) -> Unit = {}
@@ -333,7 +336,7 @@ fun ManualAnimationStudioSheet(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(max = 520.dp)
+            .heightIn(max = 275.dp)
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -610,25 +613,58 @@ fun ManualAnimationStudioSheet(
                     "Out" -> outAnims
                     else -> comboAnims
                 }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                val activeSelClip = activeAnims.find { it.id == selectedClipId }
+                // CapCut-style 4-column live user-video-frame preview grid (index 0 = None)
+                val cells: List<AnimPresetOption?> = listOf(null) + options
+                val rows = cells.chunked(4)
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    options.forEach { opt ->
-                        Column(
-                            modifier = Modifier
-                                .width(106.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(Color(0xFF1C1C22))
-                                .border(1.dp, Color(0xFF2F2F38), RoundedCornerShape(10.dp))
-                                .clickable { addComboAnim(opt) }
-                                .padding(horizontal = 10.dp, vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                    rows.forEach { rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text(opt.label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                            Text("${opt.phase.uppercase()} · ${opt.defaultDurationMs}ms", color = StudioCyan, fontSize = 10.sp)
+                            rowItems.forEach { opt ->
+                                if (opt == null) {
+                                    NonePreviewTile(
+                                        selected = activeSelClip == null,
+                                        accent = StudioCyan,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = {
+                                            val delId = selectedClipId ?: activeAnims.lastOrNull()?.id
+                                            if (delId != null) {
+                                                onUpdateEdit { snap ->
+                                                    val plan = snap.ensureAnimPlan()
+                                                    snap.copy(
+                                                        activeEffectsPlan = plan.copy(
+                                                            comboAnimations = plan.comboAnimations.filterNot { it.id == delId }
+                                                        )
+                                                    )
+                                                }
+                                                onSelectClipId(null)
+                                                statusMsg = "Cleared animation"
+                                            }
+                                        }
+                                    )
+                                } else {
+                                    val isSel = activeSelClip?.type == opt.type && activeSelClip.phase == opt.phase
+                                    LiveAnimationPreviewTile(
+                                        label = opt.label,
+                                        animType = opt.type,
+                                        phase = opt.phase,
+                                        thumbBitmap = previewThumb,
+                                        selected = isSel,
+                                        accent = StudioCyan,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = { addComboAnim(opt) }
+                                    )
+                                }
+                            }
+                            repeat(4 - rowItems.size) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
                         }
                     }
                 }

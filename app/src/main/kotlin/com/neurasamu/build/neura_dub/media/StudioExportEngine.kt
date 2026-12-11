@@ -1207,7 +1207,7 @@ object StudioExportEngine {
                                                 val interpPtsUs = prevScaledPtsUs + (gapUs * alpha).toLong()
                                                 val safeSubPtsUs = if (lastVideoPtsUs < 0L) 0L else max(interpPtsUs, lastVideoPtsUs + 4_000L)
                                                 lastVideoPtsUs = safeSubPtsUs
-                                                renderer.drawFrame(identityMat, safeSubPtsUs / 1000L, null, external2dTexId = interpTex)
+                                                renderer.drawFrame(identityMat, safeSubPtsUs / 1000L, null, external2dTexId = interpTex, stab = VideoStabilizerEngine.sampleTransformAt(clip, (decInfo.presentationTimeUs / 1000L)))
                                                 eglHelper.setPresentationTime(safeSubPtsUs * 1000L)
                                                 eglHelper.swapBuffers()
                                                 pumpEncodersAndAudio(nonBlocking = true)
@@ -1220,7 +1220,7 @@ object StudioExportEngine {
                                         }
                                         lastVideoPtsUs = finalPtsUs
                                         prevScaledPtsUs = finalPtsUs
-                                        renderer.drawFrame(identityMat, finalPtsUs / 1000L, null, external2dTexId = flow.currentFrameTexId())
+                                        renderer.drawFrame(identityMat, finalPtsUs / 1000L, null, external2dTexId = flow.currentFrameTexId(), stab = VideoStabilizerEngine.sampleTransformAt(clip, (decInfo.presentationTimeUs / 1000L)))
                                         eglHelper.setPresentationTime(finalPtsUs * 1000L)
                                         eglHelper.swapBuffers()
                                         onProgress((finalPtsUs.toFloat() / totalTimelineUs.toFloat()).coerceIn(0f, 0.99f))
@@ -1232,7 +1232,7 @@ object StudioExportEngine {
                                         }
                                         lastVideoPtsUs = finalPtsUs
                                         prevScaledPtsUs = finalPtsUs
-                                        renderer.drawFrame(stMatrix, finalPtsUs / 1000L, null)
+                                        renderer.drawFrame(stMatrix, finalPtsUs / 1000L, null, stab = VideoStabilizerEngine.sampleTransformAt(clip, (decInfo.presentationTimeUs / 1000L)))
                                         eglHelper.setPresentationTime(finalPtsUs * 1000L)
                                         eglHelper.swapBuffers()
                                         onProgress((finalPtsUs.toFloat() / totalTimelineUs.toFloat()).coerceIn(0f, 0.99f))
@@ -2352,7 +2352,7 @@ object StudioExportEngine {
             vertexBuffer.position(0)
         }
 
-        fun drawFrame(stMatrix: FloatArray, globalTimeMs: Long = 0L, photoBitmap: Bitmap? = null, external2dTexId: Int = 0) {
+        fun drawFrame(stMatrix: FloatArray, globalTimeMs: Long = 0L, photoBitmap: Bitmap? = null, external2dTexId: Int = 0, stab: StabilizeFrameTransform = StabilizeFrameTransform.IDENTITY) {
             if (state.canvasBgMode == "solid_color") {
                 val c = state.canvasBgColorHex.toInt()
                 GLES20.glClearColor(
@@ -2402,9 +2402,10 @@ object StudioExportEngine {
             GLES20.glUniform4f(GLES20.glGetUniformLocation(activeProg, "uHslL1"), adj.hslL[4], adj.hslL[5], adj.hslL[6], adj.hslL[7])
 
             val fx = EffectsMotionEngine.evaluate(state.activeEffectsPlan, globalTimeMs)
-            val fxRad = (-fx.rotationDeg * PI / 180.0)
-            GLES20.glUniform1f(GLES20.glGetUniformLocation(activeProg, "uFxScale"), fx.scale)
-            GLES20.glUniform2f(GLES20.glGetUniformLocation(activeProg, "uFxPan"), fx.panX * 2f, -fx.panY * 2f)
+            val totalRotDeg = fx.rotationDeg + stab.rotDeg
+            val fxRad = (-totalRotDeg * PI / 180.0)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(activeProg, "uFxScale"), fx.scale * stab.scale)
+            GLES20.glUniform2f(GLES20.glGetUniformLocation(activeProg, "uFxPan"), (fx.panX + stab.panX) * 2f, -(fx.panY + stab.panY) * 2f)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(activeProg, "uFxRotCos"), cos(fxRad).toFloat())
             GLES20.glUniform1f(GLES20.glGetUniformLocation(activeProg, "uFxRotSin"), sin(fxRad).toFloat())
             GLES20.glUniform1f(GLES20.glGetUniformLocation(activeProg, "uAspect"), (width.toFloat() / height.coerceAtLeast(1).toFloat()).coerceIn(0.2f, 4f))

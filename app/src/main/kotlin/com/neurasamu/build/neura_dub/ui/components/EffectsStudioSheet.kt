@@ -1,5 +1,7 @@
 package com.neurasamu.build.neura_dub.ui.components
 
+import android.graphics.Bitmap
+
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -116,6 +118,7 @@ fun ManualEffectsShaderSheet(
     onApplyJsonEffects: (String) -> Unit = {},
     onUpdateEdit: ((EditSnapshot) -> EditSnapshot) -> Unit,
     onDone: () -> Unit,
+    previewThumb: Bitmap? = null,
     selectedClipId: String? = null,
     startInDirectEdit: Boolean = false,
     onSelectClipId: (String?) -> Unit = {}
@@ -312,7 +315,7 @@ fun ManualEffectsShaderSheet(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(max = 520.dp)
+            .heightIn(max = 275.dp)
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -682,51 +685,80 @@ fun ManualEffectsShaderSheet(
             }
         } else {
             val fxList = categories[selectedTab].orEmpty()
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            val activeSelFx = activeFx.find { it.id == selectedClipId }
+            val cells: List<String?> = listOf(null) + fxList
+            val rows = cells.chunked(4)
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                fxList.forEach { fxType ->
-                    val isSmoothBloom = fxType == "smooth_bloom"
-                    val displayLabel = if (isSmoothBloom) "Smooth Bloom" else fxType.replace('_', ' ')
-                    val subLabel = if (isSmoothBloom) "Glow · 1600ms" else "VFX · 1200ms"
-                    Column(
-                        modifier = Modifier
-                            .width(114.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (isSmoothBloom) Color(0xFF261E34) else Color(0xFF1C1C22))
-                            .border(
-                                1.dp,
-                                if (isSmoothBloom) Color(0xFFC084FC) else Color(0xFF2F2F38),
-                                RoundedCornerShape(10.dp)
-                            )
-                            .clickable {
-                                try {
-                                    val start = currentTimeMs.coerceIn(0L, (totalDurMs - 150L).coerceAtLeast(0L))
-                                    val item = EffectsVisualItem(
-                                        id = "vfx_${UUID.randomUUID().toString().take(8)}",
-                                        type = if (isSmoothBloom) "bloom" else fxType,
-                                        startMs = start,
-                                        durationMs = (if (isSmoothBloom) 1600L else 1200L).coerceAtMost((totalDurMs - start).coerceAtLeast(200L)),
-                                        intensity = if (isSmoothBloom) 48f else 65f
-                                    )
-                                    onUpdateEdit { snap ->
-                                        val plan = snap.ensureFxPlan()
-                                        snap.copy(activeEffectsPlan = plan.copy(visualEffects = plan.visualEffects + item))
-                                    }
-                                    onSelectClipId(item.id)
-                                    statusMsg = "Added $displayLabel at ${String.format(Locale.US, "%.2fs", start / 1000f)}"
-                                } catch (e: Throwable) {
-                                    statusMsg = "Could not add effect: ${e.message ?: "error"}"
-                                }
-                            }
-                            .padding(horizontal = 10.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                rows.forEach { rowItems ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(displayLabel, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                        Text(subLabel, color = Color(0xFFC084FC), fontSize = 10.sp)
+                        rowItems.forEach { fxType ->
+                            if (fxType == null) {
+                                NonePreviewTile(
+                                    selected = activeSelFx == null,
+                                    accent = Color(0xFFC084FC),
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        val delId = selectedClipId ?: activeFx.lastOrNull()?.id
+                                        if (delId != null) {
+                                            onUpdateEdit { snap ->
+                                                val plan = snap.ensureFxPlan()
+                                                snap.copy(
+                                                    activeEffectsPlan = plan.copy(
+                                                        visualEffects = plan.visualEffects.filterNot { it.id == delId }
+                                                    )
+                                                )
+                                            }
+                                            onSelectClipId(null)
+                                            statusMsg = "Cleared effect"
+                                        }
+                                    }
+                                )
+                            } else {
+                                val isSmoothBloom = fxType == "smooth_bloom"
+                                val displayLabel = if (isSmoothBloom) "Smooth Bloom" else fxType.replace('_', ' ')
+                                    .split(' ')
+                                    .joinToString(" ") { w -> w.replaceFirstChar { it.uppercase() } }
+                                val matchType = if (isSmoothBloom) "bloom" else fxType
+                                val isSel = activeSelFx?.type == matchType
+                                LiveVfxPreviewTile(
+                                    label = displayLabel,
+                                    fxType = fxType,
+                                    thumbBitmap = previewThumb,
+                                    selected = isSel,
+                                    accent = Color(0xFFC084FC),
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        try {
+                                            val start = currentTimeMs.coerceIn(0L, (totalDurMs - 150L).coerceAtLeast(0L))
+                                            val item = EffectsVisualItem(
+                                                id = "vfx_${UUID.randomUUID().toString().take(8)}",
+                                                type = matchType,
+                                                startMs = start,
+                                                durationMs = (if (isSmoothBloom) 1600L else 1200L).coerceAtMost((totalDurMs - start).coerceAtLeast(200L)),
+                                                intensity = if (isSmoothBloom) 48f else 65f
+                                            )
+                                            onUpdateEdit { snap ->
+                                                val plan = snap.ensureFxPlan()
+                                                snap.copy(activeEffectsPlan = plan.copy(visualEffects = plan.visualEffects + item))
+                                            }
+                                            onSelectClipId(item.id)
+                                            statusMsg = "Applied $displayLabel"
+                                        } catch (e: Throwable) {
+                                            statusMsg = "Could not add effect: ${e.message ?: "error"}"
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                        repeat(4 - rowItems.size) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
                     }
                 }
             }

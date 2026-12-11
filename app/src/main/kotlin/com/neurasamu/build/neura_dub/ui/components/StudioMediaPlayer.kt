@@ -2,6 +2,8 @@ package com.neurasamu.build.neura_dub.ui.components
 
 import android.graphics.ColorMatrix
 import com.neurasamu.build.neura_dub.media.VideoAdjustEngine
+import com.neurasamu.build.neura_dub.media.VideoStabilizerEngine
+import com.neurasamu.build.neura_dub.media.StabilizeFrameTransform
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.Canvas
 import android.graphics.RuntimeShader
@@ -619,13 +621,21 @@ fun StudioVideoSurfacePlayer(
             EffectsMotionEngine.NEUTRAL
         }
 
-        val finalScaleX = (fillScaleX * userZoom * fxEval.scale) / cropW
-        val finalScaleY = (fillScaleY * userZoom * fxEval.scale) / cropH
+        val localStabMs = (trimStartMs.toLong() + ((liveTimeMs - clipStartGlobalMs).coerceAtLeast(0L) * clipSpeed).toLong())
+            .coerceIn(trimStartMs.toLong(), trimEndMs.toLong())
+        val stabEval = if (!isCropToolActive && !activeClip.isPhoto && activeClip.stabilizeLevel != "off") {
+            VideoStabilizerEngine.sampleTransformAt(activeClip, localStabMs)
+        } else {
+            StabilizeFrameTransform.IDENTITY
+        }
+
+        val finalScaleX = (fillScaleX * userZoom * fxEval.scale * stabEval.scale) / cropW
+        val finalScaleY = (fillScaleY * userZoom * fxEval.scale * stabEval.scale) / cropH
         val flipSign = if (editState.flipHorizontal && !isCropToolActive) -1f else 1f
         val cropShiftPxX = -cropCenterOffsetX * boxWpx * finalScaleX * flipSign
         val cropShiftPxY = -cropCenterOffsetY * boxHpx * finalScaleY
-        val basePanX = if (isCropToolActive) 0f else (editState.canvasPanX + fxEval.panX).coerceIn(-1.8f, 1.8f) * boxWpx
-        val basePanY = if (isCropToolActive) 0f else (editState.canvasPanY + fxEval.panY).coerceIn(-1.8f, 1.8f) * boxHpx
+        val basePanX = if (isCropToolActive) 0f else (editState.canvasPanX + fxEval.panX + stabEval.panX).coerceIn(-1.8f, 1.8f) * boxWpx
+        val basePanY = if (isCropToolActive) 0f else (editState.canvasPanY + fxEval.panY + stabEval.panY).coerceIn(-1.8f, 1.8f) * boxHpx
         val transX = basePanX + cropShiftPxX
         val transY = basePanY + cropShiftPxY
 
@@ -650,7 +660,7 @@ fun StudioVideoSurfacePlayer(
                 scaleY = finalScaleY
                 translationX = transX
                 translationY = transY
-                rotationZ = editState.rotationDeg.toFloat() + fxEval.rotationDeg
+                rotationZ = editState.rotationDeg.toFloat() + fxEval.rotationDeg + stabEval.rotDeg
                 rotationX = fxEval.tiltDeg
 
                 val adj = VideoAdjustEngine.resolve(editState)
