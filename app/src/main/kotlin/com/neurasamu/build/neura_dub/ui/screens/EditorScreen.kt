@@ -177,13 +177,13 @@ fun EditorScreen(
     toolCallbacks: EditorToolCallbacks
 ) {
     with(uiState) {
-        val statusBanner = uiState.statusBanner
-        val editingAudioClipId = uiState.editingAudioClipId
         val activeVideoTool = uiState.activeVideoTool
         val activeAudioTool = uiState.activeAudioTool
+        val editingAudioClipId = uiState.editingAudioClipId
         val selectedVideoClipId = uiState.selectedVideoClipId
         val selectedAudioClipId = uiState.selectedAudioClipId
         val sessionRecordedRangeMs = uiState.sessionRecordedRangeMs
+        val statusBanner = uiState.statusBanner
         with(coreCallbacks) {
             with(toolCallbacks) {
 
