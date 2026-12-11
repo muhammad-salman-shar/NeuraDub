@@ -85,6 +85,12 @@ class VideoPlaybackController {
     private var pendingSeekLocalMs: Int = -1
 
     @Volatile
+    private var lastSeekCallMs: Long = 0L
+
+    private val settleHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var settleRunnable: Runnable? = null
+
+    @Volatile
     var totalSeekCount: Int = 0
         private set
 
@@ -96,7 +102,7 @@ class VideoPlaybackController {
                 val nextTarget = pendingSeekLocalMs
                 if (nextTarget >= 0) {
                     pendingSeekLocalMs = -1
-                    issueSeekInternal(player, nextTarget)
+                    issueSeekInternal(player, nextTarget, exactFrame = false)
                 } else {
                     seekInFlight = false
                 }
@@ -106,6 +112,8 @@ class VideoPlaybackController {
 
     fun detach(mp: MediaPlayer) {
         if (activePlayer === mp) {
+            settleRunnable?.let { settleHandler.removeCallbacks(it) }
+            settleRunnable = null
             activePlayer = null
             prepared = false
             seekInFlight = false
@@ -118,21 +126,38 @@ class VideoPlaybackController {
         if (!prepared) return
         val safeTarget = targetLocalMs.coerceAtLeast(0)
         val now = android.os.SystemClock.uptimeMillis()
-        if (seekInFlight && !forceImmediate && (now - seekInFlightSinceMs) < 450L) {
+        val isRapidScrub = !forceImmediate && (now - lastSeekCallMs) < 130L
+        lastSeekCallMs = now
+
+        // Schedule a crisp exact-frame settle seek once rapid scrubbing stops
+        settleRunnable?.let { settleHandler.removeCallbacks(it) }
+        if (isRapidScrub) {
+            val r = Runnable {
+                val p = activePlayer
+                if (p != null && prepared && !p.isPlaying) {
+                    issueSeekInternal(p, safeTarget, exactFrame = true)
+                }
+            }
+            settleRunnable = r
+            settleHandler.postDelayed(r, 120L)
+        }
+
+        if (seekInFlight && !forceImmediate && (now - seekInFlightSinceMs) < 220L) {
             pendingSeekLocalMs = safeTarget
             return
         }
         seekInFlight = true
         seekInFlightSinceMs = now
         pendingSeekLocalMs = -1
-        issueSeekInternal(mp, safeTarget)
+        issueSeekInternal(mp, safeTarget, exactFrame = !isRapidScrub)
     }
 
-    private fun issueSeekInternal(mp: MediaPlayer, targetMs: Int) {
+    private fun issueSeekInternal(mp: MediaPlayer, targetMs: Int, exactFrame: Boolean) {
         totalSeekCount++
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                mp.seekTo(targetMs.toLong(), MediaPlayer.SEEK_CLOSEST)
+                val mode = if (exactFrame) MediaPlayer.SEEK_CLOSEST else MediaPlayer.SEEK_CLOSEST_SYNC
+                mp.seekTo(targetMs.toLong(), mode)
             } else {
                 mp.seekTo(targetMs)
             }

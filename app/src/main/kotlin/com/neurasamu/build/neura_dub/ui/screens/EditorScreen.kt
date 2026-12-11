@@ -178,6 +178,7 @@ fun EditorScreen(
     onSaveEffectsPreset: (String, String) -> Unit = { _, _ -> },
     onDeleteEffectsPreset: (String) -> Unit = {},
     onClearEffectsApplyState: () -> Unit = {},
+    onCancelBackgroundTask: () -> Unit = {},
     onSetVideoClipSmoothSlowMo: (Boolean) -> Unit = {},
     onAppendMultiMediaClips: (List<DeviceMediaItem>) -> Unit = {},
     onSetPhotoDurationMs: (Long) -> Unit = {},
@@ -465,23 +466,7 @@ fun EditorScreen(
             )
         }
 
-        if (statusBanner != null && !isFullscreenPreview) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 2.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(StudioGreen.copy(alpha = 0.16f))
-                    .border(1.dp, StudioGreen.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
-                    .padding(horizontal = 12.dp, vertical = 4.dp)
-            ) {
-                Text(
-                    text = statusBanner,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = StudioGreen
-                )
-            }
-        }
+        // Status feedback moved to bottom toast & left transport progress pill
 
         Box(
             modifier = Modifier
@@ -586,8 +571,40 @@ fun EditorScreen(
                 onPlaybackCompleted = onMediaPlaybackCompleted,
                 onPlayerError = onMediaPlayerError
             )
+            if (statusBanner != null && !isFullscreenPreview) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 8.dp, start = 16.dp, end = 16.dp)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(Color(0xE618181F))
+                        .border(1.dp, Color(0xFF343442), RoundedCornerShape(20.dp))
+                        .padding(horizontal = 14.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = statusBanner,
+                        color = Color.White,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
         }
 
+        val activeTaskRunning = effectsApplyState.stage == EffectsApplyStage.LOADING ||
+            effectsApplyState.stage == EffectsApplyStage.VALIDATING ||
+            effectsApplyState.stage == EffectsApplyStage.COMPILING
+        val bgTaskLabel = when {
+            activeTaskRunning -> effectsApplyState.statusLine.ifBlank { "Processing" }
+            isDspCacheRendering -> "Syncing Speed & Audio"
+            else -> null
+        }
+        val bgTaskPct = when {
+            activeTaskRunning -> (effectsApplyState.progress * 100f).toInt().coerceIn(1, 99)
+            else -> null
+        }
         InShotTransportBar(
             dockLevel = dockLevel,
             project = project,
@@ -603,6 +620,10 @@ fun EditorScreen(
             canUndo = canUndo,
             canRedo = canRedo,
             isPlaying = isPlaying,
+            backgroundTaskLabel = bgTaskLabel,
+            backgroundTaskPercent = bgTaskPct,
+            canCancelBackgroundTask = activeTaskRunning,
+            onCancelBackgroundTask = onCancelBackgroundTask,
             onDockBack = onDockBackClick,
             onUndo = onUndo,
             onRedo = onRedo,
@@ -621,12 +642,15 @@ fun EditorScreen(
 
         if (!isFullscreenPreview) {
             val editingAudioClip = project.editState.audioClips.find { it.id == editingAudioClipId }
-            val currentPlayheadMs by currentTimeMsState.collectAsState()
-            val canSplitAudio = AudioTimelineEngine.resolveSplittableClip(
-                audioClips = project.editState.audioClips,
-                selectedClipId = selectedAudioClipId,
-                playheadMs = currentPlayheadMs
-            ) != null
+            val canSplitAudio = if (isAudioSection && !isPlaying) {
+                AudioTimelineEngine.resolveSplittableClip(
+                    audioClips = project.editState.audioClips,
+                    selectedClipId = selectedAudioClipId,
+                    playheadMs = currentTimeMsState.value
+                ) != null
+            } else {
+                selectedAudioClipId != null
+            }
 
             if (editingAudioClip != null) {
                 AudioEditSheet(
@@ -692,9 +716,10 @@ fun EditorScreen(
                     onConfirm = onConfirmToolEditSession
                 )
             } else if (isKeyframeToolMode) {
+                val liveKfMs by currentTimeMsState.collectAsState()
                 KeyframeToolBottomPanel(
                     state = project.editState,
-                    currentTimeMs = currentPlayheadMs,
+                    currentTimeMs = liveKfMs,
                     selectedKeyframeId = selectedKeyframeId,
                     onSelectKeyframe = { id -> selectedKeyframeId = id },
                     onJumpToMs = { ms -> onSeekSoloEditTimeMs(ms) },
@@ -709,9 +734,10 @@ fun EditorScreen(
                     }
                 )
             } else if (isPipToolMode) {
+                val livePipMs by currentTimeMsState.collectAsState()
                 PipToolBottomPanel(
                     state = project.editState,
-                    currentTimeMs = currentPlayheadMs,
+                    currentTimeMs = livePipMs,
                     totalDurationMs = totalProjectDurMs,
                     selectedPipId = selectedPipClipId,
                     openEditTrigger = pipEditOpenTrigger,
@@ -751,7 +777,7 @@ fun EditorScreen(
                     val canSplitText = TextTimelineEngine.splitAtPlayhead(
                         allClips = project.editState.textClips,
                         selectedId = selectedTextClipId,
-                        playheadMs = currentPlayheadMs
+                        playheadMs = currentTimeMsState.value
                     ) != null
                     TextActionToolbar(
                         hasSelectedClip = selTextClip != null,
@@ -759,7 +785,7 @@ fun EditorScreen(
                         onAddText = {
                             val newClip = TextTimelineEngine.createNewTextClip(
                                 existingClips = project.editState.textClips,
-                                playheadMs = currentPlayheadMs,
+                                playheadMs = currentTimeMsState.value,
                                 totalDurationMs = totalProjectDurMs,
                                 initialText = "Text"
                             )
@@ -774,7 +800,7 @@ fun EditorScreen(
                             val res = TextTimelineEngine.splitAtPlayhead(
                                 allClips = project.editState.textClips,
                                 selectedId = selectedTextClipId,
-                                playheadMs = currentPlayheadMs
+                                playheadMs = currentTimeMsState.value
                             )
                             if (res != null) {
                                 onUpdateEdit { s -> s.copy(textClips = res.clips) }
@@ -825,8 +851,9 @@ fun EditorScreen(
                     },
                     onSplitSelected = {
                         val src = selAnimClip ?: return@AnimationActionToolbar
-                        val splitAt = if (currentPlayheadMs > src.startMs + 120L && currentPlayheadMs < src.startMs + src.durationMs - 120L) {
-                            currentPlayheadMs
+                        val curMsNow = currentTimeMsState.value
+                        val splitAt = if (curMsNow > src.startMs + 120L && curMsNow < src.startMs + src.durationMs - 120L) {
+                            curMsNow
                         } else {
                             src.startMs + (src.durationMs / 2L)
                         }
@@ -894,8 +921,9 @@ fun EditorScreen(
                     },
                     onSplitSelected = {
                         val src = selFxClip ?: return@EffectsActionToolbar
-                        val splitAt = if (currentPlayheadMs > src.startMs + 150L && currentPlayheadMs < src.startMs + src.durationMs - 150L) {
-                            currentPlayheadMs
+                        val curMsNow = currentTimeMsState.value
+                        val splitAt = if (curMsNow > src.startMs + 150L && curMsNow < src.startMs + src.durationMs - 150L) {
+                            curMsNow
                         } else {
                             src.startMs + (src.durationMs / 2L)
                         }
@@ -956,7 +984,7 @@ fun EditorScreen(
                     isVideoClipSelected = isVideoClipSelected,
                     canSplitAudio = canSplitAudio,
                     project = project,
-                    currentPlayheadMs = currentPlayheadMs,
+                    currentTimeMsState = currentTimeMsState,
                     filmstripThumbs = filmstripThumbs,
                     onSeekMs = onUserScrubTimeMs,
                     isMicWarmed = isMicWarmed,
@@ -1796,30 +1824,7 @@ private fun StudioStagePreview(
             )
         }
 
-        if (isDspCacheRendering) {
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(8.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Color.Black.copy(alpha = 0.78f))
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(12.dp),
-                    color = StudioAmber,
-                    strokeWidth = 1.8.dp
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = "Caching DSP...",
-                    color = StudioAmber,
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-        }
+        // DSP sync status now shown in compact left transport pill
 
         if (!isAudioOnly) {
             val depthCutoutsActive = !bypassColorAdjust && (state.activeEffectsPlan?.cutoutReveals?.isNotEmpty() == true)
@@ -2044,6 +2049,10 @@ private fun InShotTransportBar(
     canUndo: Boolean,
     canRedo: Boolean,
     isPlaying: Boolean,
+    backgroundTaskLabel: String? = null,
+    backgroundTaskPercent: Int? = null,
+    canCancelBackgroundTask: Boolean = false,
+    onCancelBackgroundTask: () -> Unit = {},
     onDockBack: () -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
@@ -2090,11 +2099,91 @@ private fun InShotTransportBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        // Left: Minimalist flat Undo / Redo (like screenshot 1000200985.jpg)
+        var showStopTaskDialog by remember { mutableStateOf(false) }
+        if (showStopTaskDialog && backgroundTaskLabel != null) {
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { showStopTaskDialog = false },
+                containerColor = Color(0xFF1F1F26),
+                title = {
+                    Text(
+                        text = "Stop "${backgroundTaskLabel.substringBefore("(").trim()}"?",
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                },
+                text = {
+                    Text(
+                        text = "This background process is still running. Stop it now?",
+                        color = Color(0xFFB5B5C4),
+                        fontSize = 13.sp
+                    )
+                },
+                confirmButton = {
+                    androidx.compose.material3.TextButton(
+                        onClick = {
+                            showStopTaskDialog = false
+                            onCancelBackgroundTask()
+                        }
+                    ) {
+                        Text("Stop", color = StudioRose, fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    androidx.compose.material3.TextButton(
+                        onClick = { showStopTaskDialog = false }
+                    ) {
+                        Text("Cancel", color = Color(0xFFD0D0DC))
+                    }
+                }
+            )
+        }
+
+        // Left: Compact [spinner 10% | ×] progress pill when heavy task runs, else Undo / Redo
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            if (backgroundTaskLabel != null) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xFF282832))
+                        .border(1.dp, Color(0xFF3E3E4E), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(12.dp),
+                        color = StudioCyan,
+                        strokeWidth = 1.8.dp
+                    )
+                    Text(
+                        text = if (backgroundTaskPercent != null) "${backgroundTaskPercent}%" else "Sync",
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (canCancelBackgroundTask) {
+                        Box(
+                            modifier = Modifier
+                                .size(16.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF3E3E4E))
+                                .clickable { showStopTaskDialog = true },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = StudioIcons.CloseCross,
+                                contentDescription = "Stop Task",
+                                tint = Color.White,
+                                modifier = Modifier.size(10.dp)
+                            )
+                        }
+                    }
+                }
+            }
             Box(
                 modifier = Modifier
                     .size(30.dp)
@@ -2235,7 +2324,7 @@ private fun StudioToolsRibbon(
     isVideoClipSelected: Boolean,
     canSplitAudio: Boolean,
     project: StudioProject,
-    currentPlayheadMs: Long = 0L,
+    currentTimeMsState: StateFlow<Long>? = null,
     filmstripThumbs: List<android.graphics.Bitmap> = emptyList(),
     onSeekMs: (Long) -> Unit = {},
     isMicWarmed: Boolean,
@@ -2447,7 +2536,7 @@ private fun StudioToolsRibbon(
                             state = project.editState,
                             activeVideoClip = activeVideoClip,
                             totalDurationMs = project.effectiveTotalDurationMs().coerceAtLeast(1000L),
-                            currentPlayheadMs = currentPlayheadMs,
+                            currentTimeMsState = currentTimeMsState,
                             filmstripThumbs = filmstripThumbs,
                             onSeekMs = onSeekMs,
                             onSelectCanvasPreset = onSelectCanvasPreset,
@@ -2594,7 +2683,7 @@ private fun VideoToolDetailPanel(
     state: EditSnapshot,
     activeVideoClip: VideoClipItem?,
     totalDurationMs: Long = 5_000L,
-    currentPlayheadMs: Long = 0L,
+    currentTimeMsState: StateFlow<Long>? = null,
     filmstripThumbs: List<android.graphics.Bitmap> = emptyList(),
     onSeekMs: (Long) -> Unit = {},
     onSelectCanvasPreset: (String, String) -> Unit,
@@ -2663,7 +2752,7 @@ private fun VideoToolDetailPanel(
                     smoothSlowMo = activeVideoClip?.smoothSlowMo ?: state.smoothSlowMoEnabled,
                     speedRamps = state.activeEffectsPlan?.speedRamps.orEmpty(),
                     clipDurationMs = totalDurationMs,
-                    currentTimeMs = currentPlayheadMs,
+                    currentTimeMs = currentTimeMsState?.collectAsState()?.value ?: 0L,
                     filmstripThumbs = filmstripThumbs,
                     onSpeedChange = onSetVideoClipSpeed,
                     onKeepPitchToggle = onSetVideoClipKeepPitch,

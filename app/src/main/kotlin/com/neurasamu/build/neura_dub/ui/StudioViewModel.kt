@@ -120,6 +120,7 @@ class StudioViewModel @Inject constructor(
     val effectsApplyState: StateFlow<MakeEffectsUiState> = _effectsApplyState.asStateFlow()
     private var preMakeEffectsSnapshot: EditSnapshot? = null
     private var makeEffectsJob: Job? = null
+    private var reverseClipJob: Job? = null
 
     private val _activeProject = MutableStateFlow<StudioProject?>(null)
     val activeProject: StateFlow<StudioProject?> = _activeProject.asStateFlow()
@@ -2097,12 +2098,12 @@ class StudioViewModel @Inject constructor(
             return
         }
 
-        viewModelScope.launch {
-            showBanner("Reversing clip in HD...")
+        reverseClipJob?.cancel()
+        reverseClipJob = viewModelScope.launch {
             _effectsApplyState.value = MakeEffectsUiState(
                 stage = EffectsApplyStage.LOADING,
-                progress = 0.10f,
-                statusLine = "Reversing clip on GPU (HD)..."
+                progress = 0.05f,
+                statusLine = "Reversing"
             )
             val res = ReverseClipEngine.reverseClipToMp4(appContext, target) { p ->
                 _effectsApplyState.value = MakeEffectsUiState(
@@ -2591,6 +2592,15 @@ class StudioViewModel @Inject constructor(
                 _statusBanner.value = null
             }
         }
+    }
+
+    fun cancelActiveBackgroundTask() {
+        reverseClipJob?.cancel()
+        reverseClipJob = null
+        makeEffectsJob?.cancel()
+        makeEffectsJob = null
+        _effectsApplyState.value = MakeEffectsUiState()
+        showBanner("Task stopped")
     }
 
     fun clearEffectsApplyState() {

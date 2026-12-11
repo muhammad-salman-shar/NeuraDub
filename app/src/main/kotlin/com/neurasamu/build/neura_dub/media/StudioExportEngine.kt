@@ -2099,9 +2099,13 @@ object StudioExportEngine {
         private fun initOverlayTexture(w: Int, h: Int) {
             // Supersample overlay & SaMuDub watermark canvas to >= 1080px long-edge so watermark & text stay 100% razor-sharp even on low-res video exports
             val longEdge = max(w, h).coerceAtLeast(1)
-            val upScale = if (longEdge < 1080) (1080f / longEdge.toFloat()).coerceAtMost(2.5f) else 1.0f
-            overlayBmpW = (w * upScale).roundToInt().coerceIn(w, 2160)
-            overlayBmpH = (h * upScale).roundToInt().coerceIn(h, 2160)
+            val scaleFactor = when {
+                longEdge < 1080 -> (1080f / longEdge.toFloat()).coerceAtMost(2.5f)
+                longEdge > 2048 -> 2048f / longEdge.toFloat()
+                else -> 1.0f
+            }
+            overlayBmpW = (w * scaleFactor).roundToInt().coerceIn(16, 2048)
+            overlayBmpH = (h * scaleFactor).roundToInt().coerceIn(16, 2048)
             val bmp = Bitmap.createBitmap(overlayBmpW, overlayBmpH, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bmp)
             overlayBitmap = bmp
@@ -2454,7 +2458,7 @@ object StudioExportEngine {
                     val bmp = overlayBitmap
                     val cvs = overlayCanvas
                     if (bmp != null && cvs != null && !bmp.isRecycled) {
-                        renderOverlayFrame(cvs, overlayBmpW.coerceAtLeast(width), overlayBmpH.coerceAtLeast(height), globalTimeMs)
+                        renderOverlayFrame(cvs, bmp.width, bmp.height, globalTimeMs)
                         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, overlayTextureId)
                         GLUtils.texSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, bmp)
                     }

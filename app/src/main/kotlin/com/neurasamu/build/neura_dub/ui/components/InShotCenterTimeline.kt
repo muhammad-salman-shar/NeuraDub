@@ -320,19 +320,20 @@ fun InShotCenterTimeline(
             }
     }
 
-    // 2. Playback & Programmatic Seek (Reset ↺ / Split) -> Keep scrollState 1:1 with currentTimeMs
-    val currentTimeMs by currentTimeMsState.collectAsState()
-    LaunchedEffect(currentTimeMs, isPlaying, pxPerSec) {
-        if (!scrollState.isScrollInProgress && !isDraggingTrimHandle) {
-            val targetScrollPx = visibleGlobalMsToScrollPx(currentTimeMs)
-                .coerceIn(0, scrollState.maxValue)
-            val threshold = if (isPlaying) 0 else 3
-            if (abs(targetScrollPx - scrollState.value) > threshold) {
-                isProgrammaticScroll = true
-                try {
-                    scrollState.scrollTo(targetScrollPx)
-                } finally {
-                    isProgrammaticScroll = false
+    // 2. Zero-Recomposition Playback & Programmatic Seek -> Collect inside coroutine so 18-thumb timeline NEVER recomposes 60x/sec!
+    LaunchedEffect(currentTimeMsState, isPlaying, pxPerSec) {
+        currentTimeMsState.collect { timeMs ->
+            if (!scrollState.isScrollInProgress && !isDraggingTrimHandle) {
+                val targetScrollPx = visibleGlobalMsToScrollPx(timeMs)
+                    .coerceIn(0, scrollState.maxValue)
+                val threshold = if (isPlaying) 0 else 3
+                if (abs(targetScrollPx - scrollState.value) > threshold) {
+                    isProgrammaticScroll = true
+                    try {
+                        scrollState.scrollTo(targetScrollPx)
+                    } finally {
+                        isProgrammaticScroll = false
+                    }
                 }
             }
         }
@@ -399,12 +400,12 @@ fun InShotCenterTimeline(
     val trackRowHeightPx = with(density) { (trackHeightDp + trackSpacingDp).toPx() }.coerceAtLeast(1f)
     val collapsedBarHeightPx = with(density) { 10.dp.toPx() }
 
-    // Synchronous timecode label derived directly from scrollState.value (zero clock divergence!)
-    val displayTimeMs = if (isPlaying) currentTimeMs else freshScrollTimeMs(scrollState.value)
+    // Derived synchronously from scrollState without subscribing top-level timeline to 60fps StateFlow
+    val displayTimeMs = freshScrollTimeMs(scrollState.value)
     TimelineDebugStore.latestLabelTimeMs = displayTimeMs
 
     val fullSourceStripWidthDp = clips.sumOf { c ->
-        val spd = c.speed.coerceIn(0.1f, 4.0f).toDouble()
+        val spd = c.speed.coerceIn(0.1f, 10.0f).toDouble()
         val spanSec = (((c.sourceMaxRatio - c.sourceMinRatio).coerceIn(0.0005f, 1f).toDouble() * c.durationMs.toDouble()) / spd) / 1000.0
         spanSec * InShotTimelineConstants.PX_PER_SECOND_DP.toDouble()
     }.coerceAtLeast(32.0).dp
