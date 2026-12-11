@@ -595,9 +595,9 @@ fun EditorScreen(
             }
         }
 
-        val activeTaskRunning = effectsApplyState.stage == EffectsApplyStage.LOADING ||
-            effectsApplyState.stage == EffectsApplyStage.VALIDATING ||
-            effectsApplyState.stage == EffectsApplyStage.COMPILING
+        val activeTaskRunning = effectsApplyState.stage == EffectsApplyStage.VALIDATING ||
+            effectsApplyState.stage == EffectsApplyStage.LOADING ||
+            effectsApplyState.stage == EffectsApplyStage.APPLYING
         val bgTaskLabel = when {
             activeTaskRunning -> effectsApplyState.statusLine.ifBlank { "Processing" }
             isDspCacheRendering -> "Syncing Speed & Audio"
