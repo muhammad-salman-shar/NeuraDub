@@ -815,7 +815,7 @@ fun StudioVideoSurfacePlayer(
             }
         } else {
             val liveAdjForView = VideoAdjustEngine.resolve(editState)
-            val viewAdjustTrigger = liveAdjForView.hashCode() * 31 + fxEval.hashCode() + (if (bypassColorAdjust) 1 else 0)
+            val viewAdjustTrigger = liveAdjForView.hashCode() * 31 + (editState.activeEffectsPlan?.hashCode() ?: 0) + (if (bypassColorAdjust) 1 else 0)
             AndroidView(
                 modifier = stageModifier,
                 factory = { ctx ->
