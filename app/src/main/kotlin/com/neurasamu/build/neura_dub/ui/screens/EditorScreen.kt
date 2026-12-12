@@ -19,6 +19,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import com.neurasamu.build.neura_dub.ui.components.StabilizerToolPanel
 import com.neurasamu.build.neura_dub.ui.components.MultiTrackStageBridge
 import com.neurasamu.build.neura_dub.ui.components.MultiTrackStageOverlay
+import com.neurasamu.build.neura_dub.ui.components.multitrack.MultiTrackStudioBottomPanel
 import com.neurasamu.build.neura_dub.ui.components.WatermarkEditorPanel
 import com.neurasamu.build.neura_dub.ui.components.TextStyleEditorSheet
 import com.neurasamu.build.neura_dub.ui.components.MakeEffectsUiState
@@ -271,6 +272,7 @@ fun EditorScreen(
     val isBgToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.BACKGROUND
     val isPipToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.PIP
     val isKeyframeToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.KEYFRAME
+    val isLayersToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.LAYERS
     var selectedKeyframeId by remember { mutableStateOf<String?>(null) }
     var selectedPipClipId by remember { mutableStateOf<String?>(null) }
     var selectedMultiTrackClipId by remember { mutableStateOf<String?>(null) }
@@ -620,6 +622,22 @@ fun EditorScreen(
                     },
                     onConfirm = {
                         selectedKeyframeId = null
+                        onConfirmToolEditSession()
+                    }
+                )
+            } else if (isLayersToolMode) {
+                MultiTrackStudioBottomPanel(
+                    state = project.editState,
+                    totalDurationMs = totalProjectDurMs,
+                    currentTimeMsState = currentTimeMsState,
+                    selectedClipId = selectedMultiTrackClipId,
+                    onSelectClip = { selectedMultiTrackClipId = it },
+                    onMaskEditActiveChanged = { isMultiTrackMaskEdit = it },
+                    onSeekMs = onUserScrubTimeMs,
+                    onPausePlayback = onPausePlayback,
+                    onUpdateEdit = onUpdateEdit,
+                    onDone = {
+                        isMultiTrackMaskEdit = false
                         onConfirmToolEditSession()
                     }
                 )
@@ -974,7 +992,7 @@ fun EditorScreen(
                 )
             }
 
-            if (!((isAnimToolMode && isAnimPickerOpen) || (isEffectToolMode && isEffectPickerOpen))) {
+            if (!isLayersToolMode && !((isAnimToolMode && isAnimPickerOpen) || (isEffectToolMode && isEffectPickerOpen))) {
             InShotCenterTimeline(
                 project = project,
                 totalDurationMs = totalProjectDurMs,
@@ -3235,6 +3253,7 @@ private fun formatEstimatedMbSize(bytes: Long): String {
 private fun videoToolIcon(tool: VideoTool): ImageVector = when (tool) {
     VideoTool.CANVAS -> StudioIcons.CropFrame
     VideoTool.KEYFRAME -> StudioIcons.KeyframeDiamond
+    VideoTool.LAYERS -> StudioIcons.KeyframeDiamond
     VideoTool.CROP -> StudioIcons.CropFrame
     VideoTool.ANIMATION -> StudioIcons.MotionBlurAnim
     VideoTool.EFFECTS -> StudioIcons.SparklesMagic
