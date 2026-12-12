@@ -17,6 +17,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import com.neurasamu.build.neura_dub.ui.components.StabilizerToolPanel
+import com.neurasamu.build.neura_dub.ui.components.MultiTrackStageBridge
+import com.neurasamu.build.neura_dub.ui.components.MultiTrackStageOverlay
 import com.neurasamu.build.neura_dub.ui.components.WatermarkEditorPanel
 import com.neurasamu.build.neura_dub.ui.components.TextStyleEditorSheet
 import com.neurasamu.build.neura_dub.ui.components.MakeEffectsUiState
@@ -271,6 +273,8 @@ fun EditorScreen(
     val isKeyframeToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.KEYFRAME
     var selectedKeyframeId by remember { mutableStateOf<String?>(null) }
     var selectedPipClipId by remember { mutableStateOf<String?>(null) }
+    var selectedMultiTrackClipId by remember { mutableStateOf<String?>(null) }
+    var isMultiTrackMaskEdit by remember { mutableStateOf(false) }
     var pipEditOpenTrigger by remember { mutableStateOf(0) }
     val isTextToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.TEXT
     var selectedTextClipId by remember { mutableStateOf<String?>(null) }
@@ -446,6 +450,15 @@ fun EditorScreen(
                 onAdvanceToClipIndex = onAdvanceToClipIndex,
                 onFrameTimeUpdate = onFrameTimeUpdate,
                 onPlaybackCompleted = onMediaPlaybackCompleted,
+                multiTrackBridge = MultiTrackStageBridge(
+                    tracks = project.editState.multiTracks,
+                    selectedClipId = selectedMultiTrackClipId,
+                    isMaskEditActive = isMultiTrackMaskEdit,
+                    onSelectClip = { selectedMultiTrackClipId = it },
+                    onUpdateTracks = { updatedTracks ->
+                        onUpdateEdit { it.copy(multiTracks = updatedTracks) }
+                    }
+                ),
                 onPlayerError = onMediaPlayerError
             )
             if (statusBanner != null && !isFullscreenPreview) {
@@ -1645,6 +1658,7 @@ private fun StudioStagePreview(
     onAdvanceToClipIndex: (Int) -> Unit,
     onFrameTimeUpdate: (Long) -> Unit,
     onPlaybackCompleted: () -> Unit,
+    multiTrackBridge: MultiTrackStageBridge? = null,
     onPlayerError: (String) -> Unit
 ) {
     val state = project.editState
@@ -1801,6 +1815,13 @@ private fun StudioStagePreview(
                 onUpdatePip = onUpdatePipClip,
                 modifier = Modifier.fillMaxSize()
             )
+            if (multiTrackBridge != null && multiTrackBridge.tracks.isNotEmpty()) {
+                MultiTrackStageOverlay(
+                    bridge = multiTrackBridge,
+                    currentTimeMsState = currentTimeMsState,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
             if (isKeyframeToolMode) {
                 KeyframeStageOverlay(
                     keyframes = state.activeEffectsPlan?.cameraKeyframes.orEmpty(),

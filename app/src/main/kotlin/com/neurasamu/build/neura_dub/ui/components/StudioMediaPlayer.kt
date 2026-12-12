@@ -57,6 +57,7 @@ import com.neurasamu.build.neura_dub.media.EffectsMotionEngine
 import com.neurasamu.build.neura_dub.media.SubjectCutoutEngine
 import com.neurasamu.build.neura_dub.model.EffectsMaskLayer
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.mutableLongStateOf
 import kotlinx.coroutines.isActive
 import java.io.File
 import java.io.FileInputStream
@@ -614,30 +615,26 @@ fun StudioVideoSurfacePlayer(
         }
         val userZoom = if (isCropToolActive) 1.0f else editState.canvasZoom.coerceIn(0.1f, 4.0f)
 
-        val liveTimeMs = currentTimeMsState?.collectAsState()?.value ?: getCurrentGlobalTimeMs()
-        val fxEval = if (!bypassColorAdjust && !isCropToolActive) {
-            EffectsMotionEngine.evaluateForTimeline(editState.activeEffectsPlan, clips, liveTimeMs)
-        } else {
-            EffectsMotionEngine.NEUTRAL
+        val liveTimeState = remember { mutableLongStateOf(currentTimeMsState?.value ?: getCurrentGlobalTimeMs()) }
+        LaunchedEffect(currentTimeMsState) {
+            currentTimeMsState?.collect { tMs ->
+                liveTimeState.longValue = tMs
+            }
         }
-
-        val localStabMs = (trimStartMs.toLong() + ((liveTimeMs - clipStartGlobalMs).coerceAtLeast(0L) * clipSpeed).toLong())
-            .coerceIn(trimStartMs.toLong(), trimEndMs.toLong())
-        val stabEval = if (!isCropToolActive && !activeClip.isPhoto && activeClip.stabilizeLevel != "off") {
-            VideoStabilizerEngine.sampleTransformAt(activeClip, localStabMs)
-        } else {
-            StabilizeFrameTransform.IDENTITY
+        val needsDynamicTime = !isCropToolActive && (
+            (!bypassColorAdjust && editState.activeEffectsPlan != null) ||
+            (!activeClip.isPhoto && activeClip.stabilizeLevel != "off")
+        )
+        val cachedAdjustShader = remember {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                runCatching { RuntimeShader(VideoAdjustEngine.AGSL_ADJUST_SHADER) }.getOrNull()
+            } else null
         }
-
-        val finalScaleX = (fillScaleX * userZoom * fxEval.scale * stabEval.scale) / cropW
-        val finalScaleY = (fillScaleY * userZoom * fxEval.scale * stabEval.scale) / cropH
-        val flipSign = if (editState.flipHorizontal && !isCropToolActive) -1f else 1f
-        val cropShiftPxX = -cropCenterOffsetX * boxWpx * finalScaleX * flipSign
-        val cropShiftPxY = -cropCenterOffsetY * boxHpx * finalScaleY
-        val basePanX = if (isCropToolActive) 0f else (editState.canvasPanX + fxEval.panX + stabEval.panX).coerceIn(-1.8f, 1.8f) * boxWpx
-        val basePanY = if (isCropToolActive) 0f else (editState.canvasPanY + fxEval.panY + stabEval.panY).coerceIn(-1.8f, 1.8f) * boxHpx
-        val transX = basePanX + cropShiftPxX
-        val transY = basePanY + cropShiftPxY
+        val cachedProFxShader = remember {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                runCatching { RuntimeShader(EffectsMotionEngine.AGSL_PRO_EFFECTS_SHADER) }.getOrNull()
+            } else null
+        }
 
         val stageModifier = Modifier
             .fillMaxSize()
@@ -656,6 +653,29 @@ fun StudioVideoSurfacePlayer(
                 }
             )
             .graphicsLayer {
+                val liveTimeMs = if (needsDynamicTime) liveTimeState.longValue else 0L
+                val fxEval = if (!bypassColorAdjust && !isCropToolActive && editState.activeEffectsPlan != null) {
+                    EffectsMotionEngine.evaluateForTimeline(editState.activeEffectsPlan, clips, liveTimeMs)
+                } else {
+                    EffectsMotionEngine.NEUTRAL
+                }
+                val stabEval = if (!isCropToolActive && !activeClip.isPhoto && activeClip.stabilizeLevel != "off") {
+                    val localStabMs = (trimStartMs.toLong() + ((liveTimeMs - clipStartGlobalMs).coerceAtLeast(0L) * clipSpeed).toLong())
+                        .coerceIn(trimStartMs.toLong(), trimEndMs.toLong())
+                    VideoStabilizerEngine.sampleTransformAt(activeClip, localStabMs)
+                } else {
+                    StabilizeFrameTransform.IDENTITY
+                }
+                val finalScaleX = (fillScaleX * userZoom * fxEval.scale * stabEval.scale) / cropW
+                val finalScaleY = (fillScaleY * userZoom * fxEval.scale * stabEval.scale) / cropH
+                val flipSign = if (editState.flipHorizontal && !isCropToolActive) -1f else 1f
+                val cropShiftPxX = -cropCenterOffsetX * boxWpx * finalScaleX * flipSign
+                val cropShiftPxY = -cropCenterOffsetY * boxHpx * finalScaleY
+                val basePanX = if (isCropToolActive) 0f else (editState.canvasPanX + fxEval.panX + stabEval.panX).coerceIn(-1.8f, 1.8f) * boxWpx
+                val basePanY = if (isCropToolActive) 0f else (editState.canvasPanY + fxEval.panY + stabEval.panY).coerceIn(-1.8f, 1.8f) * boxHpx
+                val transX = basePanX + cropShiftPxX
+                val transY = basePanY + cropShiftPxY
+
                 scaleX = finalScaleX * (if (editState.flipHorizontal) -1f else 1f)
                 scaleY = finalScaleY
                 translationX = transX
@@ -669,7 +689,7 @@ fun StudioVideoSurfacePlayer(
                 if ((applyAdjust || applyProFx) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     renderEffect = try {
                         val adjustFx = if (applyAdjust) {
-                            val adjSh = RuntimeShader(VideoAdjustEngine.AGSL_ADJUST_SHADER).apply {
+                            val adjSh = (cachedAdjustShader ?: RuntimeShader(VideoAdjustEngine.AGSL_ADJUST_SHADER)).apply {
                                 setFloatUniform("uResolution", boxWpx, boxHpx)
                                 setFloatUniform("uBrightness", adj.brightness)
                                 setFloatUniform("uContrast", adj.contrast)
@@ -690,7 +710,7 @@ fun StudioVideoSurfacePlayer(
                         } else null
 
                         val proFx = if (applyProFx) {
-                            val proSh = RuntimeShader(EffectsMotionEngine.AGSL_PRO_EFFECTS_SHADER).apply {
+                            val proSh = (cachedProFxShader ?: RuntimeShader(EffectsMotionEngine.AGSL_PRO_EFFECTS_SHADER)).apply {
                                 setFloatUniform("uResolution", boxWpx, boxHpx)
                                 setFloatUniform("uTime", fxEval.timeSec)
                                 // Base color/HSL is already applied in adjustFx; only apply fxEval deltas here
@@ -755,16 +775,23 @@ fun StudioVideoSurfacePlayer(
                 }
             }
 
-        val activeCleanCutout = editState.activeEffectsPlan?.cutoutReveals?.lastOrNull { cut ->
+        val hasCleanCutouts = editState.activeEffectsPlan?.cutoutReveals?.any { cut ->
             (cut.revealStyle == "clean_person" || cut.revealStyle == "clean_background") &&
-                !cut.cachedCutoutPath.isNullOrBlank() &&
-                liveTimeMs in cut.startMs..(cut.startMs + cut.durationMs)
-        }
-        val activeCutoutBmp = if (activeCleanCutout != null) {
-            SubjectCutoutEngine.loadCutoutFrameAt(
-                activeCleanCutout.cachedCutoutPath,
-                (liveTimeMs - activeCleanCutout.startMs).coerceAtLeast(0L)
-            )
+                !cut.cachedCutoutPath.isNullOrBlank()
+        } == true
+        val activeCutoutBmp = if (hasCleanCutouts) {
+            val cutTimeMs = liveTimeState.longValue
+            val activeCleanCutout = editState.activeEffectsPlan?.cutoutReveals?.lastOrNull { cut ->
+                (cut.revealStyle == "clean_person" || cut.revealStyle == "clean_background") &&
+                    !cut.cachedCutoutPath.isNullOrBlank() &&
+                    cutTimeMs in cut.startMs..(cut.startMs + cut.durationMs)
+            }
+            if (activeCleanCutout != null) {
+                SubjectCutoutEngine.loadCutoutFrameAt(
+                    activeCleanCutout.cachedCutoutPath,
+                    (cutTimeMs - activeCleanCutout.startMs).coerceAtLeast(0L)
+                )
+            } else null
         } else null
 
         if (activeCutoutBmp != null) {
