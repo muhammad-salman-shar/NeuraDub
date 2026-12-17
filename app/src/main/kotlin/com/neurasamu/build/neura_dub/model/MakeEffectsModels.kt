@@ -205,7 +205,20 @@ data class EffectsKineticTextSpec(
     val maxWidthRatio: Float = 0.88f,
     val animIn: String = "pop",
     val animOut: String = "fade",
-    val zOrder: String = "front"
+    val zOrder: String = "front",
+    val scale: Float = 1.0f,
+    val rotationDeg: Float = 0f,
+    val opacity: Float = 1.0f,
+    val keyframeChannels: Map<AnimatableProperty, KeyframeChannel> = emptyMap()
+)
+
+@Serializable
+data class EffectsPipKeyframeSpec(
+    val pipIndex: Int = 0,
+    val pipId: String = "",
+    val blendMode: String = "",
+    val blurRadius: Float? = null,
+    val keyframeChannels: Map<AnimatableProperty, KeyframeChannel> = emptyMap()
 )
 
 @Serializable
@@ -428,6 +441,7 @@ data class MakeEffectsSpec(
     val maskLayers: List<EffectsMaskLayer> = emptyList(),
     val audioAutomations: List<EffectsAudioAutomation> = emptyList(),
     val kineticTexts: List<EffectsKineticTextSpec> = emptyList(),
+    val pipKeyframes: List<EffectsPipKeyframeSpec> = emptyList(),
     val audioFx: EffectsAudioFxSpec = EffectsAudioFxSpec()
 )
 

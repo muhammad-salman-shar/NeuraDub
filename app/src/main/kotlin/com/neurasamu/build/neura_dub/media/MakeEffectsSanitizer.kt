@@ -27,6 +27,11 @@ import com.neurasamu.build.neura_dub.model.EffectsSubjectFxSpec
 import com.neurasamu.build.neura_dub.model.EffectsTimelineOp
 import com.neurasamu.build.neura_dub.model.EffectsTransitionItem
 import com.neurasamu.build.neura_dub.model.EffectsVisualItem
+import com.neurasamu.build.neura_dub.model.AnimatableProperty
+import com.neurasamu.build.neura_dub.model.EasingCurve
+import com.neurasamu.build.neura_dub.model.EffectsPipKeyframeSpec
+import com.neurasamu.build.neura_dub.model.Keyframe
+import com.neurasamu.build.neura_dub.model.KeyframeChannel
 import com.neurasamu.build.neura_dub.model.MakeEffectsSpec
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -172,8 +177,7 @@ object MakeEffectsSanitizer {
 
     private val VALID_EASINGS = setOf(
         "linear", "ease_in", "ease_out", "ease_in_out", "bounce", "elastic",
-        "expo_out", "expo_in", "snappy", "whip", "overshoot"
-    )
+        "expo_out", "expo_in", "snappy", "whip", "overshoot", "ease_in_1", "ease_in_2", "ease_out_1", "ease_out_2", "bounce_1", "bounce_2", "bounce_3")
 
     private val VALID_FONTS = setOf("bold", "sans", "serif", "condensed", "mono", "display")
     private val VALID_TEXT_ANIMS = setOf(
@@ -447,7 +451,13 @@ object MakeEffectsSanitizer {
                 startMs = startMs,
                 durationMs = durMs,
                 intensity = normInt,
-                clipIndex = (o.intAny("clip_index", "clipIndex") ?: -1).coerceIn(-1, 64)
+                clipIndex = (o.intAny("clip_index", "clipIndex") ?: -1).coerceIn(-1, 64),
+                keyframeChannels = parseKeyframeChannels(
+                    arr = o.arrAny("keyframes", "keyframe_channels", "kf"),
+                    allowedProps = setOf(AnimatableProperty.FX_INTENSITY),
+                    clipStartMs = startMs,
+                    clipDurationMs = durMs
+                )
             )
         }
 
@@ -538,7 +548,13 @@ object MakeEffectsSanitizer {
                 yAmp = yAmp,
                 sliceSize = sliceSize,
                 rgbOffset = rgbOffset,
-                clipIndex = (o.intAny("clip_index", "clipIndex") ?: -1).coerceIn(-1, 64)
+                clipIndex = (o.intAny("clip_index", "clipIndex") ?: -1).coerceIn(-1, 64),
+                keyframeChannels = parseKeyframeChannels(
+                    arr = o.arrAny("keyframes", "keyframe_channels", "kf"),
+                    allowedProps = setOf(AnimatableProperty.FX_INTENSITY),
+                    clipStartMs = startMs,
+                    clipDurationMs = durMs
+                )
             )
         }
 
@@ -773,7 +789,23 @@ object MakeEffectsSanitizer {
                 animIn = animIn,
                 animOut = animOut,
                 zOrder = normalizeToken(o.strAny("z_order", "zOrder", "depth") ?: "front")
-                    .let { if (it in setOf("behind_subject", "behind", "back", "under_cutout")) "behind_subject" else "front" }
+                    .let { if (it in setOf("behind_subject", "behind", "back", "under_cutout")) "behind_subject" else "front" },
+                scale = (o.floatAny("scale", "zoom") ?: 1.0f).coerceIn(0.25f, 4.0f),
+                rotationDeg = (o.floatAny("rotation", "rotation_deg", "rotationDeg") ?: 0f).coerceIn(-360f, 360f),
+                opacity = (o.floatAny("opacity", "alpha") ?: 1.0f).let { if (it > 1.5f) it / 100f else it }.coerceIn(0f, 1f),
+                keyframeChannels = parseKeyframeChannels(
+                    arr = o.arrAny("keyframes", "keyframe_channels", "kf"),
+                    allowedProps = setOf(
+                        AnimatableProperty.POS_X,
+                        AnimatableProperty.POS_Y,
+                        AnimatableProperty.SCALE_X,
+                        AnimatableProperty.ROTATION,
+                        AnimatableProperty.OPACITY,
+                        AnimatableProperty.TEXT_TRACKING
+                    ),
+                    clipStartMs = ktStart,
+                    clipDurationMs = ktDur
+                )
             )
         }
 
@@ -973,7 +1005,23 @@ object MakeEffectsSanitizer {
                 cornerRadius = (o.floatAny("corner_radius", "cornerRadius", "radius") ?: 0.08f).coerceIn(0f, 0.5f),
                 invert = o.boolAny("invert", "inverted") ?: false,
                 opacity = op,
-                bgColorHex = parseColorHex(o.strAny("bg_color", "color", "bgColor")) ?: 0xFF000000
+                bgColorHex = parseColorHex(o.strAny("bg_color", "color", "bgColor")) ?: 0xFF000000,
+                maskSpace = normalizeToken(o.strAny("mask_space", "maskSpace", "space") ?: "local")
+                    .let { if (it in setOf("world", "screen", "screen_locked")) "world" else "local" },
+                keyframeChannels = parseKeyframeChannels(
+                    arr = o.arrAny("keyframes", "keyframe_channels", "kf"),
+                    allowedProps = setOf(
+                        AnimatableProperty.MASK_POS_X,
+                        AnimatableProperty.MASK_POS_Y,
+                        AnimatableProperty.MASK_WIDTH,
+                        AnimatableProperty.MASK_HEIGHT,
+                        AnimatableProperty.MASK_ROTATION,
+                        AnimatableProperty.MASK_FEATHER,
+                        AnimatableProperty.OPACITY
+                    ),
+                    clipStartMs = st,
+                    clipDurationMs = dur
+                )
             )
         }
 
@@ -1005,6 +1053,39 @@ object MakeEffectsSanitizer {
                 easing = ease,
                 cubicBezier = parseCubicBezier(o)
             )
+        }
+
+        val pipKeyframes = mutableListOf<EffectsPipKeyframeSpec>()
+        root.arrAny("pip_keyframes", "pipKeyframes", "pip_animations", "pip_ops")?.forEach { el ->
+            val o = el as? JsonObject ?: return@forEach
+            val pipIdx = (o.intAny("pip_index", "pipIndex", "index") ?: 0).coerceIn(0, 32)
+            val pipId = o.strAny("pip_id", "pipId", "id")?.take(64) ?: ""
+            val blend = normalizeToken(o.strAny("blend_mode", "blendMode", "blend") ?: "")
+                .let { if (it in setOf("normal", "lighten", "screen", "multiply", "overlay", "add")) it else "" }
+            val blurVal = o.floatAny("blur_radius", "blurRadius", "blur")?.coerceIn(0f, 100f)
+            val channels = parseKeyframeChannels(
+                arr = o.arrAny("keyframes", "keyframe_channels", "kf"),
+                allowedProps = setOf(
+                    AnimatableProperty.POS_X,
+                    AnimatableProperty.POS_Y,
+                    AnimatableProperty.SCALE_X,
+                    AnimatableProperty.ROTATION,
+                    AnimatableProperty.OPACITY,
+                    AnimatableProperty.MASK_FEATHER,
+                    AnimatableProperty.BLUR_RADIUS
+                ),
+                clipStartMs = (o.longAny("start_ms", "startMs") ?: 0L).coerceAtLeast(0L),
+                clipDurationMs = (o.longAny("duration_ms", "durationMs") ?: 60_000L).coerceAtLeast(100L)
+            )
+            if (channels.isNotEmpty() || blend.isNotEmpty() || blurVal != null) {
+                pipKeyframes += EffectsPipKeyframeSpec(
+                    pipIndex = pipIdx,
+                    pipId = pipId,
+                    blendMode = blend,
+                    blurRadius = blurVal,
+                    keyframeChannels = channels
+                )
+            }
         }
 
         val autoSmoothSlowMo = smoothSlowMo ||
@@ -1042,6 +1123,7 @@ object MakeEffectsSanitizer {
             maskLayers = maskLayers.take(16),
             audioAutomations = audioAutomations.take(16),
             kineticTexts = kineticTexts.take(120),
+            pipKeyframes = pipKeyframes.take(16),
             audioFx = audioFx
         )
 
@@ -1052,7 +1134,7 @@ object MakeEffectsSanitizer {
         if (transitions.isNotEmpty()) activeModules++
         if (colorGrade.enabled || adjustmentLayers.isNotEmpty() || subjectFxLayers.isNotEmpty() || deleteIds.isNotEmpty()) activeModules++
         if (beatSync.enabled || subjectFx.enabled || collageLayers.isNotEmpty() || cutoutReveals.isNotEmpty() || motionGraphics.isNotEmpty()) activeModules++
-        if (kineticTexts.isNotEmpty() || audioFx.enabled || overlayLayers.isNotEmpty() || sfxLayers.isNotEmpty() || maskLayers.isNotEmpty() || audioAutomations.isNotEmpty()) activeModules++
+        if (kineticTexts.isNotEmpty() || pipKeyframes.isNotEmpty() || audioFx.enabled || overlayLayers.isNotEmpty() || sfxLayers.isNotEmpty() || maskLayers.isNotEmpty() || audioAutomations.isNotEmpty()) activeModules++
 
         if (activeModules == 0) {
             return SanitizeResult.Failure("No valid effects found in JSON. Copy a prompt card and ask AI for a NeuraDub JSON effect.")
@@ -1088,6 +1170,100 @@ object MakeEffectsSanitizer {
     private fun normUnsigned(raw: Float?): Float {
         if (raw == null) return 0f
         return if (raw > 1.5f) (raw / 100f).coerceIn(0f, 1f) else raw.coerceIn(0f, 1f)
+    }
+
+    private fun parseEasingCurveFromJson(o: JsonObject): EasingCurve? {
+        val bez = parseCubicBezier(o)
+        if (bez.size == 4) {
+            return EasingCurve.customBezier(bez[0], bez[1], bez[2], bez[3])
+        }
+        val raw = o.strAny("easing", "easing_out", "easingOut", "curve") ?: return null
+        return when (normalizeToken(raw)) {
+            "linear" -> EasingCurve.LINEAR
+            "ease_in", "ease_in_1" -> EasingCurve.EASE_IN_1
+            "ease_in_2", "expo_in" -> EasingCurve.EASE_IN_2
+            "ease_out", "ease_out_1", "ease_in_out", "snappy", "expo_out" -> EasingCurve.EASE_OUT_1
+            "ease_out_2", "whip" -> EasingCurve.EASE_OUT_2
+            "bounce_1" -> EasingCurve.BOUNCE_1
+            "bounce", "bounce_2", "overshoot" -> EasingCurve.BOUNCE_2
+            "bounce_3", "elastic" -> EasingCurve.BOUNCE_3
+            else -> EasingCurve.EASE_OUT_1
+        }
+    }
+
+    private fun parseKeyframeChannels(
+        arr: JsonArray?,
+        allowedProps: Set<AnimatableProperty>,
+        clipStartMs: Long,
+        clipDurationMs: Long
+    ): Map<AnimatableProperty, KeyframeChannel> {
+        if (arr == null || arr.isEmpty()) return emptyMap()
+        data class RawNode(val rawMs: Long, val hasExplicitOffset: Boolean, val obj: JsonObject, val explicitCurve: EasingCurve?)
+        val rawNodes = mutableListOf<RawNode>()
+        arr.forEach { el ->
+            val o = el as? JsonObject ?: return@forEach
+            val offsetMs = o.longAny("time_offset_ms", "offset_ms", "local_ms", "timeOffsetMs")
+            val timeMs = o.longAny("time_ms", "at_ms", "timestamp_ms", "timeMs")
+            val chosen = offsetMs ?: timeMs ?: return@forEach
+            rawNodes += RawNode(
+                rawMs = chosen.coerceAtLeast(0L),
+                hasExplicitOffset = (offsetMs != null),
+                obj = o,
+                explicitCurve = parseEasingCurveFromJson(o)
+            )
+        }
+        if (rawNodes.isEmpty()) return emptyMap()
+
+        // Smart Global->Local auto-normalization: if AI gave absolute clip timestamps (>= clipStartMs), shift to local offset!
+        val treatAsGlobal = clipStartMs > 0L &&
+            rawNodes.none { it.hasExplicitOffset } &&
+            rawNodes.all { it.rawMs in clipStartMs..(clipStartMs + clipDurationMs + 500L) }
+
+        val normalized = rawNodes.mapIndexed { idx, n ->
+            val localMs = (if (treatAsGlobal) (n.rawMs - clipStartMs) else n.rawMs).coerceIn(0L, 3_600_000L)
+            Triple(idx, localMs, n)
+        }.sortedBy { it.second }
+
+        val buckets = mutableMapOf<AnimatableProperty, MutableList<Keyframe>>()
+        for (i in normalized.indices) {
+            val (origIdx, localMs, node) = normalized[i]
+            val o = node.obj
+            // Support both CapCut style (easing on start KF) and camera style (easing on target KF)
+            val curve = node.explicitCurve
+                ?: normalized.getOrNull(i + 1)?.third?.explicitCurve
+                ?: EasingCurve.EASE_OUT_1
+
+            fun addIfPresent(prop: AnimatableProperty, rawValue: Float?, percentNormalize: Boolean = false) {
+                if (prop !in allowedProps || rawValue == null) return
+                val v = if (percentNormalize && rawValue > 1.5f) rawValue / 100f else rawValue
+                val clamped = v.coerceIn(prop.minValue, prop.maxValue)
+                buckets.getOrPut(prop) { mutableListOf() } += Keyframe(
+                    id = "aikf_${prop.name.lowercase()}_$origIdx",
+                    timeOffsetMs = localMs,
+                    value = clamped,
+                    easingOut = curve
+                )
+            }
+
+            addIfPresent(AnimatableProperty.POS_X, o.floatAny("x", "pos_x", "posX"))
+            addIfPresent(AnimatableProperty.POS_Y, o.floatAny("y", "pos_y", "posY"))
+            addIfPresent(AnimatableProperty.SCALE_X, o.floatAny("scale", "zoom", "width_frac", "widthFrac"))
+            addIfPresent(AnimatableProperty.ROTATION, o.floatAny("rotation", "rotation_deg", "rotationDeg", "angle"))
+            addIfPresent(AnimatableProperty.OPACITY, o.floatAny("opacity", "alpha"), percentNormalize = true)
+            addIfPresent(AnimatableProperty.TEXT_TRACKING, o.floatAny("letter_spacing", "letterSpacing", "tracking"))
+            addIfPresent(AnimatableProperty.MASK_POS_X, o.floatAny("x", "mask_x", "pos_x", "posX"))
+            addIfPresent(AnimatableProperty.MASK_POS_Y, o.floatAny("y", "mask_y", "pos_y", "posY"))
+            addIfPresent(AnimatableProperty.MASK_WIDTH, o.floatAny("width", "w", "size", "mask_width"))
+            addIfPresent(AnimatableProperty.MASK_HEIGHT, o.floatAny("height", "h", "size", "mask_height"))
+            addIfPresent(AnimatableProperty.MASK_ROTATION, o.floatAny("rotation", "rotation_deg", "angle_deg", "mask_rotation"))
+            addIfPresent(AnimatableProperty.MASK_FEATHER, o.floatAny("feather", "softness"), percentNormalize = true)
+            addIfPresent(AnimatableProperty.BLUR_RADIUS, o.floatAny("blur", "blur_radius", "blurRadius"))
+            addIfPresent(AnimatableProperty.FX_INTENSITY, o.floatAny("intensity", "strength", "amount"))
+        }
+
+        return buckets.mapValues { (prop, list) ->
+            KeyframeChannel(prop, list.sortedBy { it.timeOffsetMs }.take(48))
+        }
     }
 
     private fun parseCubicBezier(o: JsonObject): List<Float> {

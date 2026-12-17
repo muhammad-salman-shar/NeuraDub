@@ -582,11 +582,39 @@ object MakeEffectsCompiler {
                     maxWidthRatio = kt.maxWidthRatio.coerceIn(0.30f, 0.95f),
                     zOrder = kt.zOrder,
                     animIn = kt.animIn,
-                    animOut = kt.animOut
+                    animOut = kt.animOut,
+                    scale = kt.scale.coerceIn(0.25f, 4.0f),
+                    rotationDeg = kt.rotationDeg,
+                    opacity = kt.opacity.coerceIn(0f, 1f),
+                    keyframeChannels = kt.keyframeChannels
                 )
                 addedTexts++
             }
             next = next.copy(textClips = mergedTexts)
+        }
+
+        // MODULE 7A-2: AI PIP Keyframes -> Apply directly onto existing PIP overlay clips
+        if (spec.pipKeyframes.isNotEmpty() && next.pipClips.isNotEmpty()) {
+            val updatedPips = next.pipClips.toMutableList()
+            for (pk in spec.pipKeyframes) {
+                val targetIdx = when {
+                    pk.pipId.isNotBlank() -> updatedPips.indexOfFirst { it.id == pk.pipId }
+                    pk.pipIndex in updatedPips.indices -> pk.pipIndex
+                    else -> -1
+                }
+                if (targetIdx >= 0) {
+                    val prev = updatedPips[targetIdx]
+                    val mergedChannels = prev.keyframeChannels.toMutableMap().apply {
+                        putAll(pk.keyframeChannels)
+                    }
+                    updatedPips[targetIdx] = prev.copy(
+                        blendMode = if (pk.blendMode.isNotBlank()) pk.blendMode else prev.blendMode,
+                        blurRadius = pk.blurRadius ?: prev.blurRadius,
+                        keyframeChannels = mergedChannels
+                    )
+                }
+            }
+            next = next.copy(pipClips = updatedPips)
         }
 
         // ------------------------------------------------------------------

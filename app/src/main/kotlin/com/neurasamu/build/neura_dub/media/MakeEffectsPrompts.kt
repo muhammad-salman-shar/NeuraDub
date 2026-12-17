@@ -202,7 +202,7 @@ ROOT OBJECT:
 }
 
 SHARED EASING TOKENS:
-easing: "linear" | "ease_in" | "ease_out" | "ease_in_out" | "bounce" | "elastic" | "expo_out" | "expo_in" | "snappy" | "whip" | "overshoot"
+easing: "linear" | "ease_in_1" | "ease_in_2" | "ease_out_1" | "ease_out_2" | "ease_in_out" | "bounce_1" | "bounce_2" | "bounce_3" | "elastic" | "expo_out" | "expo_in" | "snappy" | "whip" | "overshoot"
 cubic_bezier (optional override): [x1, y1, x2, y2]
 
 1. canvas_ops (FULL CANVAS CONTROL — ratio, crop/fit, rotation, zoom, pan, mirror):
@@ -325,7 +325,8 @@ cubic_bezier (optional override): [x1, y1, x2, y2]
      "clip_index": -1, "start_ms": 0, "duration_ms": 2500,
      "x": 0..1, "y": 0..1, "width": 0.05..1.5, "height": 0.05..1.5,
      "rotation_deg": -180..180, "feather": 0..1, "corner_radius": 0..0.5,
-     "invert": false, "opacity": 0..1, "bg_color": "#000000"
+     "invert": false, "opacity": 0..1, "bg_color": "#000000", "mask_space": "local" | "world",
+     "keyframes": [ { "time_offset_ms": 0, "x": 0.2, "y": 0.5, "width": 0.5, "height": 0.5, "rotation_deg": 0, "feather": 0.15, "opacity": 1.0, "easing": "<easing>", "cubic_bezier": [x1,y1,x2,y2] } ]
    }
 
 14. cutout_reveals (on-device ML subject extraction):
@@ -362,7 +363,9 @@ cubic_bezier (optional override): [x1, y1, x2, y2]
      "size": 14..64, "color": "#FFFFFF", "border_color": "#000000",
      "anim_in": "none" | "fade" | "pop" | "slide_left" | "slide_right" | "slide_up" | "slide_down" | "typewriter",
      "anim_out": "none" | "fade" | "pop" | "slide_left" | "slide_right" | "slide_up" | "slide_down" | "typewriter",
-     "z_order": "front" | "behind_subject"
+     "z_order": "front" | "behind_subject",
+     "scale": 0.4..3.0, "rotation_deg": -180..180, "opacity": 0..1,
+     "keyframes": [ { "time_offset_ms": 0, "x": 0.5, "y": 0.8, "scale": 1.0, "rotation_deg": 0, "opacity": 1.0, "easing": "<easing>", "cubic_bezier": [x1,y1,x2,y2] } ]
    }
 
 18. sfx_layers (offline 48kHz WAV synthesizer):
@@ -381,6 +384,16 @@ cubic_bezier (optional override): [x1, y1, x2, y2]
    - beat_sync: { "enabled": false, "threshold": 0.25..0.95, "min_gap_ms": 150..2000 }
    - subject_fx: { "enabled": false, "bg_blur": 0..1, "dark_spotlight": 0..1, "neon_outline": 0..1, "neon_color": "#00E5FF", "subject_glow": 0..1 }
    - audio_fx: { "bass_boost": 0..1, "treble_boost": 0..1, "reverb": 0..1, "slowed_reverb": false, "speed": 0.5..2.0, "pitch": -12..12, "fade_in_ms": 0..8000, "fade_out_ms": 0..8000, "volume": 0..2.0 }
+
+21. pip_keyframes (animate existing PIP overlay layers by pip_index or pip_id; also visual_effects & combo_animations accept optional "keyframes": [{"time_offset_ms": 0, "intensity": 20..100, "easing": "<easing>"}]):
+   {
+     "pip_index": 0, "blend_mode": "normal" | "lighten" | "screen" | "multiply" | "overlay" | "add",
+     "blur_radius": 0..100,
+     "keyframes": [
+       { "time_offset_ms": 0, "x": 0.25, "y": 0.5, "scale": 0.42, "rotation_deg": 0, "opacity": 1.0, "blur_radius": 0, "easing": "bounce_2" },
+       { "time_offset_ms": 900, "x": 0.75, "y": 0.5, "scale": 0.65, "rotation_deg": 12, "opacity": 1.0, "blur_radius": 18 }
+     ]
+   }
 
 === OUTPUT FORMAT ===
 Return a brief 1-2 line note ONLY if the user needs to do a manual prep step; otherwise skip preamble completely and output ONE valid JSON object inside ```json ... ```."""
