@@ -17,6 +17,11 @@ import kotlin.math.abs
  * Works seamlessly across Text, Mask, PIP, Animation, Effects, and Main Video clips
  * in both real-time 60fps preview and 1:1 HD/2K MP4 export.
  */
+data class KeyframeToggleResult(
+    val channels: Map<AnimatableProperty, KeyframeChannel>,
+    val added: Boolean
+)
+
 object UniversalKeyframeEngine {
 
     private fun newKfId(): String = "kf_${UUID.randomUUID().toString().take(8)}"
@@ -102,7 +107,7 @@ object UniversalKeyframeEngine {
         propertiesWithCurrentValues: Map<AnimatableProperty, Float>,
         defaultEasing: EasingCurve = EasingCurve.EASE_OUT_1,
         toleranceMs: Long = 30L
-    ): Pair, Boolean> {
+    ): KeyframeToggleResult {
         val safeLocal = localTimeMs.coerceAtLeast(0L)
         val existsHere = propertiesWithCurrentValues.keys.any { prop ->
             channels[prop]?.keyframes?.any { abs(it.timeOffsetMs - safeLocal) <= toleranceMs } == true
@@ -114,7 +119,7 @@ object UniversalKeyframeEngine {
                 val kept = cur.keyframes.filterNot { abs(it.timeOffsetMs - safeLocal) <= toleranceMs }
                 if (kept.isEmpty()) next.remove(prop) else next[prop] = cur.copy(keyframes = kept)
             }
-            return next to false
+            return KeyframeToggleResult(next, false)
         } else {
             propertiesWithCurrentValues.forEach { (prop, value) ->
                 val cur = next[prop]?.keyframes.orEmpty().toMutableList()
@@ -127,7 +132,7 @@ object UniversalKeyframeEngine {
                 }
                 next[prop] = KeyframeChannel(prop, cur.sortedBy { it.timeOffsetMs })
             }
-            return next to true
+            return KeyframeToggleResult(next, true)
         }
     }
 
