@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.BlendMode
 import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
 import android.graphics.Color
@@ -302,13 +303,17 @@ object PipLayerRenderer {
     private fun drawSinglePip(
         canvas: Canvas,
         context: Context?,
-        clip: PipClipItem,
+        rawClip: PipClipItem,
         globalTimeMs: Long,
         stageW: Float,
         stageH: Float
     ) {
-        val bmp = getPipBitmapAt(context, clip, globalTimeMs) ?: return
-        if (bmp.isRecycled || bmp.width <= 0 || bmp.height <= 0) return
+        val clip = UniversalKeyframeEngine.resolvePipClipAt(rawClip, globalTimeMs)
+        val rawBmp = getPipBitmapAt(context, clip, globalTimeMs) ?: return
+        if (rawBmp.isRecycled || rawBmp.width <= 0 || rawBmp.height <= 0) return
+        val bmp = if (clip.blurRadius > 0.5f) {
+            MultiTrackLayerCompositor.applyLayerBlur(rawBmp, clip.blurRadius, isExport = (stageW > 1100f))
+        } else rawBmp
 
         val (boxW, boxH) = computePipBoxSizePx(clip, stageW, stageH)
         val halfW = boxW * 0.5f
@@ -360,6 +365,30 @@ object PipLayerRenderer {
             alpha = finalAlpha
             val cf = buildPipFilterMatrix(clip.filterPresetId)
             if (cf != null) colorFilter = ColorMatrixColorFilter(cf)
+            val bmKey = clip.blendMode.lowercase()
+            if (bmKey != "normal" && bmKey.isNotBlank()) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    blendMode = when (bmKey) {
+                        "lighten" -> BlendMode.LIGHTEN
+                        "screen" -> BlendMode.SCREEN
+                        "multiply" -> BlendMode.MULTIPLY
+                        "overlay" -> BlendMode.OVERLAY
+                        "add" -> BlendMode.PLUS
+                        else -> BlendMode.SRC_OVER
+                    }
+                } else {
+                    xfermode = PorterDuffXfermode(
+                        when (bmKey) {
+                            "lighten" -> PorterDuff.Mode.LIGHTEN
+                            "screen" -> PorterDuff.Mode.SCREEN
+                            "multiply" -> PorterDuff.Mode.MULTIPLY
+                            "overlay" -> PorterDuff.Mode.OVERLAY
+                            "add" -> PorterDuff.Mode.ADD
+                            else -> PorterDuff.Mode.SRC_OVER
+                        }
+                    )
+                }
+            }
         }
 
         canvas.save()
@@ -417,6 +446,7 @@ object PipLayerRenderer {
             }
         } finally {
             canvas.restore()
+            if (bmp !== rawBmp && !bmp.isRecycled) bmp.recycle()
         }
     }
 

@@ -96,12 +96,15 @@ enum class AnimatableProperty(
     MASK_POS_Y("Mask Y", 0.5f, -0.5f, 1.5f),
     MASK_ROTATION("Mask Rotation", 0f, -180f, 180f),
     MASK_SCALE("Mask Scale", 0.55f, 0.05f, 2.0f),
+    MASK_WIDTH("Mask Width", 0.65f, 0.05f, 1.8f),
+    MASK_HEIGHT("Mask Height", 0.65f, 0.05f, 1.8f),
     MASK_FEATHER("Mask Feather", 0.06f, 0f, 1f),
 
     // Per-Layer Effects
     BLUR_RADIUS("Blur", 0f, 0f, 100f),
     GLOW_INTENSITY("Glow", 0f, 0f, 100f),
     CHROMA_STRENGTH("Chroma", 0f, 0f, 100f),
+    FX_INTENSITY("Intensity", 50f, 0f, 100f),
 
     // Extensible Audio / Text
     VOLUME("Volume", 1.0f, 0f, 2.0f),
@@ -230,10 +233,13 @@ data class TimelineClip(
         AnimatableProperty.MASK_POS_Y -> maskConfig.posY
         AnimatableProperty.MASK_ROTATION -> maskConfig.rotationDeg
         AnimatableProperty.MASK_SCALE -> maskConfig.scale
+        AnimatableProperty.MASK_WIDTH -> maskConfig.scale
+        AnimatableProperty.MASK_HEIGHT -> maskConfig.scale
         AnimatableProperty.MASK_FEATHER -> maskConfig.feather
         AnimatableProperty.BLUR_RADIUS -> layerEffects.firstOrNull { it.type == LayerEffectType.BLUR && it.enabled }?.intensity ?: baseBlurRadius
         AnimatableProperty.GLOW_INTENSITY -> layerEffects.firstOrNull { it.type == LayerEffectType.GLOW && it.enabled }?.intensity ?: baseGlowIntensity
         AnimatableProperty.CHROMA_STRENGTH -> layerEffects.firstOrNull { it.type == LayerEffectType.CHROMA_KEY && it.enabled }?.intensity ?: baseChromaStrength
+        AnimatableProperty.FX_INTENSITY -> 50f
         AnimatableProperty.VOLUME -> baseVolume
         AnimatableProperty.TEXT_TRACKING -> baseTextTracking
         AnimatableProperty.TEXT_COLOR_ALPHA -> baseTextColorAlpha

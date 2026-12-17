@@ -115,11 +115,12 @@ object TextClipRenderer {
 
     fun drawTextClip(
         canvas: Canvas,
-        clip: TextClipItem,
+        rawClip: TextClipItem,
         stageWidth: Float,
         stageHeight: Float,
         globalTimeMs: Long
     ): MeasuredTextBounds? {
+        val clip = UniversalKeyframeEngine.resolveTextClipAt(rawClip, globalTimeMs)
         val eval = TextTimelineEngine.evaluateAnimation(clip, globalTimeMs)
         if (!eval.visible) return null
 

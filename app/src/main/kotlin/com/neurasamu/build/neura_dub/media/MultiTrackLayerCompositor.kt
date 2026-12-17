@@ -531,6 +531,19 @@ object MultiTrackLayerCompositor {
     /**
      * O(W * H) sliding-window separable box blur (2 passes approximates true Gaussian cleanly on all Android APIs).
      */
+    fun applyLayerBlur(src: Bitmap, blurRadius: Float, isExport: Boolean): Bitmap {
+        if (blurRadius <= 0.5f) return src
+        val targetMax = if (isExport) max(src.width, src.height) else 420
+        val scale = if (max(src.width, src.height) > targetMax) {
+            targetMax.toFloat() / max(src.width, src.height).toFloat()
+        } else 1f
+        val w = (src.width * scale).roundToInt().coerceAtLeast(8)
+        val h = (src.height * scale).roundToInt().coerceAtLeast(8)
+        val work = Bitmap.createScaledBitmap(src, w, h, true).copy(Bitmap.Config.ARGB_8888, true)
+        val pxRadius = ((blurRadius / 100f) * min(w, h) * 0.14f).roundToInt().coerceIn(1, 36)
+        return fastSeparableBoxBlur(work, pxRadius, passes = 2)
+    }
+
     private fun fastSeparableBoxBlur(bitmap: Bitmap, radius: Int, passes: Int): Bitmap {
         val w = bitmap.width
         val h = bitmap.height

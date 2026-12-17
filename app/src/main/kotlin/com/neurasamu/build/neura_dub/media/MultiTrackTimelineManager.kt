@@ -613,10 +613,13 @@ object MultiTrackTimelineManager {
             AnimatableProperty.MASK_POS_Y -> clip.copy(maskConfig = clip.maskConfig.copy(posY = value))
             AnimatableProperty.MASK_ROTATION -> clip.copy(maskConfig = clip.maskConfig.copy(rotationDeg = value))
             AnimatableProperty.MASK_SCALE -> clip.copy(maskConfig = clip.maskConfig.copy(scale = value))
+            AnimatableProperty.MASK_WIDTH -> clip.copy(maskConfig = clip.maskConfig.copy(scale = value))
+            AnimatableProperty.MASK_HEIGHT -> clip.copy(maskConfig = clip.maskConfig.copy(scale = value))
             AnimatableProperty.MASK_FEATHER -> clip.copy(maskConfig = clip.maskConfig.copy(feather = value))
             AnimatableProperty.BLUR_RADIUS -> upsertLayerEffectIntensity(clip, LayerEffectType.BLUR, value).copy(baseBlurRadius = value)
             AnimatableProperty.GLOW_INTENSITY -> upsertLayerEffectIntensity(clip, LayerEffectType.GLOW, value).copy(baseGlowIntensity = value)
             AnimatableProperty.CHROMA_STRENGTH -> upsertLayerEffectIntensity(clip, LayerEffectType.CHROMA_KEY, value).copy(baseChromaStrength = value)
+            AnimatableProperty.FX_INTENSITY -> clip
             AnimatableProperty.VOLUME -> clip.copy(baseVolume = value)
             AnimatableProperty.TEXT_TRACKING -> clip.copy(baseTextTracking = value)
             AnimatableProperty.TEXT_COLOR_ALPHA -> clip.copy(baseTextColorAlpha = value)

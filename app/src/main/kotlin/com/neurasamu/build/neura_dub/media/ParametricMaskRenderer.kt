@@ -43,9 +43,10 @@ object ParametricMaskRenderer {
         for (mask in plan.maskLayers) {
             val endMs = mask.startMs + mask.durationMs
             if (globalTimeMs !in mask.startMs..endMs) continue
-            val effOpacity = mask.opacity.coerceIn(0f, 1f)
+            val resolvedMask = UniversalKeyframeEngine.resolveMaskAt(mask, globalTimeMs)
+            val effOpacity = resolvedMask.opacity.coerceIn(0f, 1f)
             if (effOpacity <= 0.01f) continue
-            drawSingleMask(canvas, mask, w, h, effOpacity)
+            drawSingleMask(canvas, resolvedMask, w, h, effOpacity)
         }
     }
 

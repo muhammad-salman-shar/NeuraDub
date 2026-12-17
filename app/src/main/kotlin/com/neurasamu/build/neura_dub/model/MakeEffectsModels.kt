@@ -51,7 +51,8 @@ data class EffectsComboAnim(
     val startMs: Long = 0L,
     val durationMs: Long = 500L,
     val intensity: Float = 0.65f,
-    val clipIndex: Int = -1
+    val clipIndex: Int = -1,
+    val keyframeChannels: Map<AnimatableProperty, KeyframeChannel> = emptyMap()
 )
 
 @Serializable
@@ -69,7 +70,8 @@ data class EffectsVisualItem(
     val yAmp: Float = 1.0f,
     val sliceSize: Float = 1.0f,
     val rgbOffset: Float = 1.0f,
-    val clipIndex: Int = -1
+    val clipIndex: Int = -1,
+    val keyframeChannels: Map<AnimatableProperty, KeyframeChannel> = emptyMap()
 )
 
 @Serializable
@@ -312,7 +314,9 @@ data class EffectsMaskLayer(
     val cornerRadius: Float = 0.08f,
     val invert: Boolean = false,
     val opacity: Float = 1.0f,
-    val bgColorHex: Long = 0xFF000000
+    val bgColorHex: Long = 0xFF000000,
+    val maskSpace: String = "local",
+    val keyframeChannels: Map<AnimatableProperty, KeyframeChannel> = emptyMap()
 )
 
 @Serializable

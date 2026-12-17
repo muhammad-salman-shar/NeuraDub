@@ -6,6 +6,7 @@ import android.graphics.Paint
 import android.graphics.RadialGradient
 import android.graphics.Shader
 import com.neurasamu.build.neura_dub.model.CompiledEffectsPlan
+import com.neurasamu.build.neura_dub.model.EasingCurve
 import com.neurasamu.build.neura_dub.model.EffectsTransitionItem
 import com.neurasamu.build.neura_dub.model.VideoClipItem
 import com.neurasamu.build.neura_dub.model.EffectsSpeedRampPoint
@@ -156,8 +157,13 @@ object EffectsMotionEngine {
         val t = tRaw.coerceIn(0f, 1f)
         return when (curve) {
             "linear" -> t
-            "ease_in" -> t * t * t
-            "ease_out" -> 1f - (1f - t).pow(3)
+            "ease_in", "ease_in_1" -> KeyframeEvaluator.evaluateEasing(EasingCurve.EASE_IN_1, t)
+            "ease_in_2" -> KeyframeEvaluator.evaluateEasing(EasingCurve.EASE_IN_2, t)
+            "ease_out", "ease_out_1" -> KeyframeEvaluator.evaluateEasing(EasingCurve.EASE_OUT_1, t)
+            "ease_out_2" -> KeyframeEvaluator.evaluateEasing(EasingCurve.EASE_OUT_2, t)
+            "bounce_1" -> KeyframeEvaluator.evaluateEasing(EasingCurve.BOUNCE_1, t)
+            "bounce_2" -> KeyframeEvaluator.evaluateEasing(EasingCurve.BOUNCE_2, t)
+            "bounce_3" -> KeyframeEvaluator.evaluateEasing(EasingCurve.BOUNCE_3, t)
             "expo_out" -> evaluateCubicBezier(t, 0.16f, 1.0f, 0.30f, 1.0f)
             "expo_in" -> evaluateCubicBezier(t, 0.70f, 0.0f, 0.84f, 0.0f)
             "snappy" -> evaluateCubicBezier(t, 0.22f, 1.0f, 0.36f, 1.0f)
@@ -331,7 +337,8 @@ object EffectsMotionEngine {
             if (timeMs in anim.startMs..end) {
                 val u = ((timeMs - anim.startMs).toFloat() / anim.durationMs.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
                 val env = maxOf(sin(u * PI).toFloat(), if (u < 0.08f) 0.55f else 0f).coerceIn(0f, 1f)
-                val amp = anim.intensity.coerceIn(0.05f, 1.0f)
+                val rawAnimInt = UniversalKeyframeEngine.resolveComboAnimIntensity(anim, timeMs)
+                val amp = (if (rawAnimInt > 1.0f) rawAnimInt / 100f else rawAnimInt).coerceIn(0.05f, 1.0f)
                 when (anim.type) {
                     "zoom_burst", "pop" -> {
                         val punch = (1f - ease(u, "ease_out")) * 0.32f * amp
@@ -392,7 +399,7 @@ object EffectsMotionEngine {
             val end = fx.startMs + fx.durationMs
             if (timeMs in fx.startMs..end) {
                 val u = ((timeMs - fx.startMs).toFloat() / fx.durationMs.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
-                val amp = (fx.intensity / 100f).coerceIn(0f, 1f)
+                val amp = (UniversalKeyframeEngine.resolveVisualFxIntensity(fx, timeMs) / 100f).coerceIn(0f, 1f)
                 val env = if (fx.durationMs <= 600L) (1f - u * 0.85f) else (minOf(0.70f + u * 3.0f, (1f - u) * 4.5f + 0.15f, 1f)).coerceIn(0f, 1f)
                 val freq = fx.speed.coerceIn(0.2f, 10.0f)
 

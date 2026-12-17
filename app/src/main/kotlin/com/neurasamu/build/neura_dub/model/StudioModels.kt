@@ -204,7 +204,8 @@ data class TextClipItem(
     val animIn: String = "none",
     val animOut: String = "none",
     val animInDurationMs: Long = 400L,
-    val animOutDurationMs: Long = 400L
+    val animOutDurationMs: Long = 400L,
+    val keyframeChannels: Map<AnimatableProperty, KeyframeChannel> = emptyMap()
 ) {
     fun endMs(): Long = startMs + durationMs.coerceAtLeast(300L)
 }
@@ -241,7 +242,14 @@ data class PipClipItem(
     val cropBottom: Float = 1f,
     val maskShape: String = "none",
     val maskFeather: Float = 0.05f,
-    val cutoutPath: String? = null
+    val cutoutPath: String? = null,
+    val blendMode: String = "normal",
+    val maskSpace: String = "local",
+    val maskPosX: Float = 0.5f,
+    val maskPosY: Float = 0.5f,
+    val maskRotationDeg: Float = 0f,
+    val blurRadius: Float = 0f,
+    val keyframeChannels: Map<AnimatableProperty, KeyframeChannel> = emptyMap()
 )
 
 @Serializable
@@ -402,7 +410,6 @@ enum class DockLevel {
 enum class VideoTool(val title: String, val subtitle: String) {
     CANVAS("Canvas", "Aspect ratio, zoom & rotation"),
     KEYFRAME("Keyframe", "Smooth motion diamond keyframes"),
-    LAYERS("Layers", "Unlimited multi-track & keyframe curves"),
     CROP("Crop", "8-handle interactive crop box"),
     ANIMATION("Animation", "My Creates, In, Out & Combo clips"),
     EFFECTS("Effects", "VFX shaders, glow, blur & glitch"),
