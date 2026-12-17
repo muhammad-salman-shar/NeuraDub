@@ -61,6 +61,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.neurasamu.build.neura_dub.media.PipLayerRenderer
+import com.neurasamu.build.neura_dub.media.UniversalKeyframeEngine
 import com.neurasamu.build.neura_dub.media.SubjectCutoutEngine
 import com.neurasamu.build.neura_dub.model.EditSnapshot
 import com.neurasamu.build.neura_dub.model.PipClipItem
@@ -126,8 +127,9 @@ fun InteractivePipStageOverlay(
     var showSnapV by remember { mutableStateOf(false) }
 
     val selectedClip = if (isPipToolMode) {
-        pipClips.find { it.id == selectedPipId && currentTimeMs in it.startTimeMs..(it.startTimeMs + it.durationMs) }
-            ?: pipClips.lastOrNull { currentTimeMs in it.startTimeMs..(it.startTimeMs + it.durationMs) }
+        (pipClips.find { it.id == selectedPipId && currentTimeMs in it.startTimeMs..(it.startTimeMs + it.durationMs) }
+            ?: pipClips.lastOrNull { currentTimeMs in it.startTimeMs..(it.startTimeMs + it.durationMs) })
+            ?.let { UniversalKeyframeEngine.resolvePipClipAt(it, currentTimeMs) }
     } else null
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
@@ -147,7 +149,8 @@ fun InteractivePipStageOverlay(
                     }
                     if (activeList.isEmpty()) return@awaitEachGesture
 
-                    val sel = activeList.find { it.id == latestSelectedId } ?: activeList.last()
+                    val rawSel = activeList.find { it.id == latestSelectedId } ?: activeList.last()
+                    val sel = UniversalKeyframeEngine.resolvePipClipAt(rawSel, latestTimeMs)
                     val (bw, bh) = PipLayerRenderer.computePipBoxSizePx(sel, stageW, stageH)
                     val cx = sel.x * stageW
                     val cy = sel.y * stageH

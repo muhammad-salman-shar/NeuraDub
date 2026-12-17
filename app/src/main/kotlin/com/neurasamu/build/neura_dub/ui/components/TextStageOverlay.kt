@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.neurasamu.build.neura_dub.media.MeasuredTextBounds
 import com.neurasamu.build.neura_dub.media.TextClipRenderer
+import com.neurasamu.build.neura_dub.media.UniversalKeyframeEngine
 import com.neurasamu.build.neura_dub.model.TextClipItem
 import com.neurasamu.build.neura_dub.ui.theme.StudioCyan
 import com.neurasamu.build.neura_dub.ui.theme.StudioRose
@@ -63,6 +64,7 @@ fun TextStageOverlay(
     val currentTimeMs by currentTimeMsState.collectAsState()
     val density = LocalDensity.current
     val latestClips by rememberUpdatedState(textClips)
+    val latestTimeMs by rememberUpdatedState(currentTimeMs)
     val latestSelectedId by rememberUpdatedState(selectedTextClipId)
     val latestOnSelect by rememberUpdatedState(onSelectTextClip)
     val latestOnUpdate by rememberUpdatedState(onUpdateTextClip)
@@ -132,7 +134,7 @@ fun TextStageOverlay(
                     }
             )
 
-            val selectedClip = textClips.find { it.id == selectedTextClipId }
+            val selectedClip = textClips.find { it.id == selectedTextClipId }?.let { UniversalKeyframeEngine.resolveTextClipAt(it, currentTimeMs) }
             val selBounds = selectedClip?.let { latestBoundsMap[it.id] }
             if (selectedClip != null && selBounds != null) {
                 val padPx = with(density) { 10.dp.toPx() }
@@ -169,7 +171,8 @@ fun TextStageOverlay(
                                     },
                                     onDrag = { change, dragAmount ->
                                         change.consume()
-                                        val cur = latestClips.find { it.id == selectedClip.id } ?: return@detectDragGestures
+                                        val rawCur = latestClips.find { it.id == selectedClip.id } ?: return@detectDragGestures
+                                        val cur = UniversalKeyframeEngine.resolveTextClipAt(rawCur, latestTimeMs)
                                         // Convert local rotated drag back to stage coordinates
                                         val rad = (cur.rotationDeg * PI / 180.0)
                                         val stageDx = (dragAmount.x * cos(rad) - dragAmount.y * sin(rad)).toFloat()
@@ -243,7 +246,8 @@ fun TextStageOverlay(
 
                                 detectDragGestures(
                                     onDragStart = {
-                                        val cur = latestClips.find { it.id == selectedClip.id } ?: return@detectDragGestures
+                                        val rawCur = latestClips.find { it.id == selectedClip.id } ?: return@detectDragGestures
+                                        val cur = UniversalKeyframeEngine.resolveTextClipAt(rawCur, latestTimeMs)
                                         startScale = cur.scale
                                         startRot = cur.rotationDeg
                                         curOffsetX = boxW / 2f
@@ -253,7 +257,8 @@ fun TextStageOverlay(
                                     },
                                     onDrag = { change, dragAmount ->
                                         change.consume()
-                                        val cur = latestClips.find { it.id == selectedClip.id } ?: return@detectDragGestures
+                                        val rawCur = latestClips.find { it.id == selectedClip.id } ?: return@detectDragGestures
+                                        val cur = UniversalKeyframeEngine.resolveTextClipAt(rawCur, latestTimeMs)
                                         curOffsetX += dragAmount.x
                                         curOffsetY += dragAmount.y
                                         val dist = hypot(curOffsetX, curOffsetY).coerceAtLeast(20f)

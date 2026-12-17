@@ -33,6 +33,11 @@ import com.neurasamu.build.neura_dub.ui.components.PipToolBottomPanel
 import com.neurasamu.build.neura_dub.ui.components.keyframes.KeyframeStageOverlay
 import com.neurasamu.build.neura_dub.ui.components.keyframes.KeyframeToolBottomPanel
 import com.neurasamu.build.neura_dub.ui.components.keyframes.upsertCameraKeyframe
+import com.neurasamu.build.neura_dub.ui.components.keyframes.ContextKeyframeRouter
+import com.neurasamu.build.neura_dub.ui.components.keyframes.ContextKeyframeState
+import com.neurasamu.build.neura_dub.ui.components.keyframes.SmartTransportKeyframeControls
+import com.neurasamu.build.neura_dub.ui.components.multitrack.CurveGraphEditorSheet
+import com.neurasamu.build.neura_dub.media.UniversalKeyframeEngine
 import com.neurasamu.build.neura_dub.model.PipClipItem
 import com.neurasamu.build.neura_dub.model.EffectsMaskLayer
 import com.neurasamu.build.neura_dub.ui.components.computeCenteredCropForPreset
@@ -272,6 +277,7 @@ fun EditorScreen(
     val isPipToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.PIP
     val isKeyframeToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.KEYFRAME
     var selectedKeyframeId by remember { mutableStateOf<String?>(null) }
+    var isInlineCurveGraphOpen by remember { mutableStateOf(false) }
     var selectedPipClipId by remember { mutableStateOf<String?>(null) }
     var selectedMultiTrackClipId by remember { mutableStateOf<String?>(null) }
     var isMultiTrackMaskEdit by remember { mutableStateOf(false) }
@@ -379,7 +385,11 @@ fun EditorScreen(
                 },
                 isMaskToolActive = isMaskToolMode,
                 isPipToolMode = isPipToolMode,
-                isKeyframeToolMode = isKeyframeToolMode,
+                isKeyframeToolMode = isKeyframeToolMode || (
+                    isVideoClipSelected &&
+                    !isTextToolMode && !isMaskToolMode && !isPipToolMode && !isCropToolMode && !isAudioSection &&
+                    project.editState.activeEffectsPlan?.cameraKeyframes?.isNotEmpty() == true
+                ),
                 onUpsertKeyframeTransform = { timeMs, scaleMul, dPanX, dPanY, dRot ->
                     var newId: String? = null
                     onUpdateEdit { s ->
@@ -410,15 +420,27 @@ fun EditorScreen(
                     if (selectedPipClipId == id) selectedPipClipId = null
                 },
                 onUpdatePipClip = { id, transform ->
+                    val tMs = currentTimeMsState.value
                     onUpdateEdit { s ->
-                        s.copy(pipClips = s.pipClips.map { pc -> if (pc.id == id) transform(pc) else pc })
+                        s.copy(pipClips = s.pipClips.map { pc ->
+                            if (pc.id == id) {
+                                val resolved = UniversalKeyframeEngine.resolvePipClipAt(pc, tMs)
+                                val after = transform(resolved)
+                                ContextKeyframeRouter.autoRecordPipChange(pc, resolved, after, tMs)
+                            } else pc
+                        })
                     }
                 },
                 onUpdateMask = { transform ->
+                    val tMs = currentTimeMsState.value
                     onUpdateEdit { s ->
                         val plan = s.activeEffectsPlan ?: return@onUpdateEdit s
                         if (plan.maskLayers.isEmpty()) return@onUpdateEdit s
-                        val updated = plan.maskLayers.dropLast(1) + transform(plan.maskLayers.last())
+                        val rawMask = plan.maskLayers.last()
+                        val resolved = UniversalKeyframeEngine.resolveMaskAt(rawMask, tMs)
+                        val after = transform(resolved)
+                        val recorded = ContextKeyframeRouter.autoRecordMaskChange(rawMask, resolved, after, tMs)
+                        val updated = plan.maskLayers.dropLast(1) + recorded
                         s.copy(activeEffectsPlan = plan.copy(maskLayers = updated))
                     }
                 },
@@ -438,8 +460,15 @@ fun EditorScreen(
                     }
                 },
                 onUpdateTextClip = { id, transform ->
+                    val tMs = currentTimeMsState.value
                     onUpdateEdit { s ->
-                        s.copy(textClips = s.textClips.map { tc -> if (tc.id == id) transform(tc) else tc })
+                        s.copy(textClips = s.textClips.map { tc ->
+                            if (tc.id == id) {
+                                val resolved = UniversalKeyframeEngine.resolveTextClipAt(tc, tMs)
+                                val after = transform(resolved)
+                                ContextKeyframeRouter.autoRecordTextChange(tc, resolved, after, tMs)
+                            } else tc
+                        })
                     }
                 },
                 liveMicAmplitude = liveMicAmplitude,
@@ -519,8 +548,64 @@ fun EditorScreen(
             onRedo = onRedo,
             onTogglePlay = onTogglePlay,
             onToggleFullscreen = onToggleFullscreen,
-            onKeyframeClick = { onSelectVideoTool(VideoTool.KEYFRAME) }
+            onKeyframeClick = { onSelectVideoTool(VideoTool.KEYFRAME) },
+            keyframeSlot = {
+                SmartTransportKeyframeControls(
+                    snapshot = project.editState,
+                    currentTimeMsState = currentTimeMsState,
+                    isVideoClipSelected = isVideoClipSelected,
+                    isTextToolMode = isTextToolMode,
+                    selectedTextClipId = selectedTextClipId,
+                    isMaskToolMode = isMaskToolMode,
+                    isPipToolMode = isPipToolMode,
+                    selectedPipClipId = selectedPipClipId,
+                    isEffectToolMode = isEffectToolMode,
+                    selectedEffectClipId = selectedEffectClipId,
+                    isAnimToolMode = isAnimToolMode,
+                    selectedAnimClipId = selectedAnimClipId,
+                    isGraphOpen = isInlineCurveGraphOpen,
+                    onToggleKeyframe = { ctxState, tMs ->
+                        onUpdateEdit { s -> ContextKeyframeRouter.toggleKeyframeAtPlayhead(s, tMs, ctxState) }
+                    },
+                    onToggleGraph = {
+                        isInlineCurveGraphOpen = !isInlineCurveGraphOpen
+                    }
+                )
+            }
         )
+
+        if (!isFullscreenPreview && isInlineCurveGraphOpen) {
+            val liveCurveMs by currentTimeMsState.collectAsState()
+            val liveCtx = ContextKeyframeRouter.resolveState(
+                snapshot = project.editState,
+                timeMs = liveCurveMs,
+                isVideoClipSelected = isVideoClipSelected,
+                isTextToolMode = isTextToolMode,
+                selectedTextClipId = selectedTextClipId,
+                isMaskToolMode = isMaskToolMode,
+                isPipToolMode = isPipToolMode,
+                selectedPipClipId = selectedPipClipId,
+                isEffectToolMode = isEffectToolMode,
+                selectedEffectClipId = selectedEffectClipId,
+                isAnimToolMode = isAnimToolMode,
+                selectedAnimClipId = selectedAnimClipId
+            )
+            if (liveCtx.canEditCurve) {
+                Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) {
+                    CurveGraphEditorSheet(
+                        currentCurve = liveCtx.currentCurve,
+                        propertyLabel = liveCtx.segmentLabel,
+                        normalizedPlayheadT = liveCtx.normalizedSegmentT,
+                        onSelectCurve = { nextCurve ->
+                            onUpdateEdit { s -> ContextKeyframeRouter.applyCurveToActiveSegment(s, liveCtx, nextCurve) }
+                        },
+                        onClose = { isInlineCurveGraphOpen = false }
+                    )
+                }
+            } else {
+                isInlineCurveGraphOpen = false
+            }
+        }
 
         if (!isFullscreenPreview && isWatermarkEditorOpen) {
             WatermarkEditorPanel(
@@ -2009,7 +2094,8 @@ private fun InShotTransportBar(
     onRedo: () -> Unit,
     onTogglePlay: () -> Unit,
     onToggleFullscreen: () -> Unit,
-    onKeyframeClick: () -> Unit
+    onKeyframeClick: () -> Unit,
+    keyframeSlot: (@Composable () -> Unit)? = null
 ) {
     // Record Mode transport bar: centered Play icon when not recording, clean minimal strip when recording (1000200986-1000200988)
     if (isRecordMode) {
@@ -2194,19 +2280,23 @@ private fun InShotTransportBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(30.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(onClick = onKeyframeClick),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = StudioIcons.KeyframeDiamond,
-                    contentDescription = "Keyframes",
-                    tint = if (isVideoClipSelected) Color(0xFFFFD54F) else Color(0xFF707070),
-                    modifier = Modifier.size(15.dp)
-                )
+            if (keyframeSlot != null) {
+                keyframeSlot()
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onKeyframeClick),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = StudioIcons.KeyframeDiamond,
+                        contentDescription = "Keyframes",
+                        tint = if (isVideoClipSelected) Color(0xFFFFD54F) else Color(0xFF707070),
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
             }
             if (isFilterAdjustMode && !isFullscreenPreview) {
                 Box(

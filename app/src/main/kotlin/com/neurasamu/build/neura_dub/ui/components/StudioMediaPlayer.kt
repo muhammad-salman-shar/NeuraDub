@@ -54,6 +54,7 @@ import com.neurasamu.build.neura_dub.model.EditSnapshot
 import com.neurasamu.build.neura_dub.model.VideoClipItem
 import kotlinx.coroutines.flow.StateFlow
 import com.neurasamu.build.neura_dub.media.EffectsMotionEngine
+import com.neurasamu.build.neura_dub.media.UniversalKeyframeEngine
 import com.neurasamu.build.neura_dub.media.SubjectCutoutEngine
 import com.neurasamu.build.neura_dub.model.EffectsMaskLayer
 import androidx.compose.runtime.collectAsState
@@ -897,8 +898,12 @@ fun StudioVideoSurfacePlayer(
             )
         }
         if (isMaskToolActive) {
+            val maskEvalMs = liveTimeState.longValue
+            val resolvedMask = editState.activeEffectsPlan?.maskLayers?.lastOrNull()?.let {
+                UniversalKeyframeEngine.resolveMaskAt(it, maskEvalMs)
+            }
             InteractiveMaskStageOverlay(
-                activeMask = editState.activeEffectsPlan?.maskLayers?.lastOrNull(),
+                activeMask = resolvedMask,
                 onUpdateMask = onUpdateMask,
                 modifier = Modifier.fillMaxSize()
             )

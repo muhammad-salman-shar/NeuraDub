@@ -1,6 +1,7 @@
 package com.neurasamu.build.neura_dub.ui.components
 
 import com.neurasamu.build.neura_dub.ui.components.keyframes.KeyframeTimelineLane
+import com.neurasamu.build.neura_dub.media.UniversalKeyframeEngine
 
 import android.graphics.Bitmap
 import android.util.Log
@@ -1147,11 +1148,22 @@ fun InShotCenterTimeline(
                                     .background(Color.Black),
                                 horizontalArrangement = Arrangement.spacedBy(0.dp)
                             ) {
+                                val videoDiamondTimesMs = buildList {
+                                    project.editState.activeEffectsPlan?.cameraKeyframes?.forEach { add(it.timeMs) }
+                                    project.editState.activeEffectsPlan?.maskLayers?.forEach { m ->
+                                        addAll(UniversalKeyframeEngine.allGlobalTimestampsMs(m.keyframeChannels, m.startMs))
+                                    }
+                                }.distinct().sorted()
+                                var runningClipGlobalStartMs = 0L
                                 clips.forEachIndexed { clipIdx, clip ->
+                                    val thisClipStartMs = runningClipGlobalStartMs
+                                    runningClipGlobalStartMs += clip.visibleDurationMs()
                                     key(clip.id) {
                                         val isSelected = isVideoClipSelected && (clip.id == selectedVideoClipId || clips.size == 1)
                                         CurtainTrimFilmstripClipBox(
                                             clip = clip,
+                                            clipStartGlobalMs = thisClipStartMs,
+                                            keyframeGlobalMs = videoDiamondTimesMs,
                                             isSelected = isSelected,
                                             hasSplitDivider = clips.size > 1 && clipIdx > 0,
                                             showAudioModeLabels = showAudioLanes && !isRecordMode,
@@ -1340,6 +1352,8 @@ fun InShotCenterTimeline(
 @Composable
 private fun CurtainTrimFilmstripClipBox(
     clip: VideoClipItem,
+    clipStartGlobalMs: Long = 0L,
+    keyframeGlobalMs: List<Long> = emptyList(),
     isSelected: Boolean,
     hasSplitDivider: Boolean,
     showAudioModeLabels: Boolean,
@@ -1579,6 +1593,31 @@ private fun CurtainTrimFilmstripClipBox(
                         .clip(RoundedCornerShape(2.dp))
                         .background(Color(0xFF181818))
                 )
+            }
+
+            // CapCut-style Keyframe Diamond Markers (◆) rendered directly on the selected video clip!
+            if (keyframeGlobalMs.isNotEmpty()) {
+                val clipDur = clip.visibleDurationMs().coerceAtLeast(1L)
+                val clipEnd = clipStartGlobalMs + clipDur
+                val localDiamonds = keyframeGlobalMs.filter { it in clipStartGlobalMs..clipEnd }
+                if (localDiamonds.isNotEmpty()) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val cy = size.height - 9.dp.toPx()
+                        val r = 4.8.dp.toPx()
+                        localDiamonds.forEach { gMs ->
+                            val frac = ((gMs - clipStartGlobalMs).toFloat() / clipDur.toFloat()).coerceIn(0f, 1f)
+                            val x = (frac * size.width).coerceIn(r + 2f, (size.width - r - 2f).coerceAtLeast(r + 2f))
+                            val path = Path().apply {
+                                moveTo(x, cy - r)
+                                lineTo(x + r, cy)
+                                lineTo(x, cy + r)
+                                lineTo(x - r, cy)
+                                close()
+                            }
+                            drawPath(path, color = Color(0xFFFFD54F))
+                        }
+                    }
+                }
             }
         }
     }
@@ -2074,6 +2113,23 @@ private fun TextTimelineClipBox(
                 )
             }
         }
+
+        if (isSelected && clip.keyframeChannels.isNotEmpty()) {
+            val kTimes = UniversalKeyframeEngine.allGlobalTimestampsMs(clip.keyframeChannels, clip.startMs)
+            val dur = clip.durationMs.coerceAtLeast(1L)
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val cy = size.height - 6.dp.toPx()
+                val r = 4.dp.toPx()
+                kTimes.forEach { gMs ->
+                    val frac = ((gMs - clip.startMs).toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+                    val x = (frac * size.width).coerceIn(r + 2f, (size.width - r - 2f).coerceAtLeast(r + 2f))
+                    val path = Path().apply {
+                        moveTo(x, cy - r); lineTo(x + r, cy); lineTo(x, cy + r); lineTo(x - r, cy); close()
+                    }
+                    drawPath(path, color = Color(0xFFFFD54F))
+                }
+            }
+        }
     }
 }
 
@@ -2525,6 +2581,22 @@ private fun PipTimelineClipBox(
                         )
                     }
             )
+        }
+        if (isSelected && clip.keyframeChannels.isNotEmpty()) {
+            val kTimes = UniversalKeyframeEngine.allGlobalTimestampsMs(clip.keyframeChannels, clip.startTimeMs)
+            val dur = clip.durationMs.coerceAtLeast(1L)
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val cy = size.height - 6.dp.toPx()
+                val r = 4.dp.toPx()
+                kTimes.forEach { gMs ->
+                    val frac = ((gMs - clip.startTimeMs).toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+                    val x = (frac * size.width).coerceIn(r + 2f, (size.width - r - 2f).coerceAtLeast(r + 2f))
+                    val path = Path().apply {
+                        moveTo(x, cy - r); lineTo(x + r, cy); lineTo(x, cy + r); lineTo(x - r, cy); close()
+                    }
+                    drawPath(path, color = Color(0xFFFFD54F))
+                }
+            }
         }
     }
 }
