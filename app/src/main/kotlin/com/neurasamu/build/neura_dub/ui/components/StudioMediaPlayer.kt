@@ -262,7 +262,8 @@ fun StudioVideoSurfacePlayer(
         }
     }
     val isPhotoClip = activeClip.isPhoto
-    var photoBitmap by remember(activeClip.id, activeClip.uriString) { mutableStateOf<Bitmap?>(null) }
+    val photoBitmapCache = remember { androidx.collection.LruCache<String, Bitmap>(8) }
+    var photoBitmap by remember { mutableStateOf<Bitmap?>(null) }
 
     val latestIsPlaying by rememberUpdatedState(isPlaying)
     val latestEditState by rememberUpdatedState(editState)
@@ -287,6 +288,16 @@ fun StudioVideoSurfacePlayer(
             return@LaunchedEffect
         }
         val uriStr = activeClip.uriString
+        val cacheKey = "${activeClip.id}|$uriStr"
+        val cached = photoBitmapCache.get(cacheKey)
+        if (cached != null && !cached.isRecycled) {
+            photoBitmap = cached
+            nativeVideoWidth = cached.width.coerceAtLeast(1)
+            nativeVideoHeight = cached.height.coerceAtLeast(1)
+            isPrepared = true
+            latestOnReady(true)
+            return@LaunchedEffect
+        }
         val loaded = withContext(Dispatchers.IO) {
             if (uriStr.isNullOrBlank()) null
             else try {
@@ -342,14 +353,47 @@ fun StudioVideoSurfacePlayer(
                 null
             }
         }
-        photoBitmap = loaded
         if (loaded != null) {
+            photoBitmapCache.put(cacheKey, loaded)
+            photoBitmap = loaded
             nativeVideoWidth = loaded.width.coerceAtLeast(1)
             nativeVideoHeight = loaded.height.coerceAtLeast(1)
             latestOnMeta(activeClip.id, activeClip.durationMs.coerceAtLeast(100L), loaded.width, loaded.height)
         }
         isPrepared = true
         latestOnReady(true)
+    }
+
+    // Preload adjacent photo clips in background so photo-to-photo transitions are 0ms with ZERO black cut!
+    LaunchedEffect(activeClipIndex, clips.size) {
+        val neighbors = listOfNotNull(clips.getOrNull(activeClipIndex + 1), clips.getOrNull(activeClipIndex - 1))
+            .filter { it.isPhoto && !it.uriString.isNullOrBlank() }
+        if (neighbors.isEmpty()) return@LaunchedEffect
+        withContext(Dispatchers.IO) {
+            for (nb in neighbors) {
+                val uStr = nb.uriString ?: continue
+                val key = "${nb.id}|$uStr"
+                if (photoBitmapCache.get(key) != null) continue
+                try {
+                    val lf = File(uStr)
+                    val raw = if (lf.exists() && lf.isFile) {
+                        val b = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        BitmapFactory.decodeFile(lf.absolutePath, b)
+                        val longest = maxOf(b.outWidth, b.outHeight).coerceAtLeast(1)
+                        val opts = BitmapFactory.Options().apply { inSampleSize = (longest / 1440).coerceAtLeast(1) }
+                        BitmapFactory.decodeFile(lf.absolutePath, opts)
+                    } else {
+                        val pu = Uri.parse(uStr)
+                        val b = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        context.contentResolver.openInputStream(pu)?.use { BitmapFactory.decodeStream(it, null, b) }
+                        val longest = maxOf(b.outWidth, b.outHeight).coerceAtLeast(1)
+                        val opts = BitmapFactory.Options().apply { inSampleSize = (longest / 1440).coerceAtLeast(1) }
+                        context.contentResolver.openInputStream(pu)?.use { BitmapFactory.decodeStream(it, null, opts) }
+                    }
+                    if (raw != null) photoBitmapCache.put(key, raw)
+                } catch (_: Exception) {}
+            }
+        }
     }
 
     // 60fps VSync-locked Photo-as-Video playback synced to MasterAudioMixerEngine clock

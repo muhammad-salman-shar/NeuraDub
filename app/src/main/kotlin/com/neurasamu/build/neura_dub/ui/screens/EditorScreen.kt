@@ -2141,13 +2141,11 @@ private fun InShotTransportBar(
 
     val showCheckmarkDone = dockLevel == DockLevel.VIDEO_TOOLS || dockLevel == DockLevel.AUDIO_TOOLS
 
-    Row(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .background(Color(0xFF1A1A1A))
-            .padding(horizontal = 14.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+            .padding(horizontal = 14.dp, vertical = 6.dp)
     ) {
         var showStopTaskDialog by remember { mutableStateOf(false) }
         if (showStopTaskDialog && backgroundTaskLabel != null) {
@@ -2191,6 +2189,7 @@ private fun InShotTransportBar(
 
         // Left: Compact [spinner 10% | ×] progress pill when heavy task runs, else Undo / Redo
         Row(
+            modifier = Modifier.align(Alignment.CenterStart),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -2264,9 +2263,10 @@ private fun InShotTransportBar(
             }
         }
 
-        // Center: Clean white Play / Pause icon (exact InShot transport style)
+        // Center: Strictly locked center Play / Pause icon (never shifts when keyframe/curve buttons appear!)
         Box(
             modifier = Modifier
+                .align(Alignment.Center)
                 .size(36.dp)
                 .clip(CircleShape)
                 .clickable(enabled = canPlayNow, onClick = onTogglePlay),
@@ -2290,6 +2290,7 @@ private fun InShotTransportBar(
 
         // Right: Keyframe / Fullscreen + clean white ✓ checkmark (exact InShot 1000200985.jpg)
         Row(
+            modifier = Modifier.align(Alignment.CenterEnd),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {

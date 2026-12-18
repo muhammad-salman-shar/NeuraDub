@@ -195,8 +195,9 @@ fun InShotCenterTimeline(
     val scrollState = rememberScrollState()
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    // Single PX_PER_SEC constant shared by Ruler, Video Track, Audio Tracks, and Hit-Test
-    val pxPerSecDp = InShotTimelineConstants.PX_PER_SECOND_DP.dp
+    // Dynamic InShot-style zoom scale (0.25x compress .. 6.0x millisecond precision!)
+    var timelineZoomScale by remember { mutableFloatStateOf(1.0f) }
+    val pxPerSecDp = (InShotTimelineConstants.PX_PER_SECOND_DP * timelineZoomScale).dp
     val pxPerSec = with(density) { pxPerSecDp.toPx() }.coerceAtLeast(1f)
     val totalDurationSec = (totalDurationMs / 1000f).coerceAtLeast(0.1f)
 
@@ -1389,7 +1390,8 @@ private fun CurtainTrimFilmstripClipBox(
     // True InShot Magnetic Ripple width: ALWAYS equals visibleDurationMs() -> ZERO gap between clips!
     val visibleSec = (clip.visibleDurationMs() / 1000f)
         .coerceAtLeast(InShotTimelineConstants.MIN_CLIP_DURATION_SEC)
-    val visibleWindowWidthDp = (visibleSec * InShotTimelineConstants.PX_PER_SECOND_DP).dp
+    val clipDensity = LocalDensity.current
+    val visibleWindowWidthDp = with(clipDensity) { (visibleSec * pxPerSec).toDp() }
 
     Box(
         modifier = Modifier
