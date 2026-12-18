@@ -51,20 +51,12 @@ fun KeyframeStageOverlay(
     onUpsertTransformAtTime: (timeMs: Long, scaleMul: Float, dPanX: Float, dPanY: Float, dRotDeg: Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val currentTimeMs by currentTimeMsState.collectAsState()
     val density = LocalDensity.current
-    val latestTimeMs by rememberUpdatedState(currentTimeMs)
+    val latestKeyframes by rememberUpdatedState(keyframes)
     val latestUpsert by rememberUpdatedState(onUpsertTransformAtTime)
 
     var showSnapH by remember { mutableStateOf(false) }
     var showSnapV by remember { mutableStateOf(false) }
-
-    val eval = remember(keyframes, currentTimeMs) {
-        interpolateCameraKeyframes(keyframes, currentTimeMs)
-    }
-    val onExisting = remember(keyframes, currentTimeMs) {
-        keyframes.any { abs(it.timeMs - currentTimeMs) <= 120L }
-    }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val stageW = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
@@ -89,8 +81,8 @@ fun KeyframeStageOverlay(
                                 if (pan != Offset.Zero || abs(zoom - 1f) > 0.002f || abs(rot) > 0.05f) {
                                     val dpx = pan.x / stageW
                                     val dpy = pan.y / stageH
-                                    latestUpsert(latestTimeMs, zoom, dpx, dpy, rot)
-                                    val cur = interpolateCameraKeyframes(keyframes, latestTimeMs)
+                                    latestUpsert(currentTimeMsState.value, zoom, dpx, dpy, rot)
+                                    val cur = interpolateCameraKeyframes(latestKeyframes, currentTimeMsState.value)
                                     showSnapV = abs(cur.panX + dpx) < 0.018f
                                     showSnapH = abs(cur.panY + dpy) < 0.018f
                                     pressed.forEach { it.consume() }
@@ -112,35 +104,52 @@ fun KeyframeStageOverlay(
                 }
             }
 
-            // Live Keyframe Transform HUD Pill at top-left
-            Box(
+            // Isolated HUD pill: only recomposes the tiny pill (throttled), NEVER the full stage!
+            KeyframeTransformHudPill(
+                keyframes = keyframes,
+                currentTimeMsState = currentTimeMsState,
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .padding(8.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Color(0xB810141D))
-                    .border(
-                        1.dp,
-                        if (onExisting) StudioAmber else StudioCyan.copy(alpha = 0.6f),
-                        RoundedCornerShape(8.dp)
-                    )
-                    .padding(horizontal = 8.dp, vertical = 4.dp)
-            ) {
-                val tag = if (onExisting) "◆ KF" else "◇ LIVE"
-                val txt = String.format(
-                    Locale.US,
-                    "%s · %.2fx · %.0f°",
-                    tag,
-                    eval.scale,
-                    eval.rotationDeg
-                )
-                Text(
-                    text = txt,
-                    color = if (onExisting) StudioAmber else StudioCyan,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
+                    .padding(10.dp)
+            )
         }
+    }
+}
+
+@Composable
+private fun KeyframeTransformHudPill(
+    keyframes: List<EffectsCameraKeyframe>,
+    currentTimeMsState: StateFlow<Long>,
+    modifier: Modifier = Modifier
+) {
+    val liveMs by currentTimeMsState.collectAsState()
+    val eval = remember(keyframes, liveMs / 50L) {
+        interpolateCameraKeyframes(keyframes, liveMs)
+    }
+    val onExisting = remember(keyframes, liveMs / 50L) {
+        keyframes.any { abs(it.timeMs - liveMs) <= 120L }
+    }
+    val badgeColor = if (onExisting) StudioAmber else StudioCyan
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color(0xCC12121A))
+            .border(1.dp, badgeColor.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
+            .padding(horizontal = 9.dp, vertical = 4.dp)
+    ) {
+        Text(
+            text = String.format(
+                Locale.US,
+                "%s %.0f%%  X:%.0f  Y:%.0f  R:%.0f°",
+                if (onExisting) "◆" else "◇",
+                eval.scale * 100f,
+                eval.panX * 100f,
+                eval.panY * 100f,
+                eval.rotationDeg
+            ),
+            color = Color.White,
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.SemiBold
+        )
     }
 }

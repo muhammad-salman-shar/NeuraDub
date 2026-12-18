@@ -1033,18 +1033,56 @@ object StudioExportEngine {
 
                 if (clip.isPhoto) {
                     val photoBmp = try {
-                        val uri = Uri.parse(clipUriStr)
-                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                        context.contentResolver.openInputStream(uri)?.use {
-                            BitmapFactory.decodeStream(it, null, bounds)
+                        val localPhoto = File(clipUriStr)
+                        val rawBmp = if (localPhoto.exists() && localPhoto.isFile) {
+                            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                            BitmapFactory.decodeFile(localPhoto.absolutePath, bounds)
+                            val longest = max(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
+                            val targetMax = max(outWidth, outHeight).coerceAtLeast(1080)
+                            val opts = BitmapFactory.Options().apply { inSampleSize = (longest / targetMax).coerceAtLeast(1) }
+                            BitmapFactory.decodeFile(localPhoto.absolutePath, opts)
+                        } else {
+                            val uri = Uri.parse(clipUriStr)
+                            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                            context.contentResolver.openInputStream(uri)?.use {
+                                BitmapFactory.decodeStream(it, null, bounds)
+                            }
+                            val longest = max(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
+                            val targetMax = max(outWidth, outHeight).coerceAtLeast(1080)
+                            val opts = BitmapFactory.Options().apply { inSampleSize = (longest / targetMax).coerceAtLeast(1) }
+                            context.contentResolver.openInputStream(uri)?.use {
+                                BitmapFactory.decodeStream(it, null, opts)
+                            }
                         }
-                        val longest = max(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
-                        val targetMax = max(outWidth, outHeight).coerceAtLeast(720)
-                        val sample = (longest / targetMax).coerceAtLeast(1)
-                        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-                        context.contentResolver.openInputStream(uri)?.use {
-                            BitmapFactory.decodeStream(it, null, opts)
-                        }
+                        if (rawBmp != null) {
+                            val exifOri = try {
+                                val exif = if (localPhoto.exists() && localPhoto.isFile) {
+                                    android.media.ExifInterface(localPhoto.absolutePath)
+                                } else {
+                                    context.contentResolver.openInputStream(Uri.parse(clipUriStr))?.use {
+                                        android.media.ExifInterface(it)
+                                    }
+                                }
+                                exif?.getAttributeInt(
+                                    android.media.ExifInterface.TAG_ORIENTATION,
+                                    android.media.ExifInterface.ORIENTATION_NORMAL
+                                ) ?: android.media.ExifInterface.ORIENTATION_NORMAL
+                            } catch (_: Exception) {
+                                android.media.ExifInterface.ORIENTATION_NORMAL
+                            }
+                            val deg = when (exifOri) {
+                                android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                                android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                                android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                                else -> 0f
+                            }
+                            if (deg != 0f) {
+                                val m = android.graphics.Matrix().apply { postRotate(deg) }
+                                val rot = Bitmap.createBitmap(rawBmp, 0, 0, rawBmp.width, rawBmp.height, m, true)
+                                if (rot !== rawBmp) rawBmp.recycle()
+                                rot
+                            } else rawBmp
+                        } else null
                     } catch (_: Exception) {
                         null
                     }
@@ -1659,7 +1697,7 @@ object StudioExportEngine {
             TextClipRenderer.loadAppWatermarkBitmap(context)
         } else null
         private val hasEffectsPlan: Boolean = state.activeEffectsPlan?.isEmpty() == false
-        private val hasDynamicOverlay: Boolean = state.textClips.isNotEmpty() || hasEffectsPlan
+        private val hasDynamicOverlay: Boolean = state.textClips.isNotEmpty() || hasEffectsPlan || state.pipClips.isNotEmpty()
 
         init {
             val flipX = if (state.flipHorizontal) -1f else 1f

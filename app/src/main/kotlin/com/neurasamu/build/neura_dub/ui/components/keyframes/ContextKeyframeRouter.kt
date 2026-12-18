@@ -13,6 +13,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -591,21 +595,61 @@ fun SmartTransportKeyframeControls(
     onToggleKeyframe: (ContextKeyframeState, Long) -> Unit,
     onToggleGraph: (ContextKeyframeState) -> Unit
 ) {
-    val liveMs by currentTimeMsState.collectAsState()
-    val ctxState = ContextKeyframeRouter.resolveState(
-        snapshot = snapshot,
-        timeMs = liveMs,
-        isVideoClipSelected = isVideoClipSelected,
-        isTextToolMode = isTextToolMode,
-        selectedTextClipId = selectedTextClipId,
-        isMaskToolMode = isMaskToolMode,
-        isPipToolMode = isPipToolMode,
-        selectedPipClipId = selectedPipClipId,
-        isEffectToolMode = isEffectToolMode,
-        selectedEffectClipId = selectedEffectClipId,
-        isAnimToolMode = isAnimToolMode,
-        selectedAnimClipId = selectedAnimClipId
-    )
+    var ctxState by remember(
+        snapshot, isVideoClipSelected, isTextToolMode, selectedTextClipId,
+        isMaskToolMode, isPipToolMode, selectedPipClipId,
+        isEffectToolMode, selectedEffectClipId, isAnimToolMode, selectedAnimClipId
+    ) {
+        mutableStateOf(
+            ContextKeyframeRouter.resolveState(
+                snapshot = snapshot,
+                timeMs = currentTimeMsState.value,
+                isVideoClipSelected = isVideoClipSelected,
+                isTextToolMode = isTextToolMode,
+                selectedTextClipId = selectedTextClipId,
+                isMaskToolMode = isMaskToolMode,
+                isPipToolMode = isPipToolMode,
+                selectedPipClipId = selectedPipClipId,
+                isEffectToolMode = isEffectToolMode,
+                selectedEffectClipId = selectedEffectClipId,
+                isAnimToolMode = isAnimToolMode,
+                selectedAnimClipId = selectedAnimClipId
+            )
+        )
+    }
+    LaunchedEffect(
+        currentTimeMsState, snapshot, isVideoClipSelected, isTextToolMode, selectedTextClipId,
+        isMaskToolMode, isPipToolMode, selectedPipClipId,
+        isEffectToolMode, selectedEffectClipId, isAnimToolMode, selectedAnimClipId
+    ) {
+        currentTimeMsState.collect { tMs ->
+            val next = ContextKeyframeRouter.resolveState(
+                snapshot = snapshot,
+                timeMs = tMs,
+                isVideoClipSelected = isVideoClipSelected,
+                isTextToolMode = isTextToolMode,
+                selectedTextClipId = selectedTextClipId,
+                isMaskToolMode = isMaskToolMode,
+                isPipToolMode = isPipToolMode,
+                selectedPipClipId = selectedPipClipId,
+                isEffectToolMode = isEffectToolMode,
+                selectedEffectClipId = selectedEffectClipId,
+                isAnimToolMode = isAnimToolMode,
+                selectedAnimClipId = selectedAnimClipId
+            )
+            // Only recompose transport diamond when button state/icon actually changes (0 recomps/sec during playback!)
+            val cur = ctxState
+            if (cur.target != next.target ||
+                cur.isEnabled != next.isEnabled ||
+                cur.hasKeyframeAtPlayhead != next.hasKeyframeAtPlayhead ||
+                cur.hasAnyKeyframes != next.hasAnyKeyframes ||
+                cur.canEditCurve != next.canEditCurve ||
+                cur.currentCurve != next.currentCurve
+            ) {
+                ctxState = next
+            }
+        }
+    }
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -645,7 +689,7 @@ fun SmartTransportKeyframeControls(
                 .clip(RoundedCornerShape(8.dp))
                 .background(if (onKf) StudioAmber.copy(alpha = 0.16f) else Color.Transparent)
                 .clickable(enabled = ctxState.isEnabled) {
-                    onToggleKeyframe(ctxState, liveMs)
+                    onToggleKeyframe(ctxState, currentTimeMsState.value)
                 },
             contentAlignment = Alignment.Center
         ) {

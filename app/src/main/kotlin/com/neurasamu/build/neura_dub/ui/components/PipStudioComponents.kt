@@ -37,6 +37,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -113,10 +114,12 @@ fun InteractivePipStageOverlay(
     if (pipClips.isEmpty()) return
     val context = LocalContext.current
     val density = LocalDensity.current
-    val currentTimeMs by currentTimeMsState.collectAsState()
+    val liveTimeState = remember { mutableLongStateOf(currentTimeMsState.value) }
+    LaunchedEffect(currentTimeMsState) {
+        currentTimeMsState.collect { t -> liveTimeState.longValue = t }
+    }
 
     val latestClips by rememberUpdatedState(pipClips)
-    val latestTimeMs by rememberUpdatedState(currentTimeMs)
     val latestSelectedId by rememberUpdatedState(selectedPipId)
     val latestOnSelect by rememberUpdatedState(onSelectPip)
     val latestOnEdit by rememberUpdatedState(onOpenEditSubPanel)
@@ -125,12 +128,6 @@ fun InteractivePipStageOverlay(
 
     var showSnapH by remember { mutableStateOf(false) }
     var showSnapV by remember { mutableStateOf(false) }
-
-    val selectedClip = if (isPipToolMode) {
-        (pipClips.find { it.id == selectedPipId && currentTimeMs in it.startTimeMs..(it.startTimeMs + it.durationMs) }
-            ?: pipClips.lastOrNull { currentTimeMs in it.startTimeMs..(it.startTimeMs + it.durationMs) })
-            ?.let { UniversalKeyframeEngine.resolvePipClipAt(it, currentTimeMs) }
-    } else null
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val stageW = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
@@ -145,12 +142,12 @@ fun InteractivePipStageOverlay(
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val downPos = down.position
                     val activeList = latestClips.filter {
-                        latestTimeMs in it.startTimeMs..(it.startTimeMs + it.durationMs)
+                        currentTimeMsState.value in it.startTimeMs..(it.startTimeMs + it.durationMs)
                     }
                     if (activeList.isEmpty()) return@awaitEachGesture
 
                     val rawSel = activeList.find { it.id == latestSelectedId } ?: activeList.last()
-                    val sel = UniversalKeyframeEngine.resolvePipClipAt(rawSel, latestTimeMs)
+                    val sel = UniversalKeyframeEngine.resolvePipClipAt(rawSel, currentTimeMsState.value)
                     val (bw, bh) = PipLayerRenderer.computePipBoxSizePx(sel, stageW, stageH)
                     val cx = sel.x * stageW
                     val cy = sel.y * stageH
@@ -287,7 +284,7 @@ fun InteractivePipStageOverlay(
                         canvas = canvas.nativeCanvas,
                         context = context,
                         pipClips = pipClips,
-                        globalTimeMs = currentTimeMs,
+                        globalTimeMs = liveTimeState.longValue,
                         stageW = size.width,
                         stageH = size.height
                     )
@@ -302,7 +299,13 @@ fun InteractivePipStageOverlay(
                 drawLine(StudioGreen, Offset(0f, size.height * 0.5f), Offset(size.width, size.height * 0.5f), strokeWidth = 2f)
             }
 
-            // 3. InShot-style white border + 4 corner handles for selected PIP
+            // 3. InShot-style white border + 4 corner handles for selected PIP (computed in draw phase!)
+            val drawTimeMs = liveTimeState.longValue
+            val selectedClip = if (isPipToolMode) {
+                (pipClips.find { it.id == selectedPipId && drawTimeMs in it.startTimeMs..(it.startTimeMs + it.durationMs) }
+                    ?: pipClips.lastOrNull { drawTimeMs in it.startTimeMs..(it.startTimeMs + it.durationMs) })
+                    ?.let { UniversalKeyframeEngine.resolvePipClipAt(it, drawTimeMs) }
+            } else null
             if (isPipToolMode && selectedClip != null) {
                 val (bw, bh) = PipLayerRenderer.computePipBoxSizePx(selectedClip, size.width, size.height)
                 val cx = selectedClip.x * size.width

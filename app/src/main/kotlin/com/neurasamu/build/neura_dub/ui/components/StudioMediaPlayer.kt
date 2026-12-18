@@ -130,12 +130,13 @@ class VideoPlaybackController {
         if (!prepared) return
         val safeTarget = targetLocalMs.coerceAtLeast(0)
         val now = android.os.SystemClock.uptimeMillis()
-        val isRapidScrub = !forceImmediate && (now - lastSeekCallMs) < 130L
+        val playingNow = try { mp.isPlaying } catch (_: Exception) { false }
+        val isRapidScrub = !forceImmediate && (now - lastSeekCallMs) < 110L
         lastSeekCallMs = now
 
-        // Schedule a crisp exact-frame settle seek once rapid scrubbing stops
+        // Schedule a crisp exact-frame settle seek once manual scrubbing pauses (NEVER while playing!)
         settleRunnable?.let { settleHandler.removeCallbacks(it) }
-        if (isRapidScrub) {
+        if (isRapidScrub && !playingNow) {
             val r = Runnable {
                 val p = activePlayer
                 if (p != null && prepared && !p.isPlaying) {
@@ -143,17 +144,19 @@ class VideoPlaybackController {
                 }
             }
             settleRunnable = r
-            settleHandler.postDelayed(r, 120L)
+            settleHandler.postDelayed(r, 85L)
         }
 
-        if (seekInFlight && !forceImmediate && (now - seekInFlightSinceMs) < 220L) {
+        if (seekInFlight && !forceImmediate && (now - seekInFlightSinceMs) < 140L) {
             pendingSeekLocalMs = safeTarget
             return
         }
         seekInFlight = true
         seekInFlightSinceMs = now
         pendingSeekLocalMs = -1
-        issueSeekInternal(mp, safeTarget, exactFrame = !isRapidScrub)
+        // CRITICAL: Never use SEEK_CLOSEST while MediaPlayer is actively playing (stalls HW decoder!)
+        val useExactFrame = !playingNow && !isRapidScrub
+        issueSeekInternal(mp, safeTarget, exactFrame = useExactFrame)
     }
 
     private fun issueSeekInternal(mp: MediaPlayer, targetMs: Int, exactFrame: Boolean) {
@@ -287,16 +290,54 @@ fun StudioVideoSurfacePlayer(
         val loaded = withContext(Dispatchers.IO) {
             if (uriStr.isNullOrBlank()) null
             else try {
-                val optsBounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                context.contentResolver.openInputStream(Uri.parse(uriStr))?.use {
-                    BitmapFactory.decodeStream(it, null, optsBounds)
+                val localFile = File(uriStr)
+                val rawBmp = if (localFile.exists() && localFile.isFile) {
+                    val optsBounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(localFile.absolutePath, optsBounds)
+                    val longest = maxOf(optsBounds.outWidth, optsBounds.outHeight).coerceAtLeast(1)
+                    val opts = BitmapFactory.Options().apply { inSampleSize = (longest / 1440).coerceAtLeast(1) }
+                    BitmapFactory.decodeFile(localFile.absolutePath, opts)
+                } else {
+                    val parsedUri = Uri.parse(uriStr)
+                    val optsBounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    context.contentResolver.openInputStream(parsedUri)?.use {
+                        BitmapFactory.decodeStream(it, null, optsBounds)
+                    }
+                    val longest = maxOf(optsBounds.outWidth, optsBounds.outHeight).coerceAtLeast(1)
+                    val opts = BitmapFactory.Options().apply { inSampleSize = (longest / 1440).coerceAtLeast(1) }
+                    context.contentResolver.openInputStream(parsedUri)?.use {
+                        BitmapFactory.decodeStream(it, null, opts)
+                    }
                 }
-                val longest = maxOf(optsBounds.outWidth, optsBounds.outHeight).coerceAtLeast(1)
-                val sample = (longest / 1440).coerceAtLeast(1)
-                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-                context.contentResolver.openInputStream(Uri.parse(uriStr))?.use {
-                    BitmapFactory.decodeStream(it, null, opts)
-                }
+                if (rawBmp != null) {
+                    val exifOri = try {
+                        val exif = if (localFile.exists() && localFile.isFile) {
+                            android.media.ExifInterface(localFile.absolutePath)
+                        } else {
+                            context.contentResolver.openInputStream(Uri.parse(uriStr))?.use {
+                                android.media.ExifInterface(it)
+                            }
+                        }
+                        exif?.getAttributeInt(
+                            android.media.ExifInterface.TAG_ORIENTATION,
+                            android.media.ExifInterface.ORIENTATION_NORMAL
+                        ) ?: android.media.ExifInterface.ORIENTATION_NORMAL
+                    } catch (_: Exception) {
+                        android.media.ExifInterface.ORIENTATION_NORMAL
+                    }
+                    val deg = when (exifOri) {
+                        android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                        android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                        android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                        else -> 0f
+                    }
+                    if (deg != 0f) {
+                        val m = android.graphics.Matrix().apply { postRotate(deg) }
+                        val rotated = Bitmap.createBitmap(rawBmp, 0, 0, rawBmp.width, rawBmp.height, m, true)
+                        if (rotated !== rawBmp) rawBmp.recycle()
+                        rotated
+                    } else rawBmp
+                } else null
             } catch (_: Exception) {
                 null
             }
@@ -311,27 +352,31 @@ fun StudioVideoSurfacePlayer(
         latestOnReady(true)
     }
 
+    // 60fps VSync-locked Photo-as-Video playback synced to MasterAudioMixerEngine clock
     LaunchedEffect(isPlaying, isPhotoClip, activeClip.id, clipStartGlobalMs, activeClip.durationMs, activeClip.trimStartRatio, activeClip.trimEndRatio, clipSpeed) {
         if (!isPlaying || !isPhotoClip) return@LaunchedEffect
         val clipVisDur = activeClip.visibleDurationMs().coerceAtLeast(100L)
         val clipEndGlobal = clipStartGlobalMs + clipVisDur
-        var lastNs = System.nanoTime()
-        while (latestIsPlaying && isPhotoClip) {
-            kotlinx.coroutines.delay(16L)
-            val nowNs = System.nanoTime()
-            val dtMs = ((nowNs - lastNs) / 1_000_000L).coerceIn(1L, 80L)
-            lastNs = nowNs
-            val curGlobal = getCurrentGlobalTimeMs()
-            val nextGlobal = (curGlobal + dtMs).coerceIn(clipStartGlobalMs, clipEndGlobal)
-            latestOnFrameTime(nextGlobal)
-            if (nextGlobal >= clipEndGlobal) {
-                if (latestSafeIndex < latestClips.lastIndex) {
-                    latestOnAdvance(latestSafeIndex + 1)
+        var lastNs = 0L
+        while (isActive && latestIsPlaying && isPhotoClip) {
+            withFrameNanos { nowNs ->
+                val nextGlobal = if (masterAudioEngine.isPlaying()) {
+                    masterAudioEngine.currentClockTimeMs().coerceIn(clipStartGlobalMs, clipEndGlobal)
                 } else {
-                    latestOnCompleted()
+                    val dtMs = if (lastNs > 0L) ((nowNs - lastNs) / 1_000_000L).coerceIn(1L, 64L) else 16L
+                    (getCurrentGlobalTimeMs() + dtMs).coerceIn(clipStartGlobalMs, clipEndGlobal)
                 }
-                break
+                lastNs = nowNs
+                latestOnFrameTime(nextGlobal)
+                if (nextGlobal >= clipEndGlobal - 16L) {
+                    if (latestSafeIndex < latestClips.lastIndex) {
+                        latestOnAdvance(latestSafeIndex + 1)
+                    } else {
+                        latestOnCompleted()
+                    }
+                }
             }
+            if (getCurrentGlobalTimeMs() >= clipEndGlobal - 16L) break
         }
     }
 
@@ -443,19 +488,27 @@ fun StudioVideoSurfacePlayer(
         if (!isPrepared) return@LaunchedEffect
         try {
             mp.setVolume(0f, 0f)
+            val globalMs = getCurrentGlobalTimeMs()
+            val offsetInClipMs = (globalMs - latestClipStartMs).coerceAtLeast(0L)
+            val targetLocalMs = (latestTrimStartMs + (offsetInClipMs * latestClipSpeed).toInt())
+                .coerceIn(latestTrimStartMs, latestTrimEndMs)
             if (isPlaying) {
-                val globalMs = getCurrentGlobalTimeMs()
-                val offsetInClipMs = (globalMs - latestClipStartMs).coerceAtLeast(0L)
-                val targetLocalMs = (latestTrimStartMs + (offsetInClipMs * latestClipSpeed).toInt())
-                    .coerceIn(latestTrimStartMs, latestTrimEndMs)
-
                 val curPos = try { mp.currentPosition } catch (_: Exception) { -1 }
-                if (abs(curPos - targetLocalMs) > 35) {
-                    playbackController.seekLocalMsCoalesced(targetLocalMs, forceImmediate = true)
+                if (abs(curPos - targetLocalMs) > 65) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        mp.seekTo(targetLocalMs.toLong(), MediaPlayer.SEEK_CLOSEST_SYNC)
+                    } else {
+                        mp.seekTo(targetLocalMs)
+                    }
                 }
                 if (!mp.isPlaying) mp.start()
             } else {
                 if (mp.isPlaying) mp.pause()
+                // Exact-frame settle on Pause so Preview Frame === Timeline Playhead!
+                val pausedPos = try { mp.currentPosition } catch (_: Exception) { -1 }
+                if (pausedPos < 0 || abs(pausedPos - targetLocalMs) > 18) {
+                    playbackController.seekLocalMsCoalesced(targetLocalMs, forceImmediate = true)
+                }
             }
         } catch (_: Exception) {
         }
@@ -511,12 +564,16 @@ fun StudioVideoSurfacePlayer(
                     val driftMs = (actualVideoLocalMs - expectedLocalMs).toLong()
                     val nowMs = nowNanos / 1_000_000L
 
-                    // 3. Drift correction + strict clip-range guard (never allow playback inside deleted middle segments)
-                    val outsideClipRange = actualVideoLocalMs < (latestTrimStartMs - 60) || actualVideoLocalMs > (latestTrimEndMs + 60)
-                    if ((outsideClipRange && (nowMs - lastHardCorrectMs > 180L)) ||
-                        (offsetInClipGlobalMs > 650L && abs(driftMs) > 240L && (nowMs - lastHardCorrectMs > 1200L))) {
+                    // Ensure MediaPlayer never stalls paused mid-playback (e.g. after keyframe/seek transition)
+                    if (!mp.isPlaying) {
+                        try { mp.start() } catch (_: Exception) {}
+                    }
+                    // 3. Drift correction + strict clip-range guard (fast sync seek only while playing; never SEEK_CLOSEST freeze!)
+                    val outsideClipRange = actualVideoLocalMs < (latestTrimStartMs - 90) || actualVideoLocalMs > (latestTrimEndMs + 90)
+                    if ((outsideClipRange && (nowMs - lastHardCorrectMs > 300L)) ||
+                        (offsetInClipGlobalMs > 800L && abs(driftMs) > 380L && (nowMs - lastHardCorrectMs > 2000L))) {
                         lastHardCorrectMs = nowMs
-                        playbackController.seekLocalMsCoalesced(expectedLocalMs, forceImmediate = outsideClipRange)
+                        playbackController.seekLocalMsCoalesced(expectedLocalMs, forceImmediate = false)
                     } else {
                         val curveMul = EffectsMotionEngine.evaluateSpeedCurveMultiplier(
                             latestEditState.activeEffectsPlan,
@@ -541,12 +598,11 @@ fun StudioVideoSurfacePlayer(
                         }
                     }
 
-                    val currentVideoGlobalMs = latestClipStartMs + ((actualVideoLocalMs - latestTrimStartMs).coerceAtLeast(0) / latestClipSpeed).toLong()
-                    TimelineDebugStore.updateMediaClocks(currentVideoGlobalMs, audioClockGlobalMs)
-
-                    // 4. Report Telemetry to Dev Perf Overlay every 150ms
-                    if (nowMs - lastPerfReportMs >= 150L || droppedDelta > 0) {
+                    // 4. Report Telemetry & debug clocks at low cadence (250ms) so main thread stays 60fps butter-smooth
+                    if (nowMs - lastPerfReportMs >= 250L) {
                         lastPerfReportMs = nowMs
+                        val currentVideoGlobalMs = latestClipStartMs + ((actualVideoLocalMs - latestTrimStartMs).coerceAtLeast(0) / latestClipSpeed).toLong()
+                        TimelineDebugStore.updateMediaClocks(currentVideoGlobalMs, audioClockGlobalMs)
                         latestOnPerf(null, null, droppedDelta, playbackController.totalSeekCount, emaRafMs, driftMs)
                     }
                 } catch (_: Exception) {
@@ -815,8 +871,8 @@ fun StudioVideoSurfacePlayer(
                 Box(modifier = stageModifier.background(Color.Black))
             }
         } else {
-            val liveAdjForView = VideoAdjustEngine.resolve(editState)
-            val viewAdjustTrigger = liveAdjForView.hashCode() * 31 + (editState.activeEffectsPlan?.hashCode() ?: 0) + (if (bypassColorAdjust) 1 else 0)
+            val liveAdjForView = remember(editState, bypassColorAdjust) { VideoAdjustEngine.resolve(editState) }
+            val viewAdjustTrigger = liveAdjForView.hashCode() * 31 + (if (bypassColorAdjust) 1 else 0)
             AndroidView(
                 modifier = stageModifier,
                 factory = { ctx ->
@@ -861,8 +917,8 @@ fun StudioVideoSurfacePlayer(
                         } else {
                             tv.setLayerType(View.LAYER_TYPE_HARDWARE, null)
                         }
+                        tv.invalidate()
                     }
-                    tv.invalidate()
                 }
             )
         }

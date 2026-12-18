@@ -14,7 +14,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,10 +62,12 @@ fun TextStageOverlay(
 ) {
     if (textClips.isEmpty()) return
 
-    val currentTimeMs by currentTimeMsState.collectAsState()
+    val liveTimeState = remember { mutableLongStateOf(currentTimeMsState.value) }
+    LaunchedEffect(currentTimeMsState) {
+        currentTimeMsState.collect { t -> liveTimeState.longValue = t }
+    }
     val density = LocalDensity.current
     val latestClips by rememberUpdatedState(textClips)
-    val latestTimeMs by rememberUpdatedState(currentTimeMs)
     val latestSelectedId by rememberUpdatedState(selectedTextClipId)
     val latestOnSelect by rememberUpdatedState(onSelectTextClip)
     val latestOnUpdate by rememberUpdatedState(onUpdateTextClip)
@@ -89,7 +92,7 @@ fun TextStageOverlay(
                         clip = clip,
                         stageWidth = size.width,
                         stageHeight = size.height,
-                        globalTimeMs = currentTimeMs
+                        globalTimeMs = liveTimeState.longValue
                     )
                     if (b != null) {
                         latestBoundsMap[clip.id] = b
@@ -134,7 +137,7 @@ fun TextStageOverlay(
                     }
             )
 
-            val selectedClip = textClips.find { it.id == selectedTextClipId }?.let { UniversalKeyframeEngine.resolveTextClipAt(it, currentTimeMs) }
+            val selectedClip = textClips.find { it.id == selectedTextClipId }?.let { UniversalKeyframeEngine.resolveTextClipAt(it, liveTimeState.longValue) }
             val selBounds = selectedClip?.let { latestBoundsMap[it.id] }
             if (selectedClip != null && selBounds != null) {
                 val padPx = with(density) { 10.dp.toPx() }
@@ -172,7 +175,7 @@ fun TextStageOverlay(
                                     onDrag = { change, dragAmount ->
                                         change.consume()
                                         val rawCur = latestClips.find { it.id == selectedClip.id } ?: return@detectDragGestures
-                                        val cur = UniversalKeyframeEngine.resolveTextClipAt(rawCur, latestTimeMs)
+                                        val cur = UniversalKeyframeEngine.resolveTextClipAt(rawCur, currentTimeMsState.value)
                                         // Convert local rotated drag back to stage coordinates
                                         val rad = (cur.rotationDeg * PI / 180.0)
                                         val stageDx = (dragAmount.x * cos(rad) - dragAmount.y * sin(rad)).toFloat()
@@ -247,7 +250,7 @@ fun TextStageOverlay(
                                 detectDragGestures(
                                     onDragStart = {
                                         val rawCur = latestClips.find { it.id == selectedClip.id } ?: return@detectDragGestures
-                                        val cur = UniversalKeyframeEngine.resolveTextClipAt(rawCur, latestTimeMs)
+                                        val cur = UniversalKeyframeEngine.resolveTextClipAt(rawCur, currentTimeMsState.value)
                                         startScale = cur.scale
                                         startRot = cur.rotationDeg
                                         curOffsetX = boxW / 2f
@@ -258,7 +261,7 @@ fun TextStageOverlay(
                                     onDrag = { change, dragAmount ->
                                         change.consume()
                                         val rawCur = latestClips.find { it.id == selectedClip.id } ?: return@detectDragGestures
-                                        val cur = UniversalKeyframeEngine.resolveTextClipAt(rawCur, latestTimeMs)
+                                        val cur = UniversalKeyframeEngine.resolveTextClipAt(rawCur, currentTimeMsState.value)
                                         curOffsetX += dragAmount.x
                                         curOffsetY += dragAmount.y
                                         val dist = hypot(curOffsetX, curOffsetY).coerceAtLeast(20f)

@@ -3,8 +3,9 @@ package com.neurasamu.build.neura_dub.ui.components
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
@@ -22,17 +23,40 @@ fun EffectsStageOverlay(
     modifier: Modifier = Modifier
 ) {
     if (bypassEffects || effectsPlan == null || effectsPlan.isEmpty()) return
-    val currentTimeMs by currentTimeMsState.collectAsState()
-    val eval = EffectsMotionEngine.evaluate(effectsPlan, currentTimeMs)
-    val hasLayers = effectsPlan.collageLayers.isNotEmpty() ||
-        effectsPlan.cutoutReveals.isNotEmpty() ||
-        effectsPlan.motionGraphics.isNotEmpty() ||
-        effectsPlan.overlayLayers.isNotEmpty() ||
-        effectsPlan.maskLayers.isNotEmpty() ||
-        behindTextClips.isNotEmpty()
-    if (!eval.hasOverlayFx() && !hasLayers) return
+
+    // Early bailout: if only cameraKeyframes / speedRamps / colorGrade exist, zero canvas work is needed!
+    val hasCanvasRelevantItems = remember(effectsPlan, behindTextClips) {
+        effectsPlan.collageLayers.isNotEmpty() ||
+            effectsPlan.cutoutReveals.isNotEmpty() ||
+            effectsPlan.motionGraphics.isNotEmpty() ||
+            effectsPlan.overlayLayers.isNotEmpty() ||
+            effectsPlan.maskLayers.isNotEmpty() ||
+            effectsPlan.visualEffects.isNotEmpty() ||
+            effectsPlan.transitions.isNotEmpty() ||
+            effectsPlan.comboAnimations.isNotEmpty() ||
+            behindTextClips.isNotEmpty()
+    }
+    if (!hasCanvasRelevantItems) return
+
+    // Draw-phase only time state: NEVER recomposes this composable at 60fps!
+    val liveTimeState = remember { mutableLongStateOf(currentTimeMsState.value) }
+    LaunchedEffect(currentTimeMsState) {
+        currentTimeMsState.collect { t -> liveTimeState.longValue = t }
+    }
+
+    val hasLayers = remember(effectsPlan, behindTextClips) {
+        effectsPlan.collageLayers.isNotEmpty() ||
+            effectsPlan.cutoutReveals.isNotEmpty() ||
+            effectsPlan.motionGraphics.isNotEmpty() ||
+            effectsPlan.overlayLayers.isNotEmpty() ||
+            effectsPlan.maskLayers.isNotEmpty() ||
+            behindTextClips.isNotEmpty()
+    }
 
     Canvas(modifier = modifier.fillMaxSize()) {
+        val currentTimeMs = liveTimeState.longValue
+        val eval = EffectsMotionEngine.evaluate(effectsPlan, currentTimeMs)
+        if (!eval.hasOverlayFx() && !hasLayers) return@Canvas
         drawIntoCanvas { canvas ->
             try {
                 EffectsMotionEngine.drawEffectsCanvasOverlay(

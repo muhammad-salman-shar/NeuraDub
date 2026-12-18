@@ -272,6 +272,8 @@ class StudioViewModel @Inject constructor(
         driftMs: Long
     ) {
         val cur = _perfTelemetry.value
+        // CRITICAL PERF GUARD: Never emit 60fps/150ms telemetry updates to SaMuDubAppRoot unless Dev Overlay is visible!
+        if (!cur.overlayVisible && ttffMs == null && readyMs == null) return
         _perfTelemetry.value = cur.copy(
             timeToFirstFrameMs = ttffMs ?: cur.timeToFirstFrameMs,
             canPlayThroughMs = readyMs ?: cur.canPlayThroughMs,
@@ -298,11 +300,12 @@ class StudioViewModel @Inject constructor(
         }
         val initialDur = resolvedDurationMs ?: if (mode == ProjectMode.VIDEO) 24_000L else 45_000L
         val firstIsPhoto = (mode == ProjectMode.VIDEO) && isPhotoSource(uri, label)
+        val photoDefaultDurMs = 3_000L
         val firstClip = VideoClipItem(
             id = UUID.randomUUID().toString(),
             uriString = uri?.toString(),
             label = label,
-            durationMs = if (firstIsPhoto) 2_000L else initialDur,
+            durationMs = if (firstIsPhoto) photoDefaultDurMs else initialDur,
             width = videoWidth.coerceAtLeast(1),
             height = videoHeight.coerceAtLeast(1),
             isPhoto = firstIsPhoto
@@ -332,7 +335,7 @@ class StudioViewModel @Inject constructor(
             mode = mode,
             mediaUri = uri?.toString(),
             mediaLabel = label,
-            durationMs = initialDur,
+            durationMs = if (firstIsPhoto) firstClip.durationMs else initialDur,
             updatedAt = System.currentTimeMillis(),
             isDraft = true,
             editState = EditSnapshot(
@@ -352,8 +355,12 @@ class StudioViewModel @Inject constructor(
             openRecordBoothImmediately = openRecordBoothImmediately
         )
 
-        if (mode == ProjectMode.VIDEO && uri != null) {
+        if (mode == ProjectMode.VIDEO && uri != null && !firstIsPhoto) {
             prepareProxyAndAudioCacheForClip(firstClip.id, uri)
+        } else if (firstIsPhoto) {
+            _perfTelemetry.value = _perfTelemetry.value.copy(isProxyReady = true, proxyProgress = 1f)
+            _isPlayerReady.value = true
+            scheduleAudioCacheRebuild(project, debounceMs = 0L)
         } else {
             project.editState.audioClips.forEach { ensureWaveformPeaksCachedForClip(it) }
         scheduleAudioCacheRebuild(project, debounceMs = 0L)
@@ -1124,20 +1131,42 @@ class StudioViewModel @Inject constructor(
         }
 
         val clips = current.effectiveVideoClips()
-        val (clipIdx, _, localMs) = resolveGlobalTimeMsToClip(clips, safeMs)
+        val (clipIdx, targetClip, localMs) = resolveGlobalTimeMsToClip(clips, safeMs)
         if (_activeClipIndex.value != clipIdx) {
             _activeClipIndex.value = clipIdx
         }
-        playbackController.seekLocalMsCoalesced(localMs)
+        if (!targetClip.isPhoto) {
+            playbackController.seekLocalMsCoalesced(localMs)
+        }
         _seekTrigger.value += 1
     }
 
     fun pausePlayback() {
+        val wasPlaying = _isPlaying.value
+        val current = _activeProject.value
+        val totalDur = current?.effectiveTotalDurationMs() ?: Long.MAX_VALUE
+        val exactStoppedMs = if (wasPlaying && masterAudioEngine.isPlaying()) {
+            masterAudioEngine.currentClockTimeMs().coerceIn(0L, totalDur)
+        } else {
+            _currentTimeMs.value.coerceIn(0L, totalDur)
+        }
         audioOnlyClockJob?.cancel()
         audioOnlyClockJob = null
         masterAudioEngine.pause()
-        if (_isPlaying.value) {
+        masterAudioEngine.syncPositionMs(exactStoppedMs)
+        _currentTimeMs.value = exactStoppedMs
+        if (wasPlaying) {
             _isPlaying.value = false
+        }
+        if (current != null) {
+            val clips = current.effectiveVideoClips()
+            val (clipIdx, targetClip, localMs) = resolveGlobalTimeMsToClip(clips, exactStoppedMs)
+            if (_activeClipIndex.value != clipIdx) {
+                _activeClipIndex.value = clipIdx
+            }
+            if (!targetClip.isPhoto) {
+                playbackController.seekLocalMsCoalesced(localMs, forceImmediate = true)
+            }
         }
     }
 
@@ -3027,7 +3056,7 @@ class StudioViewModel @Inject constructor(
         val clips = items.mapIndexed { idx, item ->
             MediaMetadataHelper.takePersistableReadPermission(appContext, item.uri)
             val isPhoto = item.isPhoto
-            val durMs = if (isPhoto) 2_000L else item.durationMs.coerceAtLeast(500L)
+            val durMs = if (isPhoto) 3_000L else item.durationMs.coerceAtLeast(500L)
             VideoClipItem(
                 id = UUID.randomUUID().toString(),
                 uriString = item.uri.toString(),
@@ -3062,10 +3091,12 @@ class StudioViewModel @Inject constructor(
         _activeAudioTool.value = null
         scheduleDebouncedDraftSave(project)
 
+        _exportSettings.value = _exportSettings.value.copy(format = ExportFormat.MP4_VIDEO)
         val videoClipsOnly = clips.filter { !it.isPhoto && !it.uriString.isNullOrBlank() }
         if (videoClipsOnly.isEmpty()) {
             _perfTelemetry.value = _perfTelemetry.value.copy(isProxyReady = true, proxyProgress = 1f)
             _isPlayerReady.value = true
+            scheduleAudioCacheRebuild(project, debounceMs = 0L)
         } else {
             videoClipsOnly.forEach { vc ->
                 vc.uriString?.let { u -> prepareProxyAndAudioCacheForClip(vc.id, Uri.parse(u)) }
@@ -3082,7 +3113,7 @@ class StudioViewModel @Inject constructor(
         val newClips = items.mapIndexed { idx, item ->
             MediaMetadataHelper.takePersistableReadPermission(appContext, item.uri)
             val isPhoto = item.isPhoto
-            val durMs = if (isPhoto) 2_000L else item.durationMs.coerceAtLeast(500L)
+            val durMs = if (isPhoto) 3_000L else item.durationMs.coerceAtLeast(500L)
             VideoClipItem(
                 id = UUID.randomUUID().toString(),
                 uriString = item.uri.toString(),

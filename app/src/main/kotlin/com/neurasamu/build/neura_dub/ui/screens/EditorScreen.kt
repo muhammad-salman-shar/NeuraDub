@@ -72,7 +72,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -276,6 +278,8 @@ fun EditorScreen(
     val isBgToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.BACKGROUND
     val isPipToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.PIP
     val isKeyframeToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.KEYFRAME
+    val videoToolsListState = rememberLazyListState()
+    val audioToolsListState = rememberLazyListState()
     var selectedKeyframeId by remember { mutableStateOf<String?>(null) }
     var isInlineCurveGraphOpen by remember { mutableStateOf(false) }
     var selectedPipClipId by remember { mutableStateOf<String?>(null) }
@@ -523,6 +527,13 @@ fun EditorScreen(
         val bgTaskPct = when {
             activeTaskRunning -> (effectsApplyState.progress * 100f).toInt().coerceIn(1, 99)
             else -> null
+        }
+        if (isFullscreenPreview) {
+            FullscreenPreviewScrubBar(
+                currentTimeMsState = currentTimeMsState,
+                totalDurationMs = totalProjectDurMs,
+                onScrubToMs = onUserScrubTimeMs
+            )
         }
         InShotTransportBar(
             dockLevel = dockLevel,
@@ -1008,6 +1019,8 @@ fun EditorScreen(
                     currentTimeMsState = currentTimeMsState,
                     filmstripThumbs = filmstripThumbs,
                     onSeekMs = onUserScrubTimeMs,
+                    videoToolsListState = videoToolsListState,
+                    audioToolsListState = audioToolsListState,
                     isMicWarmed = isMicWarmed,
                     isRecordingDub = isRecordingDub,
                     countdownSeconds = countdownSeconds,
@@ -2368,6 +2381,8 @@ private fun StudioToolsRibbon(
     currentTimeMsState: StateFlow<Long>? = null,
     filmstripThumbs: List<android.graphics.Bitmap> = emptyList(),
     onSeekMs: (Long) -> Unit = {},
+    videoToolsListState: LazyListState = rememberLazyListState(),
+    audioToolsListState: LazyListState = rememberLazyListState(),
     isMicWarmed: Boolean,
     isRecordingDub: Boolean,
     countdownSeconds: Int,
@@ -2450,14 +2465,16 @@ private fun StudioToolsRibbon(
 
             DockLevel.VIDEO_TOOLS -> {
                 val canDelete = project.effectiveVideoClips().size > 1
+                val ribbonTools = remember { VideoTool.entries.filter { it != VideoTool.KEYFRAME } }
                 LazyRow(
+                    state = videoToolsListState,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 6.dp),
                     contentPadding = PaddingValues(horizontal = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(VideoTool.entries) { tool ->
+                    items(ribbonTools, key = { it.name }) { tool ->
                         val enabled = if (tool == VideoTool.DELETE) canDelete else true
                         val tint = when {
                             tool == VideoTool.DELETE -> if (canDelete) StudioRose else Color(0xFF555555)
@@ -2480,6 +2497,7 @@ private fun StudioToolsRibbon(
             DockLevel.AUDIO_TOOLS -> {
                 val hasSelectedAudio = selectedAudioClip != null
                 LazyRow(
+                    state = audioToolsListState,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 6.dp),
@@ -3431,5 +3449,60 @@ private fun OriginalVideoAudioControlBar(
                 fontWeight = FontWeight.Bold
             )
         }
+    }
+}
+
+
+@Composable
+private fun FullscreenPreviewScrubBar(
+    currentTimeMsState: StateFlow<Long>,
+    totalDurationMs: Long,
+    onScrubToMs: (Long) -> Unit
+) {
+    val currentMs by currentTimeMsState.collectAsState()
+    val safeTotal = totalDurationMs.coerceAtLeast(100L)
+    val clampedMs = currentMs.coerceIn(0L, safeTotal)
+
+    fun fmt(ms: Long): String {
+        val totalSec = ms / 1000L
+        val mins = totalSec / 60L
+        val secs = totalSec % 60L
+        val tenths = (ms % 1000L) / 100L
+        return String.format(java.util.Locale.US, "%02d:%02d.%d", mins, secs, tenths)
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color(0xE6141418))
+            .padding(horizontal = 14.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = fmt(clampedMs),
+            color = Color.White,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        androidx.compose.material3.Slider(
+            value = clampedMs.toFloat(),
+            onValueChange = { onScrubToMs(it.toLong().coerceIn(0L, safeTotal)) },
+            valueRange = 0f..safeTotal.toFloat(),
+            modifier = Modifier
+                .weight(1f)
+                .height(28.dp),
+            colors = androidx.compose.material3.SliderDefaults.colors(
+                thumbColor = StudioCyan,
+                activeTrackColor = StudioCyan,
+                inactiveTrackColor = Color(0xFF3A3A46)
+            )
+        )
+        Text(
+            text = fmt(safeTotal),
+            color = Color(0xFFA0A0B0),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium
+        )
     }
 }

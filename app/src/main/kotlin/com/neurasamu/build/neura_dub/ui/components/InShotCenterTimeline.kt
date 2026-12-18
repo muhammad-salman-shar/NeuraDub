@@ -285,39 +285,54 @@ fun InShotCenterTimeline(
         )
     }
 
+    // 0. Re-anchor scroll position immediately when timeline mounts (e.g. exiting Fullscreen Preview) so it NEVER jumps to 0s!
+    LaunchedEffect(scrollState.maxValue, pxPerSec) {
+        if (scrollState.maxValue > 0 && !scrollState.isScrollInProgress && !isDraggingTrimHandle) {
+            val targetPx = visibleGlobalMsToScrollPx(currentTimeMsState.value)
+                .coerceIn(0, scrollState.maxValue)
+            if (abs(targetPx - scrollState.value) > 1) {
+                isProgrammaticScroll = true
+                try {
+                    scrollState.scrollTo(targetPx)
+                } finally {
+                    isProgrammaticScroll = false
+                }
+            }
+        }
+    }
+
     // 1. User Swipe / Scroll -> Single Clock from Scroll + scrollend assertion (<16ms)
     LaunchedEffect(scrollState, pxPerSec) {
         var wasScrolling = false
         snapshotFlow { scrollState.value to scrollState.isScrollInProgress }
             .distinctUntilChanged()
             .collect { (scrollPx, inProgress) ->
-                val exactScrollMs = freshScrollTimeMs(scrollPx)
-                val exactRulerMs = TimelineCoordinateEngine.rulerTickTimeAtPlayheadMs(
-                    scrollLeftPx = scrollPx.toFloat(),
-                    playheadXPx = playheadCenterXPx,
-                    originXPx = latestPlayheadCenterX,
-                    pxPerSec = pxPerSec,
-                    totalDurationMs = latestTotalDurMs
-                )
-                TimelineDebugStore.latestScrollTimeMs = exactScrollMs
-                TimelineDebugStore.latestLabelTimeMs = exactScrollMs
-                TimelineDebugStore.latestRulerTickTimeMs = exactRulerMs
-                TimelineDebugStore.latestOriginX = latestPlayheadCenterX
-                TimelineDebugStore.latestPlayheadX = playheadCenterXPx
-                TimelineDebugStore.latestPxPerSec = pxPerSec
-
-                if (wasScrolling && !inProgress) {
-                    TimelineDebugStore.recordScrollEndAssertion(exactScrollMs, exactRulerMs)
-                }
+                val endedUserScroll = wasScrolling && !inProgress
                 wasScrolling = inProgress
 
                 if (isProgrammaticScroll || isDraggingTrimHandle) return@collect
+                // CRITICAL GUARD: Never scrub to 0L on initial mount/remount (e.g. returning from Fullscreen Preview)!
+                if (!inProgress && !endedUserScroll) return@collect
+
+                val exactScrollMs = freshScrollTimeMs(scrollPx)
+                if (endedUserScroll) {
+                    val exactRulerMs = TimelineCoordinateEngine.rulerTickTimeAtPlayheadMs(
+                        scrollLeftPx = scrollPx.toFloat(),
+                        playheadXPx = playheadCenterXPx,
+                        originXPx = latestPlayheadCenterX,
+                        pxPerSec = pxPerSec,
+                        totalDurationMs = latestTotalDurMs
+                    )
+                    TimelineDebugStore.latestScrollTimeMs = exactScrollMs
+                    TimelineDebugStore.latestLabelTimeMs = exactScrollMs
+                    TimelineDebugStore.latestRulerTickTimeMs = exactRulerMs
+                    TimelineDebugStore.recordScrollEndAssertion(exactScrollMs, exactRulerMs)
+                }
+
                 if (inProgress && latestIsPlaying) {
                     latestOnPause()
                 }
-                if (inProgress || !latestIsPlaying) {
-                    latestOnUserScrub(exactScrollMs)
-                }
+                latestOnUserScrub(exactScrollMs)
             }
     }
 
@@ -327,7 +342,7 @@ fun InShotCenterTimeline(
             if (!scrollState.isScrollInProgress && !isDraggingTrimHandle) {
                 val targetScrollPx = visibleGlobalMsToScrollPx(timeMs)
                     .coerceIn(0, scrollState.maxValue)
-                val threshold = if (isPlaying) 0 else 3
+                val threshold = if (isPlaying) 0 else 2
                 if (abs(targetScrollPx - scrollState.value) > threshold) {
                     isProgrammaticScroll = true
                     try {
