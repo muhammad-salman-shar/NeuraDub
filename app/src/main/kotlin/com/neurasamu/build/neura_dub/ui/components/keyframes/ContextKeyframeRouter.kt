@@ -639,7 +639,7 @@ fun SmartTransportKeyframeControls(
             )
             // Only recompose transport diamond when button state/icon actually changes (0 recomps/sec during playback!)
             val cur = ctxState
-            if (cur.target != next.target ||
+            if (cur.segmentLabel != next.segmentLabel ||
                 cur.isEnabled != next.isEnabled ||
                 cur.hasKeyframeAtPlayhead != next.hasKeyframeAtPlayhead ||
                 cur.hasAnyKeyframes != next.hasAnyKeyframes ||
