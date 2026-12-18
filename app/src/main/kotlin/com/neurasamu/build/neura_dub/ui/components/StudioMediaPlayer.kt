@@ -64,11 +64,84 @@ import java.io.File
 import java.io.FileInputStream
 import kotlin.math.abs
 
+
+private object PhotoStageBitmapCache {
+    // 32MB LRU cache: pre-decodes timeline photos with EXIF rotation for 0ms black-free switching!
+    private val lru = object : android.util.LruCache<String, Bitmap>(32 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int =
+            (value.byteCount / 1024).coerceAtLeast(1)
+    }
+
+    fun get(uriStr: String?): Bitmap? {
+        if (uriStr.isNullOrBlank()) return null
+        val bmp = lru.get(uriStr)
+        return if (bmp != null && !bmp.isRecycled) bmp else null
+    }
+
+    fun getOrDecode(context: android.content.Context, uriStr: String?): Bitmap? {
+        if (uriStr.isNullOrBlank()) return null
+        get(uriStr)?.let { return it }
+        return try {
+            val localFile = File(uriStr)
+            val rawBmp = if (localFile.exists() && localFile.isFile) {
+                val optsBounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(localFile.absolutePath, optsBounds)
+                val longest = maxOf(optsBounds.outWidth, optsBounds.outHeight).coerceAtLeast(1)
+                val opts = BitmapFactory.Options().apply { inSampleSize = (longest / 1440).coerceAtLeast(1) }
+                BitmapFactory.decodeFile(localFile.absolutePath, opts)
+            } else {
+                val parsedUri = Uri.parse(uriStr)
+                val optsBounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                context.contentResolver.openInputStream(parsedUri)?.use {
+                    BitmapFactory.decodeStream(it, null, optsBounds)
+                }
+                val longest = maxOf(optsBounds.outWidth, optsBounds.outHeight).coerceAtLeast(1)
+                val opts = BitmapFactory.Options().apply { inSampleSize = (longest / 1440).coerceAtLeast(1) }
+                context.contentResolver.openInputStream(parsedUri)?.use {
+                    BitmapFactory.decodeStream(it, null, opts)
+                }
+            }
+            if (rawBmp == null) return null
+            val exifOri = try {
+                val exif = if (localFile.exists() && localFile.isFile) {
+                    android.media.ExifInterface(localFile.absolutePath)
+                } else {
+                    context.contentResolver.openInputStream(Uri.parse(uriStr))?.use {
+                        android.media.ExifInterface(it)
+                    }
+                }
+                exif?.getAttributeInt(
+                    android.media.ExifInterface.TAG_ORIENTATION,
+                    android.media.ExifInterface.ORIENTATION_NORMAL
+                ) ?: android.media.ExifInterface.ORIENTATION_NORMAL
+            } catch (_: Exception) {
+                android.media.ExifInterface.ORIENTATION_NORMAL
+            }
+            val deg = when (exifOri) {
+                android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                else -> 0f
+            }
+            val finalBmp = if (deg != 0f) {
+                val m = android.graphics.Matrix().apply { postRotate(deg) }
+                val rotated = Bitmap.createBitmap(rawBmp, 0, 0, rawBmp.width, rawBmp.height, m, true)
+                if (rotated !== rawBmp) rawBmp.recycle()
+                rotated
+            } else rawBmp
+            lru.put(uriStr, finalBmp)
+            finalBmp
+        } catch (_: Exception) {
+            null
+        }
+    }
+}
+
 object SyncEngineConstants {
     const val WARMUP_DURATION_MS = 150L
     const val DRIFT_HARD_CORRECT_MS = 80L
     const val DRIFT_NUDGE_THRESHOLD_MS = 18L
-    const val DRIFT_NUDGE_RATE_DELTA = 0.03f // +/- 3% playback rate nudge
+    const val DRIFT_NUDGE_RATE_DELTA = 0.05f // +/- 5% smooth beat-lock playback nudge
 }
 
 @Stable
@@ -251,7 +324,7 @@ fun StudioVideoSurfacePlayer(
     val clipSpeed = (activeClip.speed * editState.playbackSpeed).coerceIn(0.1f, 4.0f)
 
     var mediaPlayer by remember(activeSource) { mutableStateOf<MediaPlayer?>(null) }
-    var isPrepared by remember(activeSource) { mutableStateOf(false) }
+    var isPrepared by remember(activeSource, activeClip.isPhoto) { mutableStateOf(activeClip.isPhoto) }
     var surfaceReady by remember { mutableStateOf<Surface?>(null) }
     var nativeVideoWidth by remember(activeClip.id) { mutableIntStateOf(activeClip.width.coerceAtLeast(1)) }
     var nativeVideoHeight by remember(activeClip.id) { mutableIntStateOf(activeClip.height.coerceAtLeast(1)) }
@@ -262,8 +335,13 @@ fun StudioVideoSurfacePlayer(
         }
     }
     val isPhotoClip = activeClip.isPhoto
-    val photoBitmapCache = remember { androidx.collection.LruCache<String, Bitmap>(8) }
-    var photoBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    val cachedPhotoNow = if (isPhotoClip) PhotoStageBitmapCache.get(activeClip.uriString) else null
+    var asyncPhotoBitmap by remember(activeClip.id, activeClip.uriString) { mutableStateOf<Bitmap?>(cachedPhotoNow) }
+    var lastRenderedPhoto by remember { mutableStateOf<Bitmap?>(null) }
+    val photoBitmap = cachedPhotoNow ?: asyncPhotoBitmap ?: if (isPhotoClip) lastRenderedPhoto else null
+    if (cachedPhotoNow != null) {
+        lastRenderedPhoto = cachedPhotoNow
+    }
 
     val latestIsPlaying by rememberUpdatedState(isPlaying)
     val latestEditState by rememberUpdatedState(editState)
@@ -284,78 +362,17 @@ fun StudioVideoSurfacePlayer(
 
     LaunchedEffect(activeClip.id, activeClip.uriString, isPhotoClip) {
         if (!isPhotoClip) {
-            photoBitmap = null
+            asyncPhotoBitmap = null
             return@LaunchedEffect
         }
         val uriStr = activeClip.uriString
-        val cacheKey = "${activeClip.id}|$uriStr"
-        val cached = photoBitmapCache.get(cacheKey)
-        if (cached != null && !cached.isRecycled) {
-            photoBitmap = cached
-            nativeVideoWidth = cached.width.coerceAtLeast(1)
-            nativeVideoHeight = cached.height.coerceAtLeast(1)
-            isPrepared = true
-            latestOnReady(true)
-            return@LaunchedEffect
-        }
-        val loaded = withContext(Dispatchers.IO) {
-            if (uriStr.isNullOrBlank()) null
-            else try {
-                val localFile = File(uriStr)
-                val rawBmp = if (localFile.exists() && localFile.isFile) {
-                    val optsBounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    BitmapFactory.decodeFile(localFile.absolutePath, optsBounds)
-                    val longest = maxOf(optsBounds.outWidth, optsBounds.outHeight).coerceAtLeast(1)
-                    val opts = BitmapFactory.Options().apply { inSampleSize = (longest / 1440).coerceAtLeast(1) }
-                    BitmapFactory.decodeFile(localFile.absolutePath, opts)
-                } else {
-                    val parsedUri = Uri.parse(uriStr)
-                    val optsBounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    context.contentResolver.openInputStream(parsedUri)?.use {
-                        BitmapFactory.decodeStream(it, null, optsBounds)
-                    }
-                    val longest = maxOf(optsBounds.outWidth, optsBounds.outHeight).coerceAtLeast(1)
-                    val opts = BitmapFactory.Options().apply { inSampleSize = (longest / 1440).coerceAtLeast(1) }
-                    context.contentResolver.openInputStream(parsedUri)?.use {
-                        BitmapFactory.decodeStream(it, null, opts)
-                    }
-                }
-                if (rawBmp != null) {
-                    val exifOri = try {
-                        val exif = if (localFile.exists() && localFile.isFile) {
-                            android.media.ExifInterface(localFile.absolutePath)
-                        } else {
-                            context.contentResolver.openInputStream(Uri.parse(uriStr))?.use {
-                                android.media.ExifInterface(it)
-                            }
-                        }
-                        exif?.getAttributeInt(
-                            android.media.ExifInterface.TAG_ORIENTATION,
-                            android.media.ExifInterface.ORIENTATION_NORMAL
-                        ) ?: android.media.ExifInterface.ORIENTATION_NORMAL
-                    } catch (_: Exception) {
-                        android.media.ExifInterface.ORIENTATION_NORMAL
-                    }
-                    val deg = when (exifOri) {
-                        android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90f
-                        android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-                        android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270f
-                        else -> 0f
-                    }
-                    if (deg != 0f) {
-                        val m = android.graphics.Matrix().apply { postRotate(deg) }
-                        val rotated = Bitmap.createBitmap(rawBmp, 0, 0, rawBmp.width, rawBmp.height, m, true)
-                        if (rotated !== rawBmp) rawBmp.recycle()
-                        rotated
-                    } else rawBmp
-                } else null
-            } catch (_: Exception) {
-                null
-            }
+        val immediate = PhotoStageBitmapCache.get(uriStr)
+        val loaded = immediate ?: withContext(Dispatchers.IO) {
+            PhotoStageBitmapCache.getOrDecode(context, uriStr)
         }
         if (loaded != null) {
-            photoBitmapCache.put(cacheKey, loaded)
-            photoBitmap = loaded
+            asyncPhotoBitmap = loaded
+            lastRenderedPhoto = loaded
             nativeVideoWidth = loaded.width.coerceAtLeast(1)
             nativeVideoHeight = loaded.height.coerceAtLeast(1)
             latestOnMeta(activeClip.id, activeClip.durationMs.coerceAtLeast(100L), loaded.width, loaded.height)
@@ -364,34 +381,18 @@ fun StudioVideoSurfacePlayer(
         latestOnReady(true)
     }
 
-    // Preload adjacent photo clips in background so photo-to-photo transitions are 0ms with ZERO black cut!
-    LaunchedEffect(activeClipIndex, clips.size) {
-        val neighbors = listOfNotNull(clips.getOrNull(activeClipIndex + 1), clips.getOrNull(activeClipIndex - 1))
-            .filter { it.isPhoto && !it.uriString.isNullOrBlank() }
-        if (neighbors.isEmpty()) return@LaunchedEffect
+    // Pre-decode ALL timeline photos in background (closest first, EXIF-rotated) -> 0ms switch, ZERO black flash!
+    val photoPreloadSig = remember(clips) {
+        clips.filter { it.isPhoto }.joinToString("|") { it.uriString.orEmpty() }
+    }
+    LaunchedEffect(photoPreloadSig, safeIndex) {
+        val photoClips = clips.withIndex().filter { it.value.isPhoto && !it.value.uriString.isNullOrBlank() }
+        if (photoClips.isEmpty()) return@LaunchedEffect
+        val prioritized = photoClips.sortedBy { abs(it.index - safeIndex) }
         withContext(Dispatchers.IO) {
-            for (nb in neighbors) {
-                val uStr = nb.uriString ?: continue
-                val key = "${nb.id}|$uStr"
-                if (photoBitmapCache.get(key) != null) continue
-                try {
-                    val lf = File(uStr)
-                    val raw = if (lf.exists() && lf.isFile) {
-                        val b = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                        BitmapFactory.decodeFile(lf.absolutePath, b)
-                        val longest = maxOf(b.outWidth, b.outHeight).coerceAtLeast(1)
-                        val opts = BitmapFactory.Options().apply { inSampleSize = (longest / 1440).coerceAtLeast(1) }
-                        BitmapFactory.decodeFile(lf.absolutePath, opts)
-                    } else {
-                        val pu = Uri.parse(uStr)
-                        val b = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                        context.contentResolver.openInputStream(pu)?.use { BitmapFactory.decodeStream(it, null, b) }
-                        val longest = maxOf(b.outWidth, b.outHeight).coerceAtLeast(1)
-                        val opts = BitmapFactory.Options().apply { inSampleSize = (longest / 1440).coerceAtLeast(1) }
-                        context.contentResolver.openInputStream(pu)?.use { BitmapFactory.decodeStream(it, null, opts) }
-                    }
-                    if (raw != null) photoBitmapCache.put(key, raw)
-                } catch (_: Exception) {}
+            for ((_, pc) in prioritized) {
+                if (!isActive) break
+                PhotoStageBitmapCache.getOrDecode(context, pc.uriString)
             }
         }
     }
@@ -411,16 +412,19 @@ fun StudioVideoSurfacePlayer(
                     (getCurrentGlobalTimeMs() + dtMs).coerceIn(clipStartGlobalMs, clipEndGlobal)
                 }
                 lastNs = nowNs
-                latestOnFrameTime(nextGlobal)
-                if (nextGlobal >= clipEndGlobal - 16L) {
+                if (nextGlobal >= clipEndGlobal - 8L) {
                     if (latestSafeIndex < latestClips.lastIndex) {
+                        latestOnFrameTime(clipEndGlobal)
                         latestOnAdvance(latestSafeIndex + 1)
                     } else {
+                        latestOnFrameTime(clipEndGlobal)
                         latestOnCompleted()
                     }
+                } else {
+                    latestOnFrameTime(nextGlobal)
                 }
             }
-            if (getCurrentGlobalTimeMs() >= clipEndGlobal - 16L) break
+            if (getCurrentGlobalTimeMs() >= clipEndGlobal - 8L) break
         }
     }
 
@@ -905,8 +909,9 @@ fun StudioVideoSurfacePlayer(
         } else if (isPhotoClip) {
             val bmp = photoBitmap
             if (bmp != null) {
+                val cachedPhotoImg = remember(bmp) { bmp.asImageBitmap() }
                 Image(
-                    bitmap = bmp.asImageBitmap(),
+                    bitmap = cachedPhotoImg,
                     contentDescription = activeClip.label,
                     contentScale = ContentScale.FillBounds,
                     modifier = stageModifier

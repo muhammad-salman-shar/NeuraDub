@@ -262,22 +262,41 @@ class MasterAudioMixerEngine(private val context: Context) {
         segmentsRef.set(emptyList())
     }
 
+    private val hwTimestamp = android.media.AudioTimestamp()
+
     /**
-     * Master Clock time in milliseconds derived directly from AudioTrack's hardware head position.
+     * Master Clock time in milliseconds derived from AudioTrack's hardware DAC presentation timestamp
+     * (compensates for Android HAL/AudioFlinger output latency so beat pauses land on the exact sample heard!).
      */
     fun currentClockTimeMs(): Long {
         val track = audioTrack
         if (!isPlayingFlag.get() || track == null) {
             return ((startOffsetFrame * 1000.0) / SAMPLE_RATE).toLong()
         }
-        val headFrames = currentPlayedFramesSafe(track)
-        val currentFrame = if (headFrames > 0L) {
-            startOffsetFrame + headFrames
-        } else {
-            val elapsedMs = ((System.nanoTime() - playbackStartNano) / 1_000_000L).coerceAtLeast(0L)
-            startOffsetFrame + ((elapsedMs * SAMPLE_RATE) / 1000L)
+        val nowNs = System.nanoTime()
+        val hasHwTs = try {
+            track.getTimestamp(hwTimestamp) &&
+                hwTimestamp.framePosition > 0L &&
+                (nowNs - hwTimestamp.nanoTime) in -20_000_000L..250_000_000L
+        } catch (_: Exception) {
+            false
         }
-        return ((currentFrame.coerceAtMost(totalProjectFrames) * 1000.0) / SAMPLE_RATE).toLong()
+        val currentFrame = if (hasHwTs) {
+            val deltaNs = (nowNs - hwTimestamp.nanoTime).coerceIn(0L, 120_000_000L)
+            val extraFrames = (deltaNs * SAMPLE_RATE) / 1_000_000_000L
+            startOffsetFrame + hwTimestamp.framePosition + extraFrames
+        } else {
+            val headFrames = currentPlayedFramesSafe(track)
+            val elapsedMs = ((nowNs - playbackStartNano) / 1_000_000L).coerceAtLeast(0L)
+            val wallFrame = startOffsetFrame + ((elapsedMs * SAMPLE_RATE) / 1000L)
+            if (headFrames > 0L) {
+                // Clamp hardware head lead so clock never runs ahead of audible speaker output
+                (startOffsetFrame + headFrames).coerceAtMost(wallFrame + (SAMPLE_RATE / 40L))
+            } else {
+                wallFrame
+            }
+        }
+        return ((currentFrame.coerceIn(0L, totalProjectFrames) * 1000.0) / SAMPLE_RATE).toLong()
     }
 
     private fun currentPlayedFramesSafe(track: AudioTrack): Long {
