@@ -395,6 +395,7 @@ class StudioViewModel @Inject constructor(
         proxyBuildJob = viewModelScope.launch {
             try {
                 val meta = PreviewProxyTranscoder.inspectVideoMetadata(appContext, uri)
+                VideoPlaybackController.setActiveClipFps(meta.fps)
                 _perfTelemetry.value = _perfTelemetry.value.copy(sourceMeta = meta)
                 onClipMetadataResolved(clipId, meta.durationMs, meta.width, meta.height)
 
@@ -522,11 +523,14 @@ class StudioViewModel @Inject constructor(
         _activeProject.value = updated
         _currentTimeMs.value = savedPlayheadMs
         _seekTrigger.value += 1
+        val verifiedGop = PreviewProxyTranscoder.measureMaxGopMsFromFile(java.io.File(proxyPath))
+        VideoPlaybackController.setActiveClipFps(PreviewProxyTranscoder.PROXY_CFR_FPS.toFloat())
         _perfTelemetry.value = _perfTelemetry.value.copy(
             isProxyReady = true,
             proxyProgress = 1f,
             usingProxy = true,
-            proxyStatusNote = "540p CFR 30fps HW Proxy"
+            proxyGopMs = verifiedGop,
+            proxyStatusNote = "Short-GOP Proxy (GOP ${verifiedGop}ms)"
         )
     }
 

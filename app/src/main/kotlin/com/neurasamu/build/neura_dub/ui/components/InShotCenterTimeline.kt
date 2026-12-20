@@ -1412,11 +1412,57 @@ fun InShotCenterTimeline(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IsolatedTimelineTimecode(
-                scrollState = scrollState,
-                getScrollTimeMs = { px -> freshScrollTimeMs(px) },
-                showCentiseconds = timelineZoomScale >= 1.8f
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(Color(0xFF222633))
+                        .border(1.dp, Color(0xFF3A4154), RoundedCornerShape(5.dp))
+                        .clickable {
+                            if (latestIsPlaying) latestOnPause()
+                            val fps = VideoPlaybackController.activeClipFpsSnapshot
+                            val stepped = TimelineCoordinateEngine.stepTimeMsByFrames(
+                                currentTimeMsState.value,
+                                deltaFrames = -1,
+                                fps = fps,
+                                totalDurationMs = latestTotalDurMs
+                            )
+                            latestOnUserScrub(stepped)
+                            VideoPlaybackController.notifyActiveScrubSettled()
+                        }
+                        .padding(horizontal = 6.dp, vertical = 1.dp)
+                ) {
+                    Text(text = "◀", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                }
+                IsolatedFrameAccurateTimecode(
+                    scrollState = scrollState,
+                    getScrollTimeMs = { px -> freshScrollTimeMs(px) }
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(Color(0xFF222633))
+                        .border(1.dp, Color(0xFF3A4154), RoundedCornerShape(5.dp))
+                        .clickable {
+                            if (latestIsPlaying) latestOnPause()
+                            val fps = VideoPlaybackController.activeClipFpsSnapshot
+                            val stepped = TimelineCoordinateEngine.stepTimeMsByFrames(
+                                currentTimeMsState.value,
+                                deltaFrames = +1,
+                                fps = fps,
+                                totalDurationMs = latestTotalDurMs
+                            )
+                            latestOnUserScrub(stepped)
+                            VideoPlaybackController.notifyActiveScrubSettled()
+                        }
+                        .padding(horizontal = 6.dp, vertical = 1.dp)
+                ) {
+                    Text(text = "▶", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                }
+            }
             if (isPinchZooming || abs(timelineZoomScale - 1.0f) > 0.06f) {
                 Box(
                     modifier = Modifier
@@ -1830,6 +1876,22 @@ private fun formatRulerLabel(totalSeconds: Int): String {
     val mins = totalSeconds / 60
     val secs = totalSeconds % 60
     return String.format("%02d:%02d", mins, secs)
+}
+
+@Composable
+private fun IsolatedFrameAccurateTimecode(
+    scrollState: ScrollState,
+    getScrollTimeMs: (Int) -> Long
+) {
+    val ms = getScrollTimeMs(scrollState.value)
+    val fps = VideoPlaybackController.activeClipFpsSnapshot
+    Text(
+        text = TimelineCoordinateEngine.formatMmSsFf(ms, fps),
+        style = MaterialTheme.typography.labelMedium,
+        color = Color.White,
+        fontWeight = FontWeight.Bold,
+        fontSize = 12.sp
+    )
 }
 
 private fun formatInShotTimecode(seconds: Float, showCentiseconds: Boolean = false): String {

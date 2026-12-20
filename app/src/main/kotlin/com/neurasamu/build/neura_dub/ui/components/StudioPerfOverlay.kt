@@ -23,6 +23,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
@@ -30,6 +31,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.neurasamu.build.neura_dub.audio.WaveformCalibrationStore
+import com.neurasamu.build.neura_dub.media.PreviewProxyTranscoder
 import com.neurasamu.build.neura_dub.model.PerfTelemetryState
 import com.neurasamu.build.neura_dub.ui.theme.StudioAmber
 import com.neurasamu.build.neura_dub.ui.theme.StudioCyan
@@ -153,9 +155,11 @@ fun StudioPerfOverlay(
                 fontFamily = FontFamily.Monospace
             )
         } else {
+            val ctx = LocalContext.current
+            var cacheMb by remember { mutableStateOf(PreviewProxyTranscoder.proxyCacheSizeMb(ctx)) }
             Text(
-                text = "DEV PERF (${if (perf.usingProxy) "PROXY 540p CFR" else "DIRECT"}) • ${meta.codec.substringAfter('/')} ${meta.width}x${meta.height} @ ${String.format(Locale.US, "%.1f", meta.fps)}fps",
-                color = StudioCyan,
+                text = "PROXY: ${if (perf.usingProxy) "ON (GOP ${perf.proxyGopMs}ms)" else "OFF"} • Src ${meta.codec.substringAfter('/')} ${meta.width}x${meta.height}@${String.format(Locale.US, "%.0f", meta.fps)} GOP ${meta.maxGopMs}ms",
+                color = if (perf.usingProxy) StudioGreen else StudioCyan,
                 fontSize = 8.5.sp,
                 fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.Monospace
@@ -165,13 +169,13 @@ fun StudioPerfOverlay(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = String.format(Locale.US, "Drops: %.1f%% (%d) | Seeks: %d", perf.droppedFramePercent, perf.droppedFrames, perf.seekCount),
-                    color = if (perf.droppedFramePercent > 3f) StudioRose else Color(0xFFCCCCCC),
+                    text = "Q:${VideoPlaybackController.activeQueueSize} Lat:${VideoPlaybackController.activeLastSeekLatencyMs}ms Seeks:${perf.seekCount}",
+                    color = Color(0xFFDDDDDD),
                     fontSize = 8.5.sp,
                     fontFamily = FontFamily.Monospace
                 )
                 Text(
-                    text = String.format(Locale.US, "rAF: %.1fms | AV: %+dms", perf.rafAverageMs, perf.avDriftMs),
+                    text = String.format(Locale.US, "AV Drift: %+dms | rAF: %.1fms", perf.avDriftMs, perf.rafAverageMs),
                     color = driftColor,
                     fontSize = 8.5.sp,
                     fontWeight = FontWeight.Bold,
@@ -179,9 +183,7 @@ fun StudioPerfOverlay(
                 )
             }
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onToggleHitTestOverlay() },
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
@@ -189,14 +191,28 @@ fun StudioPerfOverlay(
                     color = if (perf.hitTestOverlayEnabled) StudioGreen else Color(0xFFCCCCCC),
                     fontSize = 8.5.sp,
                     fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Monospace
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier.clickable { onToggleHitTestOverlay() }
                 )
-                Text(
-                    text = "TTFF: ${perf.timeToFirstFrameMs}ms | rAF: ${String.format(Locale.US, "%.1f", perf.rafAverageMs)}ms",
-                    color = rafColor,
-                    fontSize = 8.5.sp,
-                    fontFamily = FontFamily.Monospace
-                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(StudioRose.copy(alpha = 0.22f))
+                        .border(1.dp, StudioRose.copy(alpha = 0.7f), RoundedCornerShape(4.dp))
+                        .clickable {
+                            PreviewProxyTranscoder.clearAllProxies(ctx)
+                            cacheMb = PreviewProxyTranscoder.proxyCacheSizeMb(ctx)
+                        }
+                        .padding(horizontal = 6.dp, vertical = 1.dp)
+                ) {
+                    Text(
+                        text = String.format(Locale.US, "Clear Proxies (%.1fMB)", cacheMb),
+                        color = StudioRose,
+                        fontSize = 8.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
             }
         }
     }

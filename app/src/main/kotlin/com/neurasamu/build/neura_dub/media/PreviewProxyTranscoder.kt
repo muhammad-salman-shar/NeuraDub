@@ -18,6 +18,7 @@ import android.opengl.EGLSurface
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
 import android.os.Build
+import android.os.Bundle
 import android.view.Surface
 import com.neurasamu.build.neura_dub.model.VideoSourceMetadata
 import kotlinx.coroutines.Dispatchers
@@ -38,11 +39,97 @@ import kotlin.math.roundToInt
 
 object PreviewProxyTranscoder {
 
-    const val PROXY_SHORT_SIDE_PX = 720
+    const val PROXY_SHORT_SIDE_PX = 540
+    const val PROXY_HIGH_TIER_SHORT_SIDE_PX = 720
     const val PROXY_CFR_FPS = 30
-    const val PROXY_KEYFRAME_INTERVAL_SEC = 0.5f
-    const val PROXY_BITRATE_BPS = 4_500_000
+    const val PROXY_SYNC_EVERY_N_FRAMES = 8 // ~267ms GOP at 30fps
+    const val PROXY_KEYFRAME_INTERVAL_SEC = 0.25f
+    const val PROXY_MAX_VERIFIED_GOP_MS = 340L
+    const val SOURCE_MAX_DIRECT_GOP_MS = 500L
+    const val PROXY_BITRATE_BPS = 2_800_000
+    const val PROXY_HIGH_TIER_BITRATE_BPS = 3_800_000
+    const val PROXY_CACHE_MAX_BYTES = 350L * 1024L * 1024L // 350 MB LRU cap
     private const val TIMEOUT_US = 10_000L
+
+    fun isStrongDevice(): Boolean = Runtime.getRuntime().availableProcessors() >= 8
+
+    fun proxyDir(context: Context): File = File(context.cacheDir, "preview_proxies").apply { mkdirs() }
+
+    fun proxyCacheSizeMb(context: Context): Float {
+        val dir = proxyDir(context)
+        val bytes = dir.listFiles()?.sumOf { if (it.isFile) it.length() else 0L } ?: 0L
+        return bytes / (1024f * 1024f)
+    }
+
+    fun clearAllProxies(context: Context): Int {
+        val dir = proxyDir(context)
+        var deleted = 0
+        dir.listFiles()?.forEach { f ->
+            if (f.isFile && f.delete()) deleted++
+        }
+        return deleted
+    }
+
+    fun enforceLruCacheCap(context: Context, maxBytes: Long = PROXY_CACHE_MAX_BYTES) {
+        val dir = proxyDir(context)
+        val files = dir.listFiles()?.filter { it.isFile && !it.name.startsWith("tmp_") } ?: return
+        var total = files.sumOf { it.length() }
+        if (total <= maxBytes) return
+        for (f in files.sortedBy { it.lastModified() }) {
+            if (total <= maxBytes) break
+            val len = f.length()
+            if (f.delete()) total -= len
+        }
+    }
+
+    /**
+     * Zero-decode sync-sample GOP measurement via MediaExtractor (reads max gap between keyframes in ms).
+     */
+    fun measureMaxGopMsFromFile(file: File, maxSamples: Int = 360): Long {
+        if (!file.exists()) return 0L
+        val ex = MediaExtractor()
+        return try {
+            ex.setDataSource(file.absolutePath)
+            var vTrack = -1
+            for (i in 0 until ex.trackCount) {
+                val mime = ex.getTrackFormat(i).getString(MediaFormat.KEY_MIME) ?: ""
+                if (mime.startsWith("video/")) { vTrack = i; break }
+            }
+            if (vTrack < 0) return 0L
+            ex.selectTrack(vTrack)
+            var prevSyncUs = -1L
+            var firstPtsUs = -1L
+            var lastPtsUs = 0L
+            var maxGapUs = 0L
+            var syncCount = 0
+            var count = 0
+            while (count < maxSamples) {
+                val t = ex.sampleTime
+                if (t < 0L) break
+                if (firstPtsUs < 0L) firstPtsUs = t
+                lastPtsUs = t
+                val isSync = (ex.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0
+                if (isSync) {
+                    syncCount++
+                    if (prevSyncUs >= 0L) {
+                        val gap = (t - prevSyncUs).coerceAtLeast(0L)
+                        if (gap > maxGapUs) maxGapUs = gap
+                    }
+                    prevSyncUs = t
+                }
+                count++
+                if (!ex.advance()) break
+            }
+            if (syncCount <= 1 && firstPtsUs >= 0L) {
+                maxGapUs = maxOf(maxGapUs, (lastPtsUs - firstPtsUs).coerceAtLeast(0L))
+            }
+            maxGapUs / 1000L
+        } catch (_: Exception) {
+            0L
+        } finally {
+            try { ex.release() } catch (_: Exception) {}
+        }
+    }
 
     /**
      * Inspects video track metadata and measures sample timestamp deltas to detect VFR vs CFR.
@@ -57,6 +144,7 @@ object PreviewProxyTranscoder {
         var bitrateMbps = 0f
         var isVfr = false
         var durationMs = 0L
+        var maxGopMs = 0L
 
         try {
             retriever.setDataSource(context, uri)
@@ -93,12 +181,36 @@ object PreviewProxyTranscoder {
                     }
                     extractor.selectTrack(i)
                     val ptsList = ArrayList<Long>(64)
-                    while (ptsList.size < 64) {
+                    var prevSyncUs = -1L
+                    var firstSampleUs = -1L
+                    var lastSampleUs = 0L
+                    var maxSyncGapUs = 0L
+                    var syncCount = 0
+                    var scanned = 0
+                    // Cheap zero-decode scan (up to 360 samples / ~12s) for both VFR and real keyframe GOP spacing
+                    while (scanned < 360) {
                         val t = extractor.sampleTime
                         if (t < 0L) break
-                        ptsList.add(t)
+                        if (firstSampleUs < 0L) firstSampleUs = t
+                        lastSampleUs = t
+                        if (ptsList.size < 64) ptsList.add(t)
+                        val isSync = (extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0
+                        if (isSync) {
+                            syncCount++
+                            if (prevSyncUs >= 0L) {
+                                val gap = (t - prevSyncUs).coerceAtLeast(0L)
+                                if (gap > maxSyncGapUs) maxSyncGapUs = gap
+                            }
+                            prevSyncUs = t
+                        }
+                        scanned++
+                        if (lastSampleUs - firstSampleUs > 12_000_000L && ptsList.size >= 64) break
                         if (!extractor.advance()) break
                     }
+                    if (syncCount <= 1 && firstSampleUs >= 0L) {
+                        maxSyncGapUs = maxOf(maxSyncGapUs, (lastSampleUs - firstSampleUs).coerceAtLeast(0L))
+                    }
+                    maxGopMs = maxSyncGapUs / 1000L
                     ptsList.sort()
                     if (ptsList.size >= 10) {
                         val deltas = mutableListOf<Long>()
@@ -133,7 +245,8 @@ object PreviewProxyTranscoder {
             fps = fps,
             bitrateMbps = bitrateMbps,
             isVfr = isVfr,
-            durationMs = durationMs
+            durationMs = durationMs,
+            maxGopMs = maxGopMs
         )
     }
 
@@ -157,25 +270,72 @@ object PreviewProxyTranscoder {
             }
         }
 
-        val proxyDir = File(context.cacheDir, "preview_proxies").apply { mkdirs() }
-        val sig = abs("${sourceUri}_${meta.width}x${meta.height}_${meta.durationMs}".hashCode())
-        val proxyFile = File(proxyDir, "proxy_${sig}_720p30.mp4")
+        val pDir = proxyDir(context)
+        enforceLruCacheCap(context)
+        val strong = isStrongDevice()
+        val targetShortSide = if (strong) PROXY_HIGH_TIER_SHORT_SIDE_PX else PROXY_SHORT_SIDE_PX
+        val targetBitrate = if (strong) PROXY_HIGH_TIER_BITRATE_BPS else PROXY_BITRATE_BPS
+        val sig = abs("${sourceUri}_${meta.width}x${meta.height}_${meta.durationMs}_sgop2".hashCode())
+        val proxyFile = File(pDir, "proxy_${sig}_${targetShortSide}p30.mp4")
         if (proxyFile.exists() && proxyFile.length() > 16_384L) {
+            proxyFile.setLastModified(System.currentTimeMillis())
             onProgress(1f)
             return@withContext proxyFile
         }
 
-        // Compute aligned proxy dimensions (short side 540px, divisible by 16)
         val shortSide = minOf(meta.width, meta.height).coerceAtLeast(1)
-        val scale = if (shortSide > PROXY_SHORT_SIDE_PX) {
-            PROXY_SHORT_SIDE_PX.toFloat() / shortSide.toFloat()
+        val scale = if (shortSide > targetShortSide) {
+            targetShortSide.toFloat() / shortSide.toFloat()
         } else {
             1.0f
         }
         val outH = ((((meta.height * scale).roundToInt() + 8) / 16) * 16).coerceIn(128, 1280)
         val outW = ((((meta.width * scale).roundToInt() + 8) / 16) * 16).coerceIn(128, 1280)
 
-        val tempFile = File(proxyDir, "tmp_proxy_${sig}.mp4")
+        // Pass 1: Short-GOP (sync frame forced every 8 frames = ~267ms, no B-frames, CFR 30fps).
+        // Pass 2 (auto fallback only if verified GOP > 340ms): All-Intra (sync frame every frame)!
+        val firstPass = transcodeShortGopProxyPass(context, sourceUri, meta, pDir, sig, outW, outH, targetBitrate, allIntra = false, onProgress = onProgress)
+        if (firstPass != null && firstPass.exists()) {
+            val verifiedGopMs = measureMaxGopMsFromFile(firstPass)
+            if (verifiedGopMs in 1L..PROXY_MAX_VERIFIED_GOP_MS) {
+                firstPass.renameTo(proxyFile)
+                proxyFile.setLastModified(System.currentTimeMillis())
+                enforceLruCacheCap(context)
+                onProgress(1f)
+                return@withContext proxyFile
+            }
+            // Encoder ignored fractional GOP -> retry with strict All-Intra!
+            val allIntraPass = transcodeShortGopProxyPass(context, sourceUri, meta, pDir, sig, outW, outH, (targetBitrate * 1.25f).toInt(), allIntra = true, onProgress = onProgress)
+            if (allIntraPass != null && allIntraPass.exists()) {
+                firstPass.delete()
+                allIntraPass.renameTo(proxyFile)
+                proxyFile.setLastModified(System.currentTimeMillis())
+                enforceLruCacheCap(context)
+                onProgress(1f)
+                return@withContext proxyFile
+            }
+            firstPass.renameTo(proxyFile)
+            proxyFile.setLastModified(System.currentTimeMillis())
+            enforceLruCacheCap(context)
+            onProgress(1f)
+            return@withContext proxyFile
+        }
+        return@withContext null
+    }
+
+    private suspend fun transcodeShortGopProxyPass(
+        context: Context,
+        sourceUri: Uri,
+        meta: VideoSourceMetadata,
+        proxyDir: File,
+        sig: Int,
+        outW: Int,
+        outH: Int,
+        targetBitrate: Int,
+        allIntra: Boolean,
+        onProgress: (Float) -> Unit
+    ): File? = withContext(Dispatchers.IO) {
+        val tempFile = File(proxyDir, "tmp_proxy_${sig}_${if (allIntra) "intra" else "sgop"}.mp4")
         if (tempFile.exists()) tempFile.delete()
 
         val extractor = MediaExtractor()
@@ -207,10 +367,15 @@ object PreviewProxyTranscoder {
 
             val encFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, outW, outH).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                setInteger(MediaFormat.KEY_BIT_RATE, PROXY_BITRATE_BPS)
+                setInteger(MediaFormat.KEY_BIT_RATE, targetBitrate)
                 setInteger(MediaFormat.KEY_FRAME_RATE, PROXY_CFR_FPS)
-                // Keyframe every 0.5s (15 frames at 30fps) for instant scrub & seek
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N_MR1) {
+                // Disable B-frames so frame-grid seek & scrub decode without reordering latency
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+                }
+                if (allIntra) {
+                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 0)
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N_MR1) {
                     setFloat(MediaFormat.KEY_I_FRAME_INTERVAL, PROXY_KEYFRAME_INTERVAL_SEC)
                 } else {
                     setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
@@ -253,9 +418,13 @@ object PreviewProxyTranscoder {
             var decOutDone = false
             var encDone = false
 
-            // Enforce strict CFR 30fps timeline output (33,333 us per frame)
+            // Enforce strict CFR 30fps timeline output (33,333 us per frame) + explicit sync-frame injection
             val cfrStepUs = 1_000_000L / PROXY_CFR_FPS
             var nextCfrPtsUs = 0L
+            var emittedFrameCount = 0L
+            val syncReqBundle = Bundle().apply {
+                putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
+            }
 
             while (!encDone) {
                 currentCoroutineContext().ensureActive()
@@ -302,9 +471,13 @@ object PreviewProxyTranscoder {
                             // Emit CFR 30fps frames (drop excess if 60/120fps, duplicate if VFR dip)
                             if (srcPtsUs + (cfrStepUs / 2) >= nextCfrPtsUs) {
                                 do {
+                                    if (allIntra || (emittedFrameCount % PROXY_SYNC_EVERY_N_FRAMES == 0L)) {
+                                        try { encoder.setParameters(syncReqBundle) } catch (_: Exception) {}
+                                    }
                                     renderer.draw(mat)
                                     eglHelper.setPresentationTime(nextCfrPtsUs * 1000L)
                                     eglHelper.swapBuffers()
+                                    emittedFrameCount++
                                     nextCfrPtsUs += cfrStepUs
                                 } while (nextCfrPtsUs <= srcPtsUs)
                             }
@@ -347,9 +520,7 @@ object PreviewProxyTranscoder {
                 muxerStarted = false
             }
             if (tempFile.exists() && tempFile.length() > 8_192L) {
-                tempFile.renameTo(proxyFile)
-                onProgress(1f)
-                return@withContext proxyFile
+                return@withContext tempFile
             }
             null
         } catch (_: Exception) {
@@ -613,14 +784,16 @@ object PreviewProxyTranscoder {
             }
 
             val dropPct = if (totalDecoded > 0) (lateFrames * 100f) / totalDecoded.toFloat() else 0f
-            val needsProxy = dropPct >= 3.0f || isHevcOrHeavyCodec || isHighRes || meta.isVfr || isHighBitrate
+            val isLongGop = meta.maxGopMs > SOURCE_MAX_DIRECT_GOP_MS
+            val needsProxy = isLongGop || dropPct >= 3.0f || isHevcOrHeavyCodec || isHighRes || meta.isVfr || isHighBitrate
             val reason = when {
+                isLongGop -> "Long-GOP source (${meta.maxGopMs}ms > ${SOURCE_MAX_DIRECT_GOP_MS}ms)"
                 dropPct >= 3.0f -> String.format("Probe dropped %.1f%% >= 3%%", dropPct)
                 isHevcOrHeavyCodec -> "Heavy codec (${meta.codec.substringAfter('/')})"
                 isHighRes -> "Resolution >720p (${meta.width}x${meta.height})"
                 meta.isVfr -> "Variable Frame Rate (VFR)"
                 isHighBitrate -> String.format("High bitrate (%.1f Mbps)", meta.bitrateMbps)
-                else -> String.format("Smooth original (%.1f%% drops < 3%%)", dropPct)
+                else -> String.format("Short-GOP original (%dms, %.1f%% drops)", meta.maxGopMs, dropPct)
             }
             PlaybackProbeResult(dropPct, needsProxy, hwEnc, reason)
         } catch (_: Exception) {

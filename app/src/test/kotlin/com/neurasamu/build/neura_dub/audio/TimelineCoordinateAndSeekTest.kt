@@ -190,4 +190,23 @@ class TimelineCoordinateAndSeekTest {
         assertTrue("Seeks in 2s drag must be bounded (< 40), got ${machine.issuedSyncCount}", machine.issuedSyncCount in 1..40)
         assertTrue("Events must coalesce while in-flight", machine.coalescedDropCount > 50)
     }
+
+    @Test
+    fun frameStepAndMmSsFfTimecodeAreExactAcrossFrameRates() {
+        // 30fps: 12.5s = 00:12.15
+        assertEquals("00:12.15", TimelineCoordinateEngine.formatMmSsFf(12_500L, 30f))
+        assertEquals("01:05.00", TimelineCoordinateEngine.formatMmSsFf(65_000L, 30f))
+        // 24fps: 10.5s = 00:10.12
+        assertEquals("00:10.12", TimelineCoordinateEngine.formatMmSsFf(10_500L, 24f))
+
+        // Step +1 frame and -1 frame at 30fps
+        val stepFwd = TimelineCoordinateEngine.stepTimeMsByFrames(1_000L, +1, 30f, 10_000L)
+        assertEquals(1_033L, stepFwd)
+        val stepBack = TimelineCoordinateEngine.stepTimeMsByFrames(stepFwd, -1, 30f, 10_000L)
+        assertEquals(1_000L, stepBack)
+
+        // Clamps safely at 0 and totalDurationMs
+        assertEquals(0L, TimelineCoordinateEngine.stepTimeMsByFrames(0L, -1, 30f, 10_000L))
+        assertEquals(10_000L, TimelineCoordinateEngine.stepTimeMsByFrames(10_000L, +1, 30f, 10_000L))
+    }
 }

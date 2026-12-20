@@ -162,6 +162,31 @@ object TimelineCoordinateEngine {
     }
 
     /**
+     * Exact single-frame step (+1 or -1 frame) clamped to [0, totalDurationMs].
+     */
+    fun stepTimeMsByFrames(currentMs: Long, deltaFrames: Int, fps: Float, totalDurationMs: Long): Long {
+        val safeFps = fps.coerceIn(12f, 120f).toDouble()
+        val curFrame = kotlin.math.round((currentMs.coerceAtLeast(0L).toDouble() / 1000.0) * safeFps).toLong()
+        val targetFrame = (curFrame + deltaFrames).coerceAtLeast(0L)
+        val targetMs = ((targetFrame.toDouble() / safeFps) * 1000.0).roundToLong()
+        return targetMs.coerceIn(0L, totalDurationMs.coerceAtLeast(0L))
+    }
+
+    /**
+     * Frame-accurate timecode formatter: mm:ss.ff (e.g. 00:12.14 at 30fps).
+     */
+    fun formatMmSsFf(timeMs: Long, fps: Float = 30f): String {
+        val safeMs = timeMs.coerceAtLeast(0L)
+        val safeFps = fps.coerceIn(12f, 120f).roundToInt().coerceAtLeast(1)
+        val totalSec = safeMs / 1000L
+        val mins = totalSec / 60L
+        val secs = totalSec % 60L
+        val remMs = safeMs % 1000L
+        val frame = ((remMs * safeFps) / 1000L).toInt().coerceIn(0, safeFps - 1)
+        return String.format(java.util.Locale.US, "%02d:%02d.%02d", mins, secs, frame)
+    }
+
+    /**
      * Single coordinate equation: x(t) = ORIGIN + t * PX_PER_SEC
      */
     fun timeSecToX(tSec: Float, originXPx: Float, pxPerSec: Float): Float {

@@ -153,6 +153,19 @@ class VideoPlaybackController {
         fun notifyActiveScrubSettled() {
             activeInstance?.settleLastScrubExact()
         }
+
+        fun setActiveClipFps(fps: Float) {
+            activeInstance?.activeClipFps = fps.coerceIn(12f, 120f)
+        }
+
+        val activeQueueSize: Int
+            get() = activeInstance?.pendingQueueSize ?: 0
+
+        val activeLastSeekLatencyMs: Long
+            get() = activeInstance?.lastSeekLatencyMs ?: 0L
+
+        val activeClipFpsSnapshot: Float
+            get() = activeInstance?.activeClipFps ?: 30f
     }
 
     @Volatile
@@ -637,6 +650,7 @@ fun StudioVideoSurfacePlayer(
         var lastPerfReportMs = 0L
         var lastHardCorrectMs = 0L
         var lastRateApplied = latestClipSpeed
+        var consecutiveHighDriftFrames = 0
 
         while (isActive && latestIsPlaying && isPrepared) {
             withFrameNanos { nowNanos ->
@@ -680,11 +694,20 @@ fun StudioVideoSurfacePlayer(
                     if (!mp.isPlaying) {
                         try { mp.start() } catch (_: Exception) {}
                     }
-                    // 3. Drift correction + strict clip-range guard (fast sync seek only while playing; never SEEK_CLOSEST freeze!)
+                    // 3. Tightened Master-Clock drift correction (~110ms w/ 2-frame hysteresis, fast sync seek only!)
                     val outsideClipRange = actualVideoLocalMs < (latestTrimStartMs - 90) || actualVideoLocalMs > (latestTrimEndMs + 90)
-                    if ((outsideClipRange && (nowMs - lastHardCorrectMs > 300L)) ||
-                        (offsetInClipGlobalMs > 800L && abs(driftMs) > 380L && (nowMs - lastHardCorrectMs > 2000L))) {
+                    if (abs(driftMs) > 110L) {
+                        consecutiveHighDriftFrames++
+                    } else {
+                        consecutiveHighDriftFrames = 0
+                    }
+                    val needsHardResync = (outsideClipRange && (nowMs - lastHardCorrectMs > 300L)) ||
+                        (offsetInClipGlobalMs > 350L &&
+                            (abs(driftMs) > 220L || (consecutiveHighDriftFrames >= 2 && abs(driftMs) > 110L)) &&
+                            (nowMs - lastHardCorrectMs > 900L))
+                    if (needsHardResync) {
                         lastHardCorrectMs = nowMs
+                        consecutiveHighDriftFrames = 0
                         playbackController.seekLocalMsCoalesced(expectedLocalMs, forceImmediate = false)
                     } else {
                         val curveMul = EffectsMotionEngine.evaluateSpeedCurveMultiplier(

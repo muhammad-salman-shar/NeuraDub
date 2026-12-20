@@ -1815,46 +1815,7 @@ private fun StudioStagePreview(
             )
         }
 
-        if (hasRealVideo && !perfTelemetry.isProxyReady) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.78f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth(0.76f)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(StudioSurfaceElevated)
-                        .padding(16.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = "Preparing video... ${(perfTelemetry.proxyProgress * 100).roundToInt()}%",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold
-                    )
-                    LinearProgressIndicator(
-                        progress = { perfTelemetry.proxyProgress.coerceIn(0f, 1f) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(6.dp)
-                            .clip(RoundedCornerShape(3.dp)),
-                        color = StudioCyan,
-                        trackColor = StudioSurfaceHighest
-                    )
-                    Text(
-                        text = "Building 960p CFR 30fps proxy for zero-lag scrub & sync",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = TextSecondary,
-                        fontSize = 10.sp
-                    )
-                }
-            }
-        }
+        // Phase 1 rule: NEVER show a blocking "Preparing video" overlay — original plays immediately & swaps silently!
 
         if (perfTelemetry.overlayVisible) {
             StudioPerfOverlay(

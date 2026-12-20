@@ -25,7 +25,8 @@ data class VideoSourceMetadata(
     val fps: Float = 30f,
     val bitrateMbps: Float = 0f,
     val isVfr: Boolean = false,
-    val durationMs: Long = 0L
+    val durationMs: Long = 0L,
+    val maxGopMs: Long = 0L
 )
 
 data class PerfTelemetryState(
@@ -45,7 +46,8 @@ data class PerfTelemetryState(
     val proxyStatusNote: String = "",
     val needsNativeExoPlayerNote: Boolean = false,
     val hitTestOverlayEnabled: Boolean = false,
-    val lastHitTestInfo: String = "Tap any timeline item to inspect"
+    val lastHitTestInfo: String = "Tap any timeline item to inspect",
+    val proxyGopMs: Long = 0L
 )
 
 @Serializable
@@ -102,7 +104,7 @@ data class VideoClipItem(
 
     fun playbackSourceString(): String? {
         if (isReversed && !reversedFilePath.isNullOrBlank()) return reversedFilePath
-        return proxyFilePath?.takeIf { it.isNotBlank() } ?: uriString
+        return proxyFilePath?.takeIf { it.isNotBlank() && java.io.File(it).exists() } ?: uriString
     }
 
     /**
