@@ -232,29 +232,97 @@ object PipLayerRenderer {
             return loaded
         }
 
-        // Video PIP frame lookup quantized to ~80ms buckets for smooth preview & export
+        // Video PIP frame lookup quantized to 40ms (~25fps) with hardware-scaled OPTION_CLOSEST
         val srcTimeMs = (clip.trimStartMs + (elapsedMs * clip.speed.coerceIn(0.25f, 4f)).toLong())
             .coerceIn(0L, (clip.sourceDurationMs - 30L).coerceAtLeast(0L))
-        val bucket = srcTimeMs / 80L
+        val bucket = srcTimeMs / 40L
         val key = "${clip.uriString}#$bucket"
         videoFrameCache[key]?.let { if (!it.isRecycled) return it }
+        return decodeVideoPipFrame(context, clip.uriString, srcTimeMs, key)
+    }
 
+    /**
+     * Non-blocking cache lookup for 60fps UI Canvas draw; falls back to nearest cached frame
+     * while IO prefetcher decodes the exact bucket in the background.
+     */
+    fun getCachedPipVideoFrameOrNearest(clip: PipClipItem, globalTimeMs: Long): Bitmap? {
+        val elapsedMs = (globalTimeMs - clip.startTimeMs).coerceAtLeast(0L)
+        val srcTimeMs = (clip.trimStartMs + (elapsedMs * clip.speed.coerceIn(0.25f, 4f)).toLong())
+            .coerceIn(0L, (clip.sourceDurationMs - 30L).coerceAtLeast(0L))
+        val bucket = srcTimeMs / 40L
+        val exactKey = "${clip.uriString}#$bucket"
+        videoFrameCache[exactKey]?.let { if (!it.isRecycled) return it }
+        // Nearest already-decoded frame for this clip so preview never flickers blank
+        val prefix = "${clip.uriString}#"
+        var bestBmp: Bitmap? = null
+        var bestDist = Long.MAX_VALUE
+        for ((k, bmp) in videoFrameCache) {
+            if (!k.startsWith(prefix) || bmp.isRecycled) continue
+            val b = k.removePrefix(prefix).toLongOrNull() ?: continue
+            val d = kotlin.math.abs(b - bucket)
+            if (d < bestDist) {
+                bestDist = d
+                bestBmp = bmp
+            }
+        }
+        return bestBmp
+    }
+
+    /**
+     * Called on Dispatchers.IO by InteractivePipStageOverlay to decode active video PIP frames
+     * smoothly without blocking the Compose UI thread.
+     */
+    fun prefetchVideoPipFrameIo(context: Context, clip: PipClipItem, globalTimeMs: Long): Boolean {
+        if (clip.isPhoto || !clip.cutoutPath.isNullOrBlank()) return false
+        val endMs = clip.startTimeMs + clip.durationMs
+        if (globalTimeMs !in clip.startTimeMs..endMs) return false
+        val elapsedMs = (globalTimeMs - clip.startTimeMs).coerceAtLeast(0L)
+        val srcTimeMs = (clip.trimStartMs + (elapsedMs * clip.speed.coerceIn(0.25f, 4f)).toLong())
+            .coerceIn(0L, (clip.sourceDurationMs - 30L).coerceAtLeast(0L))
+        val bucket = srcTimeMs / 40L
+        val key = "${clip.uriString}#$bucket"
+        if (videoFrameCache[key]?.let { !it.isRecycled } == true) return false
+        return decodeVideoPipFrame(context, clip.uriString, srcTimeMs, key) != null
+    }
+
+    private fun decodeVideoPipFrame(
+        context: Context?,
+        uriString: String,
+        srcTimeMs: Long,
+        cacheKey: String
+    ): Bitmap? {
         return try {
-            val retriever = retrieverCache.getOrPut(clip.uriString) {
+            val retriever = retrieverCache.getOrPut(uriString) {
                 MediaMetadataRetriever().apply {
-                    if (clip.uriString.startsWith("content://") || clip.uriString.startsWith("file://")) {
-                        if (context != null) setDataSource(context, Uri.parse(clip.uriString))
+                    if (uriString.startsWith("content://") || uriString.startsWith("file://")) {
+                        if (context != null) setDataSource(context, Uri.parse(uriString))
                     } else {
-                        setDataSource(clip.uriString)
+                        setDataSource(uriString)
                     }
                 }
             }
-            val raw = retriever.getFrameAtTime(srcTimeMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                ?: retriever.getFrameAtTime(srcTimeMs * 1000L)
-                ?: return null
+            val raw = synchronized(retriever) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                    retriever.getScaledFrameAtTime(
+                        srcTimeMs * 1000L,
+                        MediaMetadataRetriever.OPTION_CLOSEST,
+                        640,
+                        640
+                    ) ?: retriever.getScaledFrameAtTime(
+                        srcTimeMs * 1000L,
+                        MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                        640,
+                        640
+                    )
+                } else {
+                    retriever.getFrameAtTime(srcTimeMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
+                        ?: retriever.getFrameAtTime(srcTimeMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                }
+            } ?: return null
+
             val longest = maxOf(raw.width, raw.height).coerceAtLeast(1)
-            val frame = if (longest > 720) {
-                val s = 720f / longest.toFloat()
+            val frame = if (longest > 640) {
+                val s = 640f / longest.toFloat()
                 val scaled = Bitmap.createScaledBitmap(
                     raw,
                     (raw.width * s).toInt().coerceAtLeast(32),
@@ -265,10 +333,11 @@ object PipLayerRenderer {
                 scaled
             } else raw
 
-            if (videoFrameCache.size > 28) {
-                videoFrameCache.clear()
+            if (videoFrameCache.size > 48) {
+                val toRemove = videoFrameCache.keys.take(16)
+                toRemove.forEach { videoFrameCache.remove(it) }
             }
-            videoFrameCache[key] = frame
+            videoFrameCache[cacheKey] = frame
             frame
         } catch (_: Throwable) {
             null
@@ -290,13 +359,14 @@ object PipLayerRenderer {
         pipClips: List<PipClipItem>,
         globalTimeMs: Long,
         stageW: Float,
-        stageH: Float
+        stageH: Float,
+        preferCachedVideoOnly: Boolean = false
     ) {
         if (pipClips.isEmpty() || stageW <= 2f || stageH <= 2f) return
         for (clip in pipClips) {
             val endMs = clip.startTimeMs + clip.durationMs
             if (globalTimeMs !in clip.startTimeMs..endMs) continue
-            drawSinglePip(canvas, context, clip, globalTimeMs, stageW, stageH)
+            drawSinglePip(canvas, context, clip, globalTimeMs, stageW, stageH, preferCachedVideoOnly)
         }
     }
 
@@ -306,14 +376,31 @@ object PipLayerRenderer {
         rawClip: PipClipItem,
         globalTimeMs: Long,
         stageW: Float,
-        stageH: Float
+        stageH: Float,
+        preferCachedVideoOnly: Boolean
     ) {
         val clip = UniversalKeyframeEngine.resolvePipClipAt(rawClip, globalTimeMs)
-        val rawBmp = getPipBitmapAt(context, clip, globalTimeMs) ?: return
+        val rawBmp = if (preferCachedVideoOnly && !clip.isPhoto && clip.cutoutPath.isNullOrBlank()) {
+            getCachedPipVideoFrameOrNearest(clip, globalTimeMs) ?: return
+        } else {
+            getPipBitmapAt(context, clip, globalTimeMs) ?: return
+        }
         if (rawBmp.isRecycled || rawBmp.width <= 0 || rawBmp.height <= 0) return
-        val bmp = if (clip.blurRadius > 0.5f) {
-            MultiTrackLayerCompositor.applyLayerBlur(rawBmp, clip.blurRadius, isExport = (stageW > 1100f))
+        val keyedBmp = if (clip.chromaKeyEnabled) {
+            ChromaKeyEngine.applyChromaKeyToBitmap(
+                rawBmp,
+                clip.chromaKeyColorHex,
+                clip.chromaKeyStrength,
+                clip.chromaKeyFeather,
+                clip.chromaKeyShadow,
+                clip.chromaKeySpill
+            )
         } else rawBmp
+        val bmp = if (clip.blurRadius > 0.5f) {
+            val blurred = MultiTrackLayerCompositor.applyLayerBlur(keyedBmp, clip.blurRadius, isExport = (stageW > 1100f))
+            if (keyedBmp !== rawBmp && blurred !== keyedBmp && !keyedBmp.isRecycled) keyedBmp.recycle()
+            blurred
+        } else keyedBmp
 
         val (boxW, boxH) = computePipBoxSizePx(clip, stageW, stageH)
         val halfW = boxW * 0.5f
@@ -374,6 +461,7 @@ object PipLayerRenderer {
                         "multiply" -> BlendMode.MULTIPLY
                         "overlay" -> BlendMode.OVERLAY
                         "add" -> BlendMode.PLUS
+                        "darken" -> BlendMode.DARKEN
                         else -> BlendMode.SRC_OVER
                     }
                 } else {
@@ -384,6 +472,7 @@ object PipLayerRenderer {
                             "multiply" -> PorterDuff.Mode.MULTIPLY
                             "overlay" -> PorterDuff.Mode.OVERLAY
                             "add" -> PorterDuff.Mode.ADD
+                            "darken" -> PorterDuff.Mode.DARKEN
                             else -> PorterDuff.Mode.SRC_OVER
                         }
                     )

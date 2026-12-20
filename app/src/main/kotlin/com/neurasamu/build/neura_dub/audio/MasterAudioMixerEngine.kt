@@ -8,6 +8,7 @@ import android.os.Build
 import com.neurasamu.build.neura_dub.model.AudioClipItem
 import com.neurasamu.build.neura_dub.model.EditSnapshot
 import com.neurasamu.build.neura_dub.model.StudioProject
+import com.neurasamu.build.neura_dub.model.VideoClipItem
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -137,6 +138,44 @@ class MasterAudioMixerEngine(private val context: Context) {
                         pcm48kStereo = buf,
                         volume = aClip.volume.coerceIn(0f, 4f),
                         isMuted = aClip.isMuted,
+                        isVideoOriginal = false
+                    )
+                )
+            }
+        }
+
+        // Mix audio from active video PIP clips (respecting trimStartMs, durationMs, speed & volume)
+        for (pClip in state.pipClips) {
+            if (pClip.isPhoto || pClip.uriString.isBlank() || pClip.volume <= 0.001f) continue
+            val srcDur = pClip.sourceDurationMs.coerceAtLeast(500L)
+            val pipSpeed = pClip.speed.coerceIn(0.25f, 4.0f)
+            val trimStartRatio = (pClip.trimStartMs.toFloat() / srcDur.toFloat()).coerceIn(0f, 0.98f)
+            val trimSpanMs = (pClip.durationMs * pipSpeed).toLong().coerceAtLeast(100L)
+            val trimEndRatio = ((pClip.trimStartMs + trimSpanMs).toFloat() / srcDur.toFloat()).coerceIn(trimStartRatio + 0.005f, 1f)
+            val syntheticPipVideo = VideoClipItem(
+                id = "pip_audio_${pClip.id}",
+                uriString = pClip.uriString,
+                label = pClip.label,
+                durationMs = srcDur,
+                trimStartRatio = trimStartRatio,
+                trimEndRatio = trimEndRatio,
+                speed = pipSpeed,
+                volume = pClip.volume.coerceIn(0f, 2f)
+            )
+            val buf = StudioDspEngine.getOrRenderVideoClipAudio48kStereo(
+                context = context,
+                clip = syntheticPipVideo,
+                globalSpeed = 1.0f
+            )
+            if (buf != null && buf.isNotEmpty()) {
+                val startFrame = ((pClip.startTimeMs / 1000.0) * SAMPLE_RATE).toLong().coerceAtLeast(0L)
+                built.add(
+                    PreparedAudioSegment(
+                        clipId = pClip.id,
+                        startFrame = startFrame,
+                        pcm48kStereo = buf,
+                        volume = pClip.volume.coerceIn(0f, 2f),
+                        isMuted = pClip.volume <= 0.001f,
                         isVideoOriginal = false
                     )
                 )

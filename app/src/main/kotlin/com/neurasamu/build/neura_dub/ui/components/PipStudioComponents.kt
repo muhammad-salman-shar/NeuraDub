@@ -90,7 +90,7 @@ private enum class PipDragMode {
 }
 
 private enum class PipSubPanel {
-    NONE, EDIT, DURATION, FILTER, VOLUME, ANIMATION, CROP, CUTOUT, MASK, SPEED
+    NONE, EDIT, BLEND, CHROMA, DURATION, FILTER, VOLUME, ANIMATION, CROP, CUTOUT, MASK, SPEED
 }
 
 /**
@@ -115,8 +115,37 @@ fun InteractivePipStageOverlay(
     val context = LocalContext.current
     val density = LocalDensity.current
     val liveTimeState = remember { mutableLongStateOf(currentTimeMsState.value) }
+    val pipVideoFrameTick = remember { mutableIntStateOf(0) }
     LaunchedEffect(currentTimeMsState) {
         currentTimeMsState.collect { t -> liveTimeState.longValue = t }
+    }
+    // Real-time background IO video frame decoder for active video PIPs (zero UI-thread jank!)
+    val hasVideoPips = remember(pipClips) { pipClips.any { !it.isPhoto } }
+    LaunchedEffect(hasVideoPips, pipClips, currentTimeMsState) {
+        if (!hasVideoPips) return@LaunchedEffect
+        var lastDecodedBucket = -1L
+        currentTimeMsState.collect { tMs ->
+            val bucket = tMs / 40L
+            if (bucket == lastDecodedBucket) return@collect
+            lastDecodedBucket = bucket
+            val activeVideoPips = pipClips.filter {
+                !it.isPhoto && it.cutoutPath.isNullOrBlank() && tMs in it.startTimeMs..(it.startTimeMs + it.durationMs)
+            }
+            if (activeVideoPips.isNotEmpty()) {
+                val decodedAny = withContext(Dispatchers.IO) {
+                    var changed = false
+                    for (pc in activeVideoPips) {
+                        if (PipLayerRenderer.prefetchVideoPipFrameIo(context, pc, tMs)) {
+                            changed = true
+                        }
+                    }
+                    changed
+                }
+                if (decodedAny) {
+                    pipVideoFrameTick.intValue++
+                }
+            }
+        }
     }
 
     val latestClips by rememberUpdatedState(pipClips)
@@ -277,7 +306,9 @@ fun InteractivePipStageOverlay(
         }
 
         Canvas(modifier = Modifier.fillMaxSize().then(gestureMod)) {
-            // 1. Draw all active PIP clips using exact shared export renderer
+            val frameTick = pipVideoFrameTick.intValue
+            if (frameTick < 0) Unit
+            // 1. Draw all active PIP clips using exact shared export renderer (non-blocking cached video frames)
             drawIntoCanvas { canvas ->
                 try {
                     PipLayerRenderer.drawPipClips(
@@ -286,7 +317,8 @@ fun InteractivePipStageOverlay(
                         pipClips = pipClips,
                         globalTimeMs = liveTimeState.longValue,
                         stageW = size.width,
-                        stageH = size.height
+                        stageH = size.height,
+                        preferCachedVideoOnly = true
                     )
                 } catch (_: Throwable) {}
             }
@@ -746,6 +778,83 @@ fun PipToolBottomPanel(
                         )
                     }
 
+                    PipSubPanel.BLEND -> {
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(
+                                "normal" to "Normal",
+                                "screen" to "Screen",
+                                "multiply" to "Multiply",
+                                "overlay" to "Overlay",
+                                "add" to "Add",
+                                "lighten" to "Lighten",
+                                "darken" to "Darken"
+                            ).forEach { (id, lbl) ->
+                                PipChip(lbl, selectedPip.blendMode.equals(id, ignoreCase = true)) {
+                                    updateSelected { it.copy(blendMode = id) }
+                                }
+                            }
+                        }
+                        Text("Opacity: ${(selectedPip.opacity * 100).toInt()}%", color = Color.White, fontSize = 11.sp)
+                        Slider(
+                            value = selectedPip.opacity.coerceIn(0.05f, 1f),
+                            onValueChange = { v -> updateSelected { it.copy(opacity = v) } },
+                            valueRange = 0.05f..1f,
+                            modifier = Modifier.height(24.dp),
+                            colors = SliderDefaults.colors(thumbColor = StudioCyan, activeTrackColor = StudioCyan)
+                        )
+                    }
+
+                    PipSubPanel.CHROMA -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            PipChip(if (selectedPip.chromaKeyEnabled) "ON" else "OFF", selectedPip.chromaKeyEnabled) {
+                                updateSelected { it.copy(chromaKeyEnabled = !it.chromaKeyEnabled) }
+                            }
+                            listOf(
+                                "Green" to 0xFF00FF00L,
+                                "Studio G" to 0xFF00B140L,
+                                "Blue" to 0xFF0047ABL,
+                                "Black" to 0xFF000000L,
+                                "White" to 0xFFFFFFFFL
+                            ).forEach { (lbl, hex) ->
+                                PipChip(lbl, selectedPip.chromaKeyEnabled && selectedPip.chromaKeyColorHex == hex) {
+                                    updateSelected { it.copy(chromaKeyEnabled = true, chromaKeyColorHex = hex) }
+                                }
+                            }
+                        }
+                        Text("Intensity: ${(selectedPip.chromaKeyStrength * 100).toInt()}%", color = Color.White, fontSize = 11.sp)
+                        Slider(
+                            value = selectedPip.chromaKeyStrength.coerceIn(0f, 1f),
+                            onValueChange = { v -> updateSelected { it.copy(chromaKeyEnabled = true, chromaKeyStrength = v) } },
+                            valueRange = 0f..1f,
+                            modifier = Modifier.height(22.dp),
+                            colors = SliderDefaults.colors(thumbColor = StudioGreen, activeTrackColor = StudioGreen)
+                        )
+                        Text("Feather: ${(selectedPip.chromaKeyFeather * 100).toInt()}%  ·  Spill: ${(selectedPip.chromaKeySpill * 100).toInt()}%", color = Color.White, fontSize = 11.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Slider(
+                                value = selectedPip.chromaKeyFeather.coerceIn(0f, 1f),
+                                onValueChange = { v -> updateSelected { it.copy(chromaKeyEnabled = true, chromaKeyFeather = v) } },
+                                valueRange = 0f..1f,
+                                modifier = Modifier.weight(1f).height(22.dp),
+                                colors = SliderDefaults.colors(thumbColor = StudioGreen, activeTrackColor = StudioGreen)
+                            )
+                            Slider(
+                                value = selectedPip.chromaKeySpill.coerceIn(0f, 1f),
+                                onValueChange = { v -> updateSelected { it.copy(chromaKeyEnabled = true, chromaKeySpill = v) } },
+                                valueRange = 0f..1f,
+                                modifier = Modifier.weight(1f).height(22.dp),
+                                colors = SliderDefaults.colors(thumbColor = StudioGreen, activeTrackColor = StudioGreen)
+                            )
+                        }
+                    }
+
                     else -> {}
                 }
             }
@@ -788,6 +897,12 @@ fun PipToolBottomPanel(
                 }
                 PipActionTile("Edit", StudioIcons.EditPencil, if (subPanel == PipSubPanel.EDIT) StudioCyan else Color.White, enabled = hasSel) {
                     subPanel = if (subPanel == PipSubPanel.EDIT) PipSubPanel.NONE else PipSubPanel.EDIT
+                }
+                PipActionTile("Blend", StudioIcons.LayersPip, if (subPanel == PipSubPanel.BLEND) StudioCyan else Color.White, enabled = hasSel) {
+                    subPanel = if (subPanel == PipSubPanel.BLEND) PipSubPanel.NONE else PipSubPanel.BLEND
+                }
+                PipActionTile("Chroma", StudioIcons.SparklesMagic, if (subPanel == PipSubPanel.CHROMA || selectedPip?.chromaKeyEnabled == true) StudioGreen else Color.White, enabled = hasSel) {
+                    subPanel = if (subPanel == PipSubPanel.CHROMA) PipSubPanel.NONE else PipSubPanel.CHROMA
                 }
                 PipActionTile("Duration", StudioIcons.SpeedGauge, if (subPanel == PipSubPanel.DURATION) StudioCyan else Color.White, enabled = hasSel) {
                     subPanel = if (subPanel == PipSubPanel.DURATION) PipSubPanel.NONE else PipSubPanel.DURATION

@@ -263,6 +263,12 @@ data class PipClipItem(
     val maskPosY: Float = 0.5f,
     val maskRotationDeg: Float = 0f,
     val blurRadius: Float = 0f,
+    val chromaKeyEnabled: Boolean = false,
+    val chromaKeyColorHex: Long = 0xFF00FF00,
+    val chromaKeyStrength: Float = 0.36f,
+    val chromaKeyFeather: Float = 0.22f,
+    val chromaKeyShadow: Float = 0.35f,
+    val chromaKeySpill: Float = 0.55f,
     val keyframeChannels: Map<AnimatableProperty, KeyframeChannel> = emptyMap()
 )
 

@@ -331,6 +331,36 @@ object StudioExportEngine {
             onSubProgress(0.55f + 0.30f * ((idx + 1).toFloat() / max(1, state.audioClips.size)))
         }
 
+        // Mix audio from video PIP clips into final MP4 export (1:1 with preview!)
+        for (pClip in state.pipClips) {
+            if (pClip.isPhoto || pClip.uriString.isBlank() || pClip.volume <= 0.001f) continue
+            val srcDur = pClip.sourceDurationMs.coerceAtLeast(500L)
+            val pipSpeed = pClip.speed.coerceIn(0.25f, 4.0f)
+            val trimStartRatio = (pClip.trimStartMs.toFloat() / srcDur.toFloat()).coerceIn(0f, 0.98f)
+            val trimSpanMs = (pClip.durationMs * pipSpeed).toLong().coerceAtLeast(100L)
+            val trimEndRatio = ((pClip.trimStartMs + trimSpanMs).toFloat() / srcDur.toFloat()).coerceIn(trimStartRatio + 0.005f, 1f)
+            val syntheticPipVideo = VideoClipItem(
+                id = "pip_audio_${pClip.id}",
+                uriString = pClip.uriString,
+                label = pClip.label,
+                durationMs = srcDur,
+                trimStartRatio = trimStartRatio,
+                trimEndRatio = trimEndRatio,
+                speed = pipSpeed,
+                volume = pClip.volume.coerceIn(0f, 2f)
+            )
+            val pipAudio = StudioDspEngine.getOrRenderVideoClipAudio48kStereo(
+                context = context,
+                clip = syntheticPipVideo,
+                globalSpeed = 1.0f
+            )
+            if (pipAudio != null && pipAudio.isNotEmpty()) {
+                val startFrame = ((pClip.startTimeMs / 1000.0) * MASTER_SAMPLE_RATE).toInt().coerceAtLeast(0)
+                renderedClips.add(Triple(startFrame, pClip.volume.coerceIn(0f, 2f), pipAudio))
+                maxEndFrame = max(maxEndFrame, startFrame + (pipAudio.size / MASTER_CHANNELS))
+            }
+        }
+
         val voiceMixStereo = FloatArray(maxEndFrame * MASTER_CHANNELS)
         for ((startFrame, gain, buf) in renderedClips) {
             val clipFrames = buf.size / MASTER_CHANNELS
@@ -1712,7 +1742,7 @@ object StudioExportEngine {
     }
 
     private class OesVideoGlRenderer(
-        context: Context,
+        private val context: Context,
         private val state: EditSnapshot,
         private val width: Int,
         private val height: Int,
@@ -2388,7 +2418,7 @@ object StudioExportEngine {
             if (state.pipClips.isNotEmpty()) {
                 PipLayerRenderer.drawPipClips(
                     canvas = canvas,
-                    context = null,
+                    context = context,
                     pipClips = state.pipClips,
                     globalTimeMs = globalTimeMs,
                     stageW = w.toFloat(),

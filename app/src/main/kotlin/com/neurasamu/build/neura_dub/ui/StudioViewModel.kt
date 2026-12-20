@@ -2344,8 +2344,14 @@ class StudioViewModel @Inject constructor(
         )
         _activeProject.value = updated
         scheduleDebouncedDraftSave(updated)
+        val pipAudioChanged = oldSnapshot.pipClips.map {
+            listOf(it.id, it.uriString, it.isPhoto, it.startTimeMs, it.durationMs, it.trimStartMs, it.speed, it.volume)
+        } != newSnapshot.pipClips.map {
+            listOf(it.id, it.uriString, it.isPhoto, it.startTimeMs, it.durationMs, it.trimStartMs, it.speed, it.volume)
+        }
         val audioChanged = oldSnapshot.audioClips != newSnapshot.audioClips ||
             oldSnapshot.videoClips != newSnapshot.videoClips ||
+            pipAudioChanged ||
             oldSnapshot.playbackSpeed != newSnapshot.playbackSpeed ||
             oldSnapshot.enhanceEngineEnabled != newSnapshot.enhanceEngineEnabled ||
             oldSnapshot.voicePreset != newSnapshot.voicePreset ||
