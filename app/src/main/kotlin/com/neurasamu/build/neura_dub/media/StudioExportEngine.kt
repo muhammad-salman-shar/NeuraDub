@@ -1723,6 +1723,8 @@ object StudioExportEngine {
         private val photoProgramId: Int
         private val photoTexId: Int
         private var lastUploadedPhoto: Bitmap? = null
+        private var currentClip: VideoClipItem? = null
+        private var bgTextureId: Int = 0
         private val texelW: Float = 1f / width.coerceAtLeast(1)
         private val texelH: Float = 1f / height.coerceAtLeast(1)
         private var vertexBuffer: FloatBuffer
@@ -1872,6 +1874,12 @@ object StudioExportEngine {
                 uniform float uSplitTone;
                 uniform vec3 uShadowTint;
                 uniform vec3 uHighlightTint;
+                uniform float uChromaEnabled;
+                uniform vec3 uChromaKeyRgb;
+                uniform float uChromaStrength;
+                uniform float uChromaFeather;
+                uniform float uChromaShadow;
+                uniform float uChromaSpill;
 
                 float hash12(vec2 p) {
                     vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -1934,6 +1942,45 @@ object StudioExportEngine {
                     uv = clamp(uv, vec2(0.001), vec2(0.999));
                     vec4 c = texture2D(sTex, uv);
                     vec3 rgb = c.rgb;
+                    float outAlpha = 1.0;
+
+                    if (uChromaEnabled > 0.5) {
+                        vec3 pixYcc = vec3(
+                            0.299000 * rgb.r + 0.587000 * rgb.g + 0.114000 * rgb.b,
+                           -0.168736 * rgb.r - 0.331264 * rgb.g + 0.500000 * rgb.b,
+                            0.500000 * rgb.r - 0.418688 * rgb.g - 0.081312 * rgb.b
+                        );
+                        vec3 keyYcc = vec3(
+                            0.299000 * uChromaKeyRgb.r + 0.587000 * uChromaKeyRgb.g + 0.114000 * uChromaKeyRgb.b,
+                           -0.168736 * uChromaKeyRgb.r - 0.331264 * uChromaKeyRgb.g + 0.500000 * uChromaKeyRgb.b,
+                            0.500000 * uChromaKeyRgb.r - 0.418688 * uChromaKeyRgb.g - 0.081312 * uChromaKeyRgb.b
+                        );
+                        float keySat = max(uChromaKeyRgb.r, max(uChromaKeyRgb.g, uChromaKeyRgb.b)) - min(uChromaKeyRgb.r, min(uChromaKeyRgb.g, uChromaKeyRgb.b));
+                        float cDist = length(pixYcc.yz - keyYcc.yz);
+                        float lDiff = abs(pixYcc.x - keyYcc.x) * mix(0.36, 0.04, clamp(uChromaShadow, 0.0, 1.0));
+                        float dist = (keySat < 0.12) ? (length(rgb - uChromaKeyRgb) * 0.62) : sqrt(cDist * cDist + lDiff * lDiff);
+                        float t0 = 0.025 + clamp(uChromaStrength, 0.0, 1.0) * 0.44;
+                        float t1 = t0 + 0.02 + clamp(uChromaFeather, 0.0, 1.0) * 0.28;
+                        outAlpha = smoothstep(t0, t1, dist);
+
+                        if (uChromaSpill > 0.005 && outAlpha > 0.005 && keySat >= 0.12) {
+                            float spillZone = 1.0 - smoothstep(t0, t1 + 0.26, dist);
+                            float spillAmt = clamp(uChromaSpill, 0.0, 1.0) * (0.35 + 0.65 * spillZone);
+                            float origY = pixYcc.x;
+                            if (uChromaKeyRgb.g >= uChromaKeyRgb.r && uChromaKeyRgb.g >= uChromaKeyRgb.b) {
+                                float lim = max(rgb.r, rgb.b);
+                                if (rgb.g > lim) rgb.g = mix(rgb.g, lim, spillAmt);
+                            } else if (uChromaKeyRgb.b >= uChromaKeyRgb.r && uChromaKeyRgb.b >= uChromaKeyRgb.g) {
+                                float lim = max(rgb.r, rgb.g);
+                                if (rgb.b > lim) rgb.b = mix(rgb.b, lim, spillAmt);
+                            } else {
+                                float lim = max(rgb.g, rgb.b);
+                                if (rgb.r > lim) rgb.r = mix(rgb.r, lim, spillAmt);
+                            }
+                            float newY = 0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b;
+                            rgb = clamp(rgb + vec3(origY - newY) * 0.45, 0.0, 1.0);
+                        }
+                    }
 
                     if (uDefocus > 0.005) {
                         float rad = uDefocus * 0.016;
@@ -2162,7 +2209,7 @@ object StudioExportEngine {
                         rgb = mix(rgb, vec3(1.0) - rgb, uInvert);
                     }
 
-                    gl_FragColor = vec4(clamp(rgb, 0.0, 1.0), 1.0);
+                    gl_FragColor = vec4(clamp(rgb, 0.0, 1.0), outAlpha);
                 }
             """.trimIndent()
 
@@ -2400,6 +2447,7 @@ object StudioExportEngine {
         }
 
         fun updateSourceAspectRatio(newRatio: Float, clip: VideoClipItem? = null) {
+            currentClip = clip
             val flipX = if (state.flipHorizontal) -1f else 1f
             val rot = ((state.rotationDeg % 360) + 360) % 360
             val outRatio = (width.toFloat() / height.coerceAtLeast(1).toFloat()).coerceIn(0.1f, 4.0f)
@@ -2569,6 +2617,83 @@ object StudioExportEngine {
             GLES20.glUniform3f(GLES20.glGetUniformLocation(activeProg, "uShadowTint"), fx.shadowTintR, fx.shadowTintG, fx.shadowTintB)
             GLES20.glUniform3f(GLES20.glGetUniformLocation(activeProg, "uHighlightTint"), fx.highlightTintR, fx.highlightTintG, fx.highlightTintB)
 
+            val clipChromaOn = currentClip?.chromaKeyEnabled == true
+            val ckHex = (currentClip?.chromaKeyColorHex ?: 0xFF00FF00L).toInt()
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(activeProg, "uChromaEnabled"), if (clipChromaOn) 1f else 0f)
+            GLES20.glUniform3f(
+                GLES20.glGetUniformLocation(activeProg, "uChromaKeyRgb"),
+                android.graphics.Color.red(ckHex) / 255f,
+                android.graphics.Color.green(ckHex) / 255f,
+                android.graphics.Color.blue(ckHex) / 255f
+            )
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(activeProg, "uChromaStrength"), currentClip?.chromaKeyStrength ?: 0.36f)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(activeProg, "uChromaFeather"), currentClip?.chromaKeyFeather ?: 0.22f)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(activeProg, "uChromaShadow"), currentClip?.chromaKeyShadow ?: 0.35f)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(activeProg, "uChromaSpill"), currentClip?.chromaKeySpill ?: 0.55f)
+
+            // If Chroma Key is enabled with a Gradient or Custom Image BG, draw BG behind the keyed quad first!
+            if (clipChromaOn && (state.canvasBgMode == "gradient" || state.canvasBgMode == "image") && overlayProgramId != 0 && overlayVertexBuffer != null) {
+                if (bgTextureId == 0) {
+                    val bgBmp = Bitmap.createBitmap(width.coerceAtLeast(16), height.coerceAtLeast(16), Bitmap.Config.ARGB_8888)
+                    val bgCvs = Canvas(bgBmp)
+                    if (state.canvasBgMode == "gradient") {
+                        val gp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            shader = android.graphics.LinearGradient(
+                                0f, 0f, bgBmp.width.toFloat(), bgBmp.height.toFloat(),
+                                state.canvasBgColorHex.toInt(), state.canvasBgGradientEndHex.toInt(),
+                                android.graphics.Shader.TileMode.CLAMP
+                            )
+                        }
+                        bgCvs.drawRect(0f, 0f, bgBmp.width.toFloat(), bgBmp.height.toFloat(), gp)
+                    } else {
+                        val imgBmp = SubjectCutoutEngine.loadBackgroundBitmap(null, state.canvasBgImageUri)
+                        if (imgBmp != null) {
+                            val sc = maxOf(bgBmp.width.toFloat() / imgBmp.width.coerceAtLeast(1), bgBmp.height.toFloat() / imgBmp.height.coerceAtLeast(1))
+                            val dw = imgBmp.width * sc
+                            val dh = imgBmp.height * sc
+                            bgCvs.drawBitmap(imgBmp, null, RectF((bgBmp.width - dw) * 0.5f, (bgBmp.height - dh) * 0.5f, (bgBmp.width + dw) * 0.5f, (bgBmp.height + dh) * 0.5f), Paint(Paint.FILTER_BITMAP_FLAG))
+                        } else {
+                            bgCvs.drawColor(Color.BLACK)
+                        }
+                    }
+                    val tArr = IntArray(1)
+                    GLES20.glGenTextures(1, tArr, 0)
+                    bgTextureId = tArr[0]
+                    GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, bgTextureId)
+                    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+                    GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+                    GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bgBmp, 0)
+                    bgBmp.recycle()
+                }
+                if (bgTextureId != 0) {
+                    val ovBufBg = overlayVertexBuffer!!
+                    GLES20.glUseProgram(overlayProgramId)
+                    val bp = GLES20.glGetAttribLocation(overlayProgramId, "aPos")
+                    val bt = GLES20.glGetAttribLocation(overlayProgramId, "aTex")
+                    ovBufBg.position(0)
+                    GLES20.glVertexAttribPointer(bp, 2, GLES20.GL_FLOAT, false, 16, ovBufBg)
+                    GLES20.glEnableVertexAttribArray(bp)
+                    ovBufBg.position(2)
+                    GLES20.glVertexAttribPointer(bt, 2, GLES20.GL_FLOAT, false, 16, ovBufBg)
+                    GLES20.glEnableVertexAttribArray(bt)
+                    GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+                    GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, bgTextureId)
+                    GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+                    // Restore main video shader & vertex attribs
+                    GLES20.glUseProgram(activeProg)
+                    vertexBuffer.position(0)
+                    GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 16, vertexBuffer)
+                    GLES20.glEnableVertexAttribArray(aPos)
+                    vertexBuffer.position(2)
+                    GLES20.glVertexAttribPointer(aTex, 2, GLES20.GL_FLOAT, false, 16, vertexBuffer)
+                    GLES20.glEnableVertexAttribArray(aTex)
+                }
+            }
+            if (clipChromaOn) {
+                GLES20.glEnable(GLES20.GL_BLEND)
+                GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+            }
+
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
             if (external2dTexId != 0) {
                 GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, external2dTexId)
@@ -2582,6 +2707,9 @@ object StudioExportEngine {
                 GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId)
             }
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+            if (clipChromaOn) {
+                GLES20.glDisable(GLES20.GL_BLEND)
+            }
 
             val ovBuf = overlayVertexBuffer
             if (overlayTextureId != 0 && overlayProgramId != 0 && ovBuf != null) {

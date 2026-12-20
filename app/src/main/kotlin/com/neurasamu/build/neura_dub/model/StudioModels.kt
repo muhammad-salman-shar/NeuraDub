@@ -93,7 +93,14 @@ data class VideoClipItem(
     val canvasZoom: Float = 1.0f,
     val canvasPanX: Float = 0f,
     val canvasPanY: Float = 0f,
-    val canvasFitMode: String = "fit"
+    val canvasFitMode: String = "fit",
+    // Per-clip Broadcast YCbCr Chroma Key + Spill Suppression
+    val chromaKeyEnabled: Boolean = false,
+    val chromaKeyColorHex: Long = 0xFF00FF00,
+    val chromaKeyStrength: Float = 0.36f,
+    val chromaKeyFeather: Float = 0.22f,
+    val chromaKeyShadow: Float = 0.35f,
+    val chromaKeySpill: Float = 0.55f
 ) {
     fun nativeAspectRatio(): Float {
         val w = width.coerceAtLeast(1).toFloat()

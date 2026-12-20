@@ -55,6 +55,7 @@ import com.neurasamu.build.neura_dub.model.VideoClipItem
 import kotlinx.coroutines.flow.StateFlow
 import com.neurasamu.build.neura_dub.media.EffectsMotionEngine
 import com.neurasamu.build.neura_dub.media.UniversalKeyframeEngine
+import com.neurasamu.build.neura_dub.media.ChromaKeyEngine
 import com.neurasamu.build.neura_dub.media.SubjectCutoutEngine
 import com.neurasamu.build.neura_dub.model.EffectsMaskLayer
 import androidx.compose.runtime.collectAsState
@@ -831,6 +832,11 @@ fun StudioVideoSurfacePlayer(
                 runCatching { RuntimeShader(EffectsMotionEngine.AGSL_PRO_EFFECTS_SHADER) }.getOrNull()
             } else null
         }
+        val cachedChromaShader = remember {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                runCatching { RuntimeShader(ChromaKeyEngine.AGSL_CHROMA_KEY_SHADER) }.getOrNull()
+            } else null
+        }
 
         val stageModifier = Modifier
             .fillMaxSize()
@@ -882,8 +888,24 @@ fun StudioVideoSurfacePlayer(
                 val adj = VideoAdjustEngine.resolve(editState)
                 val applyAdjust = !bypassColorAdjust && !adj.isNeutral()
                 val applyProFx = !bypassColorAdjust && fxEval.hasShaderFx()
-                if ((applyAdjust || applyProFx) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val applyChroma = !bypassColorAdjust && !isCropToolActive && activeClip.chromaKeyEnabled
+                if ((applyChroma || applyAdjust || applyProFx) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     renderEffect = try {
+                        val chromaFx = if (applyChroma) {
+                            val keyInt = activeClip.chromaKeyColorHex.toInt()
+                            val kr = android.graphics.Color.red(keyInt) / 255f
+                            val kg = android.graphics.Color.green(keyInt) / 255f
+                            val kb = android.graphics.Color.blue(keyInt) / 255f
+                            val chSh = (cachedChromaShader ?: RuntimeShader(ChromaKeyEngine.AGSL_CHROMA_KEY_SHADER)).apply {
+                                setFloatUniform("uKeyRgb", kr, kg, kb)
+                                setFloatUniform("uStrength", activeClip.chromaKeyStrength.coerceIn(0f, 1f))
+                                setFloatUniform("uFeather", activeClip.chromaKeyFeather.coerceIn(0f, 1f))
+                                setFloatUniform("uShadow", activeClip.chromaKeyShadow.coerceIn(0f, 1f))
+                                setFloatUniform("uSpill", activeClip.chromaKeySpill.coerceIn(0f, 1f))
+                            }
+                            RenderEffect.createRuntimeShaderEffect(chSh, "content")
+                        } else null
+
                         val adjustFx = if (applyAdjust) {
                             val adjSh = (cachedAdjustShader ?: RuntimeShader(VideoAdjustEngine.AGSL_ADJUST_SHADER)).apply {
                                 setFloatUniform("uResolution", boxWpx, boxHpx)
@@ -949,12 +971,15 @@ fun StudioVideoSurfacePlayer(
                             RenderEffect.createRuntimeShaderEffect(proSh, "content")
                         } else null
 
-                        val chained = when {
-                            proFx != null && adjustFx != null -> RenderEffect.createChainEffect(proFx, adjustFx)
-                            proFx != null -> proFx
-                            else -> adjustFx!!
+                        // Broadcast order: Chroma Key FIRST (on raw screen color) -> Color Adjust -> Pro FX
+                        var chained: RenderEffect? = chromaFx
+                        if (adjustFx != null) {
+                            chained = if (chained != null) RenderEffect.createChainEffect(adjustFx, chained) else adjustFx
                         }
-                        chained.asComposeRenderEffect()
+                        if (proFx != null) {
+                            chained = if (chained != null) RenderEffect.createChainEffect(proFx, chained) else proFx
+                        }
+                        chained?.asComposeRenderEffect()
                     } catch (_: Exception) {
                         val cm = VideoAdjustEngine.buildFallbackColorMatrix(adj)
                         RenderEffect
@@ -998,7 +1023,21 @@ fun StudioVideoSurfacePlayer(
                 modifier = stageModifier
             )
         } else if (isPhotoClip) {
-            val bmp = photoBitmap
+            val rawPhotoBmp = photoBitmap
+            val bmp = if (rawPhotoBmp != null && activeClip.chromaKeyEnabled && !bypassColorAdjust && !isCropToolActive && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                remember(rawPhotoBmp, activeClip.chromaKeyColorHex, activeClip.chromaKeyStrength, activeClip.chromaKeyFeather, activeClip.chromaKeyShadow, activeClip.chromaKeySpill) {
+                    ChromaKeyEngine.applyChromaKeyToBitmap(
+                        rawPhotoBmp,
+                        activeClip.chromaKeyColorHex,
+                        activeClip.chromaKeyStrength,
+                        activeClip.chromaKeyFeather,
+                        activeClip.chromaKeyShadow,
+                        activeClip.chromaKeySpill
+                    )
+                }
+            } else {
+                rawPhotoBmp
+            }
             if (bmp != null) {
                 val cachedPhotoImg = remember(bmp) { bmp.asImageBitmap() }
                 Image(

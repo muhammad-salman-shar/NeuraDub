@@ -18,6 +18,9 @@ import android.os.Build
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.segmentation.subject.SubjectSegmentation
 import com.google.mlkit.vision.segmentation.subject.SubjectSegmenter
+import com.google.mlkit.vision.segmentation.Segmenter
+import com.google.mlkit.vision.segmentation.Segmentation
+import com.google.mlkit.vision.segmentation.selfie.SelfieSegmenterOptions
 import com.google.mlkit.vision.segmentation.subject.SubjectSegmenterOptions
 import com.neurasamu.build.neura_dub.model.VideoClipItem
 import kotlinx.coroutines.Dispatchers
@@ -110,11 +113,15 @@ object SubjectCutoutEngine {
         if (clip == null) return@withContext null
         val isBgMode = mode == "background"
 
-        val options = SubjectSegmenterOptions.Builder()
+        val subjectOptions = SubjectSegmenterOptions.Builder()
             .enableForegroundConfidenceMask()
             .enableForegroundBitmap()
             .build()
-        val segmenter = try { SubjectSegmentation.getClient(options) } catch (_: Throwable) { null }
+        val subjectSegmenter = try { SubjectSegmentation.getClient(subjectOptions) } catch (_: Throwable) { null }
+        val selfieOptions = SelfieSegmenterOptions.Builder()
+            .setDetectorMode(if (clip.isPhoto) SelfieSegmenterOptions.SINGLE_IMAGE_MODE else SelfieSegmenterOptions.STREAM_MODE)
+            .build()
+        val selfieSegmenter = try { Segmentation.getClient(selfieOptions) } catch (_: Throwable) { null }
 
         if (clip.isPhoto) {
             try {
@@ -122,18 +129,21 @@ object SubjectCutoutEngine {
                 val photoMax = maxOf(maxDim, 2048)
                 val raw = extractVideoFrame(context, clip, startMs, photoMax) ?: return@withContext null
                 onProgress(0.45f)
-                val refined = if (segmenter != null) {
-                    segmentWithVipAlphaMatte(segmenter, raw, invertToBg = isBgMode)
-                } else {
-                    null
-                } ?: buildFallbackMatte(raw, invertToBg = isBgMode)
+                val refined = segmentWithDualAiMatte(
+                    subjectSegmenter = subjectSegmenter,
+                    selfieSegmenter = selfieSegmenter,
+                    fullResOrig = raw,
+                    invertToBg = isBgMode,
+                    maxInferDim = 1024
+                ) ?: buildSmartBorderObjectMatte(raw, invertToBg = isBgMode)
                 if (raw !== refined && !raw.isRecycled) raw.recycle()
                 onProgress(0.90f)
                 val outPath = saveBitmapToCache(context, refined, "clean_${mode}_${cacheTag}.png", isPng = true)
                 onProgress(1f)
                 return@withContext outPath
             } finally {
-                try { segmenter?.close() } catch (_: Exception) {}
+                try { subjectSegmenter?.close() } catch (_: Exception) {}
+                try { selfieSegmenter?.close() } catch (_: Exception) {}
             }
         }
 
@@ -167,11 +177,13 @@ object SubjectCutoutEngine {
                         ?: retriever.getFrameAtTime(sampleMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                 } ?: continue
                 val scaled = scaleDownIfNeeded(rawBmp, fastVideoDim)
-                val finalBmp = if (segmenter != null) {
-                    segmentWithVipAlphaMatte(segmenter, scaled, invertToBg = isBgMode, maxInferDim = 512)
-                } else {
-                    null
-                } ?: buildFallbackMatte(scaled, invertToBg = isBgMode)
+                val finalBmp = segmentWithDualAiMatte(
+                    subjectSegmenter = subjectSegmenter,
+                    selfieSegmenter = selfieSegmenter,
+                    fullResOrig = scaled,
+                    invertToBg = isBgMode,
+                    maxInferDim = 512
+                ) ?: buildSmartBorderObjectMatte(scaled, invertToBg = isBgMode)
 
                 val outFile = File(seqDir, "f_$savedCount.webp")
                 FileOutputStream(outFile).use { fos ->
@@ -194,7 +206,8 @@ object SubjectCutoutEngine {
         } catch (_: Throwable) {
         } finally {
             try { retriever.release() } catch (_: Exception) {}
-            try { segmenter?.close() } catch (_: Exception) {}
+            try { subjectSegmenter?.close() } catch (_: Exception) {}
+            try { selfieSegmenter?.close() } catch (_: Exception) {}
         }
 
         if (savedCount <= 0) return@withContext null
@@ -208,6 +221,167 @@ object SubjectCutoutEngine {
      * 2. Performs luma-guided bilateral matte refinement on edge pixels (0.05..0.95) to hug hair/clothing cleanly.
      * 3. Applies subtle edge spill decontamination so background color doesn't bleed around edges.
      */
+    private suspend fun segmentWithDualAiMatte(
+        subjectSegmenter: SubjectSegmenter?,
+        selfieSegmenter: Segmenter?,
+        fullResOrig: Bitmap,
+        invertToBg: Boolean,
+        maxInferDim: Int = 1024
+    ): Bitmap? {
+        val origW = fullResOrig.width.coerceAtLeast(1)
+        val origH = fullResOrig.height.coerceAtLeast(1)
+
+        val inferCap = maxInferDim.coerceIn(320, 1024)
+        val inferBmp = if (maxOf(origW, origH) > inferCap) {
+            val s = inferCap.toFloat() / maxOf(origW, origH).toFloat()
+            Bitmap.createScaledBitmap(
+                fullResOrig,
+                (origW * s).toInt().coerceAtLeast(64),
+                (origH * s).toInt().coerceAtLeast(64),
+                true
+            )
+        } else {
+            fullResOrig
+        }
+
+        val inferW = inferBmp.width
+        val inferH = inferBmp.height
+
+        // 1. Try Subject Segmentation (handles objects, animals, products AND people when Play Services module is ready)
+        var maskData: FloatArray? = null
+        var maskW = inferW
+        var maskH = inferH
+        if (subjectSegmenter != null) {
+            val subj = runSegmenterConfidence(subjectSegmenter, inferBmp)
+            if (subj != null && subj.size >= inferW * inferH && hasValidForegroundCoverage(subj)) {
+                maskData = subj
+                maskW = inferW
+                maskH = inferH
+            }
+        }
+
+        // 2. Guaranteed Instant Offline AI: Bundled ML Kit Selfie Segmentation (ZERO download wait!)
+        if (maskData == null && selfieSegmenter != null) {
+            val selfie = runBundledSelfieConfidence(selfieSegmenter, inferBmp)
+            if (selfie != null && hasValidForegroundCoverage(selfie.first)) {
+                maskData = selfie.first
+                maskW = selfie.second
+                maskH = selfie.third
+            }
+        }
+
+        if (inferBmp !== fullResOrig && !inferBmp.isRecycled) {
+            inferBmp.recycle()
+        }
+
+        val rawMask = maskData ?: return null
+        if (rawMask.size < maskW * maskH) return null
+
+        val refinedMask = refineConfidenceMatte(rawMask, maskW, maskH)
+        return compositeAlphaMatteOntoFullRes(fullResOrig, refinedMask, maskW, maskH, invertToBg)
+    }
+
+    private fun hasValidForegroundCoverage(mask: FloatArray): Boolean {
+        if (mask.isEmpty()) return false
+        var fg = 0
+        for (v in mask) {
+            if (v > 0.45f) fg++
+        }
+        val ratio = fg.toFloat() / mask.size.toFloat()
+        return ratio in 0.012f..0.988f
+    }
+
+    private suspend fun runBundledSelfieConfidence(
+        segmenter: Segmenter,
+        src: Bitmap
+    ): Triple<FloatArray, Int, Int>? = withTimeoutOrNull(8000L) {
+        suspendCancellableCoroutine { cont ->
+            try {
+                val input = InputImage.fromBitmap(src, 0)
+                segmenter.process(input)
+                    .addOnSuccessListener { mask ->
+                        val mw = mask.width
+                        val mh = mask.height
+                        val buf = mask.buffer
+                        if (mw > 0 && mh > 0 && buf != null) {
+                            buf.rewind()
+                            val count = mw * mh
+                            val arr = FloatArray(count)
+                            for (i in 0 until count) {
+                                arr[i] = buf.float.coerceIn(0f, 1f)
+                            }
+                            if (cont.isActive) cont.resume(Triple(arr, mw, mh))
+                        } else {
+                            if (cont.isActive) cont.resume(null)
+                        }
+                    }
+                    .addOnFailureListener {
+                        if (cont.isActive) cont.resume(null)
+                    }
+            } catch (_: Throwable) {
+                if (cont.isActive) cont.resume(null)
+            }
+        }
+    }
+
+    private fun compositeAlphaMatteOntoFullRes(
+        fullResOrig: Bitmap,
+        refinedMask: FloatArray,
+        maskW: Int,
+        maskH: Int,
+        invertToBg: Boolean
+    ): Bitmap {
+        val origW = fullResOrig.width.coerceAtLeast(1)
+        val origH = fullResOrig.height.coerceAtLeast(1)
+        val origPixels = IntArray(origW * origH)
+        fullResOrig.getPixels(origPixels, 0, origW, 0, 0, origW, origH)
+        val outPixels = IntArray(origW * origH)
+
+        val scaleX = (maskW - 1).coerceAtLeast(1).toFloat() / (origW - 1).coerceAtLeast(1).toFloat()
+        val scaleY = (maskH - 1).coerceAtLeast(1).toFloat() / (origH - 1).coerceAtLeast(1).toFloat()
+
+        for (y in 0 until origH) {
+            val fy = y * scaleY
+            val y0 = fy.toInt().coerceIn(0, maskH - 1)
+            val y1 = (y0 + 1).coerceAtMost(maskH - 1)
+            val wy = fy - y0
+            val rowOff = y * origW
+            val mRow0 = y0 * maskW
+            val mRow1 = y1 * maskW
+
+            for (x in 0 until origW) {
+                val fx = x * scaleX
+                val x0 = fx.toInt().coerceIn(0, maskW - 1)
+                val x1 = (x0 + 1).coerceAtMost(maskW - 1)
+                val wx = fx - x0
+
+                val m00 = refinedMask[mRow0 + x0]
+                val m10 = refinedMask[mRow0 + x1]
+                val m01 = refinedMask[mRow1 + x0]
+                val m11 = refinedMask[mRow1 + x1]
+                val top = m00 + (m10 - m00) * wx
+                val bot = m01 + (m11 - m01) * wx
+                var conf = (top + (bot - top) * wy).coerceIn(0f, 1f)
+
+                if (invertToBg) conf = 1f - conf
+
+                val aFloat = smoothstep(0.22f, 0.78f, conf)
+                val aInt = (aFloat * 255f + 0.5f).toInt().coerceIn(0, 255)
+
+                val px = origPixels[rowOff + x]
+                outPixels[rowOff + x] = when (aInt) {
+                    0 -> 0
+                    255 -> (0xFF shl 24) or (px and 0x00FFFFFF)
+                    else -> (aInt shl 24) or (px and 0x00FFFFFF)
+                }
+            }
+        }
+
+        val out = Bitmap.createBitmap(origW, origH, Bitmap.Config.ARGB_8888)
+        out.setPixels(outPixels, 0, origW, 0, 0, origW, origH)
+        return out
+    }
+
     private suspend fun segmentWithVipAlphaMatte(
         segmenter: SubjectSegmenter,
         fullResOrig: Bitmap,
@@ -368,27 +542,90 @@ object SubjectCutoutEngine {
         }
     }
 
-    private fun buildFallbackMatte(src: Bitmap, invertToBg: Boolean): Bitmap {
-        val w = src.width.coerceAtLeast(1)
-        val h = src.height.coerceAtLeast(1)
-        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val c = Canvas(out)
-        val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        maskPaint.shader = RadialGradient(
-            w * 0.5f,
-            h * 0.48f,
-            minOf(w, h) * 0.48f,
-            if (!invertToBg) intArrayOf(Color.WHITE, Color.WHITE, Color.TRANSPARENT)
-            else intArrayOf(Color.TRANSPARENT, Color.TRANSPARENT, Color.WHITE),
-            floatArrayOf(0f, 0.72f, 1f),
-            Shader.TileMode.CLAMP
-        )
-        c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), maskPaint)
-        val imgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
+    /**
+     * Real border-seeded connected background matte (ZERO fake circle!).
+     * Used only for non-human objects if Play Services Subject model isn't downloaded yet:
+     * samples the 4 borders' colors, flood-fills connected background pixels inward, and applies 3x3 matte smoothing.
+     */
+    private fun buildSmartBorderObjectMatte(src: Bitmap, invertToBg: Boolean): Bitmap {
+        val workMax = 256
+        val origW = src.width.coerceAtLeast(1)
+        val origH = src.height.coerceAtLeast(1)
+        val s = (workMax.toFloat() / maxOf(origW, origH)).coerceAtMost(1f)
+        val w = (origW * s).toInt().coerceAtLeast(32)
+        val h = (origH * s).toInt().coerceAtLeast(32)
+        val small = if (w == origW && h == origH) src else Bitmap.createScaledBitmap(src, w, h, true)
+        val px = IntArray(w * h)
+        small.getPixels(px, 0, w, 0, 0, w, h)
+        if (small !== src && !small.isRecycled) small.recycle()
+
+        // Sample border pixels to estimate mean background color
+        var rSum = 0L; var gSum = 0L; var bSum = 0L; var bCnt = 0L
+        fun accBorder(idx: Int) {
+            val c = px[idx]
+            rSum += (c shr 16) and 0xFF
+            gSum += (c shr 8) and 0xFF
+            bSum += c and 0xFF
+            bCnt++
         }
-        c.drawBitmap(src, 0f, 0f, imgPaint)
-        return out
+        for (x in 0 until w) { accBorder(x); accBorder((h - 1) * w + x) }
+        for (y in 1 until h - 1) { accBorder(y * w); accBorder(y * w + (w - 1)) }
+        val bgR = (rSum / bCnt.coerceAtLeast(1L)).toInt()
+        val bgG = (gSum / bCnt.coerceAtLeast(1L)).toInt()
+        val bgB = (bSum / bCnt.coerceAtLeast(1L)).toInt()
+
+        // Flood-fill connected background from all 4 image edges using local + global color tolerance
+        val isBg = BooleanArray(w * h)
+        val queue = IntArray(w * h)
+        var head = 0
+        var tail = 0
+        fun trySeed(idx: Int) {
+            if (!isBg[idx]) {
+                val c = px[idx]
+                val dr = ((c shr 16) and 0xFF) - bgR
+                val dg = ((c shr 8) and 0xFF) - bgG
+                val db = (c and 0xFF) - bgB
+                if (dr * dr + dg * dg + db * db < 62 * 62) {
+                    isBg[idx] = true
+                    queue[tail++] = idx
+                }
+            }
+        }
+        for (x in 0 until w) { trySeed(x); trySeed((h - 1) * w + x) }
+        for (y in 1 until h - 1) { trySeed(y * w); trySeed(y * w + (w - 1)) }
+
+        val dirs = intArrayOf(-1, 1, -w, w)
+        while (head < tail) {
+            val cur = queue[head++]
+            val cx = cur % w
+            val cy = cur / w
+            val cc = px[cur]
+            val cr = (cc shr 16) and 0xFF
+            val cg = (cc shr 8) and 0xFF
+            val cb = cc and 0xFF
+            for (d in dirs) {
+                val nx = cx + when (d) { -1 -> -1; 1 -> 1; else -> 0 }
+                val ny = cy + when (d) { -w -> -1; w -> 1; else -> 0 }
+                if (nx !in 0 until w || ny !in 0 until h) continue
+                val nIdx = ny * w + nx
+                if (isBg[nIdx]) continue
+                val nc = px[nIdx]
+                val nr = (nc shr 16) and 0xFF
+                val ng = (nc shr 8) and 0xFF
+                val nb = nc and 0xFF
+                val dLocal = (nr - cr) * (nr - cr) + (ng - cg) * (ng - cg) + (nb - cb) * (nb - cb)
+                val dGlobal = (nr - bgR) * (nr - bgR) + (ng - bgG) * (ng - bgG) + (nb - bgB) * (nb - bgB)
+                if (dLocal < 28 * 28 && dGlobal < 68 * 68) {
+                    isBg[nIdx] = true
+                    queue[tail++] = nIdx
+                }
+            }
+        }
+
+        val mask = FloatArray(w * h) { idx -> if (isBg[idx]) 0f else 1f }
+        val smooth1 = refineConfidenceMatte(mask, w, h)
+        val smooth2 = refineConfidenceMatte(smooth1, w, h)
+        return compositeAlphaMatteOntoFullRes(src, smooth2, w, h, invertToBg)
     }
 
     fun loadCachedBitmap(path: String?): Bitmap? {
@@ -431,16 +668,21 @@ object SubjectCutoutEngine {
     ): String? = withContext(Dispatchers.IO) {
         if (clip == null) return@withContext null
         val raw = extractVideoFrame(context, clip, frameMs, maxDim) ?: return@withContext null
-        val options = SubjectSegmenterOptions.Builder()
+        val subjOpts = SubjectSegmenterOptions.Builder()
             .enableForegroundConfidenceMask()
             .enableForegroundBitmap()
             .build()
-        val segmenter = try { SubjectSegmentation.getClient(options) } catch (_: Throwable) { null }
+        val subjSeg = try { SubjectSegmentation.getClient(subjOpts) } catch (_: Throwable) { null }
+        val selfieOpts = SelfieSegmenterOptions.Builder()
+            .setDetectorMode(SelfieSegmenterOptions.SINGLE_IMAGE_MODE)
+            .build()
+        val selfieSeg = try { Segmentation.getClient(selfieOpts) } catch (_: Throwable) { null }
         val cutout = try {
-            if (segmenter != null) segmentWithVipAlphaMatte(segmenter, raw, invertToBg = false) else null
+            segmentWithDualAiMatte(subjSeg, selfieSeg, raw, invertToBg = false, maxInferDim = 1024)
         } finally {
-            try { segmenter?.close() } catch (_: Exception) {}
-        } ?: buildFallbackMatte(raw, invertToBg = false)
+            try { subjSeg?.close() } catch (_: Exception) {}
+            try { selfieSeg?.close() } catch (_: Exception) {}
+        } ?: buildSmartBorderObjectMatte(raw, invertToBg = false)
         if (cutout !== raw && !raw.isRecycled) raw.recycle()
         saveBitmapToCache(context, cutout, "cutout_${cacheTag}_${frameMs}.png", isPng = true)
     }
@@ -508,6 +750,16 @@ object SubjectCutoutEngine {
         } catch (_: Throwable) {
             bmp
         }
+    }
+
+    suspend fun extractFramePreviewBitmap(
+        context: Context,
+        clip: VideoClipItem?,
+        frameMs: Long,
+        maxDim: Int = 480
+    ): Bitmap? = withContext(Dispatchers.IO) {
+        if (clip == null) return@withContext null
+        extractVideoFrame(context, clip, frameMs, maxDim)
     }
 
     private fun extractVideoFrame(
