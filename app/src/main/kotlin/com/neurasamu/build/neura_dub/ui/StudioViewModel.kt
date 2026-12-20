@@ -1,4 +1,5 @@
 package com.neurasamu.build.neura_dub.ui
+import kotlin.math.roundToLong
 
 import com.neurasamu.build.neura_dub.media.VideoStabilizerEngine
 
