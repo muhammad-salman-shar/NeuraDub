@@ -36,6 +36,7 @@ import android.provider.MediaStore
 import android.view.Surface
 import com.neurasamu.build.neura_dub.audio.StudioDspEngine
 import com.neurasamu.build.neura_dub.model.EditSnapshot
+import com.neurasamu.build.neura_dub.model.VideoClipItem
 import com.neurasamu.build.neura_dub.model.ExportFormat
 import com.neurasamu.build.neura_dub.model.ExportResult
 import com.neurasamu.build.neura_dub.model.ExportSettings
