@@ -1471,6 +1471,7 @@ private fun CurtainTrimFilmstripClipBox(
 
     // True InShot Magnetic Ripple width: uses the exact same pure visibleTimeMsToPxFloat equation as ruler & track!
     val visMs = clip.visibleDurationMs()
+    val visibleSec = (visMs / 1000f).coerceAtLeast(InShotTimelineConstants.MIN_CLIP_DURATION_SEC)
     val clipDensity = LocalDensity.current
     val visibleWindowWidthDp = with(clipDensity) {
         TimelineCoordinateEngine.visibleTimeMsToPxFloat(visMs, pxPerSec, visMs).toDp()
