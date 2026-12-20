@@ -201,15 +201,21 @@ fun InShotCenterTimeline(
     val scrollState = rememberScrollState()
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    // Dynamic InShot-style zoom scale (0.20x full overview .. 6.0x millisecond precision!)
+    // Dynamic InShot-style zoom scale with automatic Compose layout-constraint safety guard (safe even for 22,000s+ photos!)
+    val totalDurationSec = (totalDurationMs / 1000f).coerceAtLeast(0.1f)
+    val maxSafePxPerSecDp = remember(totalDurationSec, density) {
+        val maxSafeStripPx = 160_000f // Safely below Compose's 262,142px Constraints limit
+        val maxPxPerSec = (maxSafeStripPx / totalDurationSec).coerceAtLeast(0.05f)
+        (maxPxPerSec / density.density.coerceAtLeast(1f)).coerceAtLeast(0.02f)
+    }
     var timelineZoomScale by remember { mutableFloatStateOf(1.0f) }
     var isPinchZooming by remember { mutableStateOf(false) }
     var pinchAnchorTimeMs by remember { mutableLongStateOf(-1L) }
     val activePxPerSecDp = (InShotTimelineConstants.PX_PER_SECOND_DP * timelineZoomScale)
+        .coerceIn(0.02f, maxSafePxPerSecDp)
     val pxPerSecDp = activePxPerSecDp.dp
-    val pxPerSec = with(density) { pxPerSecDp.toPx() }.coerceAtLeast(1f)
+    val pxPerSec = with(density) { pxPerSecDp.toPx() }.coerceAtLeast(0.05f)
     val latestPxPerSec by rememberUpdatedState(pxPerSec)
-    val totalDurationSec = (totalDurationMs / 1000f).coerceAtLeast(0.1f)
 
     // Measured geometry (never assumed!)
     var viewportWidthPx by remember { mutableFloatStateOf(0f) }
@@ -1760,11 +1766,17 @@ private fun InShotTimeRuler(
     }
     val maxSec = ceil(totalDurationSec.toDouble()).toInt().coerceAtLeast(1)
     val labelStepSec = when {
+        pxPerSecDp < 0.15f -> 1800
+        pxPerSecDp < 0.45f -> 600
+        pxPerSecDp < 1.2f -> 300
+        pxPerSecDp < 3.0f -> 120
+        pxPerSecDp < 7.0f -> 30
         pxPerSecDp < 18f -> 10
         pxPerSecDp < 32f -> 5
         pxPerSecDp < 110f -> 2
         else -> 1
     }
+    val iterStepSec = if (pxPerSecDp < 22f) labelStepSec else 1
     val subDivisions = when {
         pxPerSecDp >= 240f -> 10 // 100ms precision ticks!
         pxPerSecDp >= 130f -> 2  // 500ms ticks
@@ -1782,7 +1794,8 @@ private fun InShotTimeRuler(
         val dotR = 1.4.dp.toPx()
         drawIntoCanvas { canvas ->
             val native = canvas.nativeCanvas
-            for (sec in 0..maxSec) {
+            var sec = 0
+            while (sec <= maxSec) {
                 val x = sec * pxPerSec
                 if (x > size.width + 64f) break
                 if (sec % labelStepSec == 0) {
@@ -1798,6 +1811,7 @@ private fun InShotTimeRuler(
                         native.drawLine(sx, size.height - tickH, sx, size.height - 1f, subTickPaint)
                     }
                 }
+                sec += iterStepSec
             }
         }
     }

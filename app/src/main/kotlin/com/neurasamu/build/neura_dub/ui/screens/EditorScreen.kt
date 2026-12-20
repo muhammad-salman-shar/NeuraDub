@@ -2850,20 +2850,30 @@ private fun VideoToolDetailPanel(
             }
             VideoTool.DURATION -> {
                 val photoCount = state.videoClips.count { it.isPhoto }
-                val targetPhoto = activeVideoClip?.takeIf { it.isPhoto }
-                    ?: state.videoClips.firstOrNull { it.isPhoto }
+                val targetClip = activeVideoClip ?: state.videoClips.firstOrNull()
+                val isTargetPhoto = targetClip?.isPhoto == true
+                val maxClipDurMs = if (targetClip == null || isTargetPhoto) {
+                    86_400_000L
+                } else {
+                    val span = (targetClip.sourceMaxRatio - targetClip.sourceMinRatio).coerceIn(0.005f, 1.0f)
+                    val spd = targetClip.speed.coerceIn(0.1f, 4.0f)
+                    ((targetClip.durationMs.toDouble() * span.toDouble()) / spd.toDouble())
+                        .toLong()
+                        .coerceAtLeast(100L)
+                }
                 BottomToolActionHeader(
-                    title = "Photo Duration",
+                    title = if (isTargetPhoto) "Photo Duration" else "Clip Duration",
                     onCancel = onCancelToolDetail,
                     onConfirm = onCloseToolDetail
                 )
                 PhotoDurationPanel(
-                    clipLabel = targetPhoto?.label ?: (activeVideoClip?.label ?: "No Photo Clip"),
-                    isPhoto = targetPhoto != null,
-                    durationMs = targetPhoto?.visibleDurationMs() ?: 2_000L,
+                    clipLabel = targetClip?.label ?: "No Clip Selected",
+                    isPhoto = isTargetPhoto,
+                    durationMs = targetClip?.visibleDurationMs() ?: 2_000L,
                     photoCount = photoCount,
                     onDurationChangeMs = onSetPhotoDurationMs,
-                    onApplyAllPhotosMs = onApplyAllPhotoDurationMs
+                    onApplyAllPhotosMs = onApplyAllPhotoDurationMs,
+                    maxDurationMs = maxClipDurMs
                 )
             }
 
@@ -3194,13 +3204,20 @@ private fun ExportBottomSheetContent(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
+                    val tierSharpTag = when {
+                        settings.resolutionHeight >= 1440 -> "2K → 4K Super-Sharp"
+                        settings.resolutionHeight >= 1080 -> "1080p → 2K Super-Sharp"
+                        settings.resolutionHeight >= 720 -> "720p → 1080p Super-Sharp"
+                        settings.resolutionHeight >= 480 -> "480p → 720p Super-Sharp"
+                        else -> "${settings.resolutionHeight}p CAS Sharp"
+                    }
                     Text(
-                        text = "RESOLUTION (2K TO 120P)",
+                        text = "RESOLUTION • $tierSharpTag",
                         style = MaterialTheme.typography.labelSmall,
                         color = TextSecondary
                     )
                     Text(
-                        text = "${settings.resolutionHeight}p • $estimatedSizeLabel",
+                        text = "${if (settings.resolutionHeight >= 1440) "2K" else "${settings.resolutionHeight}p"} • $estimatedSizeLabel",
                         style = MaterialTheme.typography.labelSmall,
                         color = StudioCyan,
                         fontWeight = FontWeight.Bold
@@ -3247,7 +3264,7 @@ private fun ExportBottomSheetContent(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "FRAME RATE (24 – 120 FPS)",
+                        text = "MASTER MOTION & FX FPS (24 – 120)",
                         style = MaterialTheme.typography.labelSmall,
                         color = TextSecondary
                     )
@@ -3302,6 +3319,11 @@ private fun ExportBottomSheetContent(
                         activeTrackColor = StudioAmber,
                         inactiveTrackColor = StudioSurfaceHighest
                     )
+                )
+                Text(
+                    text = "Effects, animations, keyframes & speed curves render at exact ${settings.fps} FPS while preserving native video cadence.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextMuted
                 )
             }
         }

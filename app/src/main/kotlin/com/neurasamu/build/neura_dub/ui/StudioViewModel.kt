@@ -3152,7 +3152,7 @@ class StudioViewModel @Inject constructor(
 
     fun liveResizePhotoClip(clipId: String, newDurationMs: Long) {
         val current = _activeProject.value ?: return
-        val clamped = newDurationMs.coerceIn(100L, 120_000L)
+        val clamped = newDurationMs.coerceIn(100L, 86_400_000L)
         val clips = current.effectiveVideoClips()
         var changed = false
         val updated = clips.map { c ->
@@ -3186,36 +3186,79 @@ class StudioViewModel @Inject constructor(
 
     fun setPhotoClipDuration(durationMs: Long) {
         val current = _activeProject.value ?: return
-        val clamped = durationMs.coerceIn(100L, 120_000L)
         val clips = current.effectiveVideoClips()
+        if (clips.isEmpty()) return
+
         val selected = clips.find { it.id == _selectedVideoClipId.value }
-        val targetClip = when {
-            selected != null && (selected.isPhoto || isPhotoSource(selected.uriString?.let { Uri.parse(it) }, selected.label)) -> selected
-            else -> {
-                // Fallback to photo under current playhead, or first photo on timeline
-                val playhead = _currentTimeMs.value
-                var acc = 0L
-                var underHead: VideoClipItem? = null
-                for (c in clips) {
-                    val vis = c.visibleDurationMs()
-                    if (playhead in acc..(acc + vis) && (c.isPhoto || isPhotoSource(c.uriString?.let { Uri.parse(it) }, c.label))) {
-                        underHead = c
-                        break
-                    }
-                    acc += vis
+        val targetClip = selected ?: run {
+            val playhead = _currentTimeMs.value
+            var acc = 0L
+            var underHead: VideoClipItem? = null
+            for (c in clips) {
+                val vis = c.visibleDurationMs()
+                if (playhead in acc..(acc + vis)) {
+                    underHead = c
+                    break
                 }
-                underHead ?: clips.firstOrNull { it.isPhoto || isPhotoSource(it.uriString?.let { u -> Uri.parse(u) }, it.label) }
+                acc += vis
             }
+            underHead ?: clips.firstOrNull()
         } ?: return
 
         _selectedVideoClipId.value = targetClip.id
         _isVideoClipSelected.value = true
-        liveResizePhotoClip(targetClip.id, clamped)
+
+        val treatAsPhoto = targetClip.isPhoto || isPhotoSource(targetClip.uriString?.let { Uri.parse(it) }, targetClip.label)
+        if (treatAsPhoto) {
+            liveResizePhotoClip(targetClip.id, durationMs.coerceIn(100L, 86_400_000L))
+            return
+        }
+
+        // Video clip non-destructive duration control:
+        // Can trim down to 0.1s AND expand/restore all the way back to full available clip source length (e.g. 27s -> 22s -> 25s -> 27s)!
+        val maxSpan = (targetClip.sourceMaxRatio - targetClip.sourceMinRatio).coerceIn(0.005f, 1.0f)
+        val spd = targetClip.speed.coerceIn(0.1f, 4.0f)
+        val srcDurMs = targetClip.durationMs.coerceAtLeast(100L)
+        val maxAvailableMs = ((srcDurMs.toDouble() * maxSpan.toDouble()) / spd.toDouble())
+            .roundToLong()
+            .coerceAtLeast(100L)
+        val clampedVideoMs = durationMs.coerceIn(100L, maxAvailableMs)
+        val desiredSpanRatio = ((clampedVideoMs.toDouble() * spd.toDouble()) / srcDurMs.toDouble())
+            .toFloat()
+            .coerceIn(0.005f, maxSpan)
+
+        var newStart = targetClip.trimStartRatio.coerceIn(targetClip.sourceMinRatio, targetClip.sourceMaxRatio)
+        var newEnd = newStart + desiredSpanRatio
+        if (newEnd > targetClip.sourceMaxRatio) {
+            newEnd = targetClip.sourceMaxRatio
+            newStart = (newEnd - desiredSpanRatio).coerceAtLeast(targetClip.sourceMinRatio)
+        }
+
+        val updated = clips.map { c ->
+            if (c.id == targetClip.id) {
+                c.copy(
+                    trimStartRatio = newStart.coerceIn(c.sourceMinRatio, c.sourceMaxRatio),
+                    trimEndRatio = newEnd.coerceIn(c.sourceMinRatio, c.sourceMaxRatio)
+                )
+            } else c
+        }
+        val newTotalDur = updated.sumOf { it.visibleDurationMs() }.coerceAtLeast(100L)
+        val updatedProj = current.copy(
+            durationMs = newTotalDur,
+            editState = current.editState.copy(videoClips = updated),
+            updatedAt = System.currentTimeMillis()
+        )
+        _activeProject.value = updatedProj
+        if (_currentTimeMs.value > newTotalDur) {
+            _currentTimeMs.value = newTotalDur
+        }
+        scheduleDebouncedDraftSave(updatedProj)
+        scheduleAudioCacheRebuild(updatedProj)
     }
 
     fun applyDurationToAllPhotos(durationMs: Long) {
         val current = _activeProject.value ?: return
-        val clamped = durationMs.coerceIn(100L, 120_000L)
+        val clamped = durationMs.coerceIn(100L, 86_400_000L)
         val clips = current.effectiveVideoClips()
         var photoCount = 0
         val updated = clips.map { c ->
