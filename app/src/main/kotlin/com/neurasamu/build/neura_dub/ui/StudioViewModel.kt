@@ -1148,21 +1148,19 @@ class StudioViewModel @Inject constructor(
 
     fun pausePlayback() {
         val wasPlaying = _isPlaying.value
+        // Lock playing=false FIRST so no stray Choreographer frame can advance playhead after Pause!
+        if (wasPlaying) {
+            _isPlaying.value = false
+        }
         val current = _activeProject.value
         val totalDur = current?.effectiveTotalDurationMs() ?: Long.MAX_VALUE
-        val exactStoppedMs = if (wasPlaying && masterAudioEngine.isPlaying()) {
-            masterAudioEngine.currentClockTimeMs().coerceIn(0L, totalDur)
-        } else {
-            _currentTimeMs.value.coerceIn(0L, totalDur)
-        }
+        // Freeze on the exact displayed playhead ms (eliminates 0.03s-0.05s forward jump on Pause!)
+        val exactStoppedMs = _currentTimeMs.value.coerceIn(0L, totalDur)
         audioOnlyClockJob?.cancel()
         audioOnlyClockJob = null
         masterAudioEngine.pause()
         masterAudioEngine.syncPositionMs(exactStoppedMs)
         _currentTimeMs.value = exactStoppedMs
-        if (wasPlaying) {
-            _isPlaying.value = false
-        }
         if (current != null) {
             val clips = current.effectiveVideoClips()
             val (clipIdx, targetClip, localMs) = resolveGlobalTimeMsToClip(clips, exactStoppedMs)
@@ -1473,35 +1471,41 @@ class StudioViewModel @Inject constructor(
         updateEdit { it.copy(videoClips = updatedClips) }
     }
 
+    private fun resolveCanvasTargetClipId(current: StudioProject): String? {
+        val clips = current.effectiveVideoClips()
+        return _selectedVideoClipId.value
+            ?: clips.getOrNull(_activeClipIndex.value)?.id
+            ?: clips.firstOrNull()?.id
+    }
+
     fun selectCanvasPreset(presetId: String, aspectRatioLabel: String) {
-        updateEdit(rebuildAudio = false) {
-            if (presetId == "fit") {
-                it.copy(
-                    canvasPresetId = "fit",
-                    aspectRatio = "Fit",
-                    canvasFitMode = "fit",
-                    canvasPanX = 0f,
-                    canvasPanY = 0f,
-                    canvasZoom = 1.0f
-                )
-            } else {
-                it.copy(
-                    canvasPresetId = presetId,
-                    aspectRatio = aspectRatioLabel,
-                    canvasPanX = 0f,
-                    canvasPanY = 0f
-                )
+        val current = _activeProject.value ?: return
+        val targetId = resolveCanvasTargetClipId(current)
+        updateEdit(rebuildAudio = false) { old ->
+            val clips = current.effectiveVideoClips().map { c ->
+                if (c.id == targetId) {
+                    c.copy(canvasFitMode = "fit", canvasZoom = 1.0f, canvasPanX = 0f, canvasPanY = 0f)
+                } else c
             }
+            old.copy(
+                videoClips = clips,
+                canvasPresetId = presetId,
+                aspectRatio = if (presetId == "fit") "Fit" else aspectRatioLabel,
+                canvasFitMode = "fit"
+            )
         }
     }
 
     fun updateCanvasTransform(zoom: Float, panX: Float, panY: Float) {
         val current = _activeProject.value ?: return
-        val clampedZoom = zoom.coerceIn(0.25f, 4.0f)
-        val clampedPanX = panX.coerceIn(-1.2f, 1.2f)
-        val clampedPanY = panY.coerceIn(-1.2f, 1.2f)
+        val clampedZoom = zoom.coerceIn(0.5f, 3.0f)
+        val clampedPanX = panX.coerceIn(-1.5f, 1.5f)
+        val clampedPanY = panY.coerceIn(-1.5f, 1.5f)
         val old = current.editState
-        if (old.canvasZoom == clampedZoom && old.canvasPanX == clampedPanX && old.canvasPanY == clampedPanY) return
+        val targetId = resolveCanvasTargetClipId(current)
+        val clips = current.effectiveVideoClips()
+        val target = clips.find { it.id == targetId }
+        if (target != null && target.canvasZoom == clampedZoom && target.canvasPanX == clampedPanX && target.canvasPanY == clampedPanY) return
 
         val now = System.currentTimeMillis()
         if (now - lastGestureUndoMs > 750L) {
@@ -1510,12 +1514,13 @@ class StudioViewModel @Inject constructor(
             lastGestureUndoMs = now
         }
 
+        val updatedClips = clips.map { c ->
+            if (c.id == targetId) {
+                c.copy(canvasZoom = clampedZoom, canvasPanX = clampedPanX, canvasPanY = clampedPanY)
+            } else c
+        }
         val updated = current.copy(
-            editState = old.copy(
-                canvasZoom = clampedZoom,
-                canvasPanX = clampedPanX,
-                canvasPanY = clampedPanY
-            ),
+            editState = old.copy(videoClips = updatedClips),
             updatedAt = now
         )
         _activeProject.value = updated
@@ -1524,16 +1529,21 @@ class StudioViewModel @Inject constructor(
 
     fun setCanvasZoom(zoom: Float) {
         val current = _activeProject.value ?: return
-        updateCanvasTransform(zoom, current.editState.canvasPanX, current.editState.canvasPanY)
+        val targetId = resolveCanvasTargetClipId(current)
+        val target = current.effectiveVideoClips().find { it.id == targetId }
+        updateCanvasTransform(zoom, target?.canvasPanX ?: 0f, target?.canvasPanY ?: 0f)
     }
 
     fun resetCanvasFraming() {
-        updateEdit(rebuildAudio = false) {
-            it.copy(
-                canvasZoom = 1.0f,
-                canvasPanX = 0f,
-                canvasPanY = 0f
-            )
+        val current = _activeProject.value ?: return
+        val targetId = resolveCanvasTargetClipId(current)
+        updateEdit(rebuildAudio = false) { old ->
+            val updatedClips = current.effectiveVideoClips().map { c ->
+                if (c.id == targetId) {
+                    c.copy(canvasZoom = 1.0f, canvasPanX = 0f, canvasPanY = 0f, canvasFitMode = "fit")
+                } else c
+            }
+            old.copy(videoClips = updatedClips)
         }
     }
 
@@ -2437,6 +2447,7 @@ class StudioViewModel @Inject constructor(
             audioOnlyClockJob?.cancel()
             audioOnlyClockJob = viewModelScope.launch {
                 while (_isPlaying.value && _activeProject.value != null) {
+                    if (!_isPlaying.value) break
                     _currentTimeMs.value = masterAudioEngine.currentClockTimeMs()
                     delay(16L)
                 }
@@ -2445,6 +2456,8 @@ class StudioViewModel @Inject constructor(
     }
 
     fun onFrameTimeUpdate(globalTimeMs: Long) {
+        // Strict guard: never let a queued VSync frame overwrite playhead after Pause!
+        if (!_isPlaying.value) return
         _currentTimeMs.value = globalTimeMs.coerceAtLeast(0L)
     }
 

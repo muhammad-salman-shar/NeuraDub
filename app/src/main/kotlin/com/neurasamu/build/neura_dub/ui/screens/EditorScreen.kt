@@ -663,6 +663,12 @@ fun EditorScreen(
                     state = project.editState,
                     sourceWidth = cropClipW,
                     sourceHeight = cropClipH,
+                    onRotate90 = {
+                        onUpdateEdit { s -> s.copy(rotationDeg = (s.rotationDeg + 90) % 360) }
+                    },
+                    onFlipHorizontal = {
+                        onUpdateEdit { s -> s.copy(flipHorizontal = !s.flipHorizontal) }
+                    },
                     onSelectAspectPreset = { presetId ->
                         onUpdateEdit { s ->
                             if (presetId == "free") {
@@ -1817,6 +1823,18 @@ private fun StudioStagePreview(
 
         // Phase 1 rule: NEVER show a blocking "Preparing video" overlay — original plays immediately & swaps silently!
 
+        if (isCanvasToolActive && !isAudioOnly) {
+            Text(
+                text = "Pinch to zoom in.",
+                color = Color.White.copy(alpha = 0.92f),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 10.dp)
+            )
+        }
+
         if (perfTelemetry.overlayVisible) {
             StudioPerfOverlay(
                 perf = perfTelemetry,
@@ -2728,32 +2746,101 @@ private fun VideoToolDetailPanel(
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         when (tool) {
             VideoTool.CANVAS -> {
-                val nativeText = if (activeVideoClip != null && activeVideoClip.height > 0) {
-                    "${activeVideoClip.width}x${activeVideoClip.height}"
-                } else {
-                    "Auto"
+                val targetClip = activeVideoClip ?: state.videoClips.firstOrNull()
+                val targetClipId = targetClip?.id
+                val clipRatio = targetClip?.nativeAspectRatio() ?: (16f / 9f)
+                val canvasRatio = when (state.canvasPresetId) {
+                    "1_1" -> 1f
+                    "4_5" -> 4f / 5f
+                    "9_16", "tiktok_9_16" -> 9f / 16f
+                    "16_9" -> 16f / 9f
+                    "3_4" -> 3f / 4f
+                    "4_3" -> 4f / 3f
+                    "2_3" -> 2f / 3f
+                    "3_2" -> 3f / 2f
+                    "235_1" -> 2.35f
+                    "2_1" -> 2f
+                    "1_2" -> 0.5f
+                    else -> clipRatio
+                }.coerceIn(0.15f, 4.0f)
+
+                fun updateTargetClipFraming(transform: (VideoClipItem) -> VideoClipItem) {
+                    onUpdateEdit { s ->
+                        val updated = s.videoClips.map { c ->
+                            if (c.id == targetClipId) transform(c) else c
+                        }
+                        s.copy(videoClips = updated)
+                    }
                 }
-                BottomToolActionHeader(
-                    title = "Canvas & Aspect",
-                    onCancel = onCancelToolDetail,
-                    onConfirm = onCloseToolDetail
-                )
+
                 CanvasToolPanel(
                     state = state,
-                    nativeRatioText = nativeText,
+                    activeClipZoom = targetClip?.canvasZoom ?: 1.0f,
+                    activeClipFitMode = targetClip?.canvasFitMode ?: "fit",
+                    clipAspectRatio = clipRatio,
+                    canvasAspectRatio = canvasRatio,
                     onSelectPreset = onSelectCanvasPreset,
                     onSetZoom = onSetCanvasZoom,
-                    onResetFraming = onResetCanvasFraming,
-                    onRotate90 = {
-                        onUpdateEdit { s -> s.copy(rotationDeg = (s.rotationDeg + 90) % 360) }
-                    },
-                    onToggleCropFit = {
-                        onUpdateEdit { s ->
-                            val nextMode = if (s.canvasFitMode == "fit") "crop" else "fit"
-                            s.copy(canvasFitMode = nextMode)
+                    onAlignStartOrTop = {
+                        updateTargetClipFraming { c ->
+                            val z = c.canvasZoom.coerceIn(0.5f, 3.0f)
+                            val isVert = clipRatio > canvasRatio + 0.015f
+                            if (isVert) {
+                                val drawnH = (canvasRatio / clipRatio) * z
+                                val shift = if (drawnH <= 1f) -((1f - drawnH) * 0.5f) else ((drawnH - 1f) * 0.5f)
+                                c.copy(canvasPanY = shift.coerceIn(-1.5f, 1.5f))
+                            } else {
+                                val drawnW = (clipRatio / canvasRatio).coerceAtMost(1f) * z
+                                val shift = if (drawnW <= 1f) -((1f - drawnW) * 0.5f) else ((drawnW - 1f) * 0.5f)
+                                c.copy(canvasPanX = shift.coerceIn(-1.5f, 1.5f))
+                            }
                         }
                     },
-                    onOpenCropBox = onOpenCropTool,
+                    onAlignEndOrBottom = {
+                        updateTargetClipFraming { c ->
+                            val z = c.canvasZoom.coerceIn(0.5f, 3.0f)
+                            val isVert = clipRatio > canvasRatio + 0.015f
+                            if (isVert) {
+                                val drawnH = (canvasRatio / clipRatio) * z
+                                val shift = if (drawnH <= 1f) ((1f - drawnH) * 0.5f) else -((drawnH - 1f) * 0.5f)
+                                c.copy(canvasPanY = shift.coerceIn(-1.5f, 1.5f))
+                            } else {
+                                val drawnW = (clipRatio / canvasRatio).coerceAtMost(1f) * z
+                                val shift = if (drawnW <= 1f) ((1f - drawnW) * 0.5f) else -((drawnW - 1f) * 0.5f)
+                                c.copy(canvasPanX = shift.coerceIn(-1.5f, 1.5f))
+                            }
+                        }
+                    },
+                    onToggleFitFill = {
+                        updateTargetClipFraming { c ->
+                            val currentlyFilled = c.canvasFitMode != "fit" || c.canvasZoom > 1.04f
+                            if (currentlyFilled) {
+                                c.copy(canvasFitMode = "fit", canvasZoom = 1.0f, canvasPanX = 0f, canvasPanY = 0f)
+                            } else {
+                                val fillRatio = maxOf(canvasRatio / clipRatio, clipRatio / canvasRatio)
+                                val targetZ = if (fillRatio > 1.03f) fillRatio.coerceIn(1.0f, 3.0f) else 1.35f
+                                c.copy(canvasFitMode = "fit", canvasZoom = targetZ, canvasPanX = 0f, canvasPanY = 0f)
+                            }
+                        }
+                    },
+                    onApplyAllClips = {
+                        val srcZoom = targetClip?.canvasZoom ?: 1.0f
+                        val srcPanX = targetClip?.canvasPanX ?: 0f
+                        val srcPanY = targetClip?.canvasPanY ?: 0f
+                        val srcFit = targetClip?.canvasFitMode ?: "fit"
+                        onUpdateEdit { s ->
+                            s.copy(
+                                videoClips = s.videoClips.map { c ->
+                                    c.copy(
+                                        canvasZoom = srcZoom,
+                                        canvasPanX = srcPanX,
+                                        canvasPanY = srcPanY,
+                                        canvasFitMode = srcFit
+                                    )
+                                }
+                            )
+                        }
+                    },
                     onConfirmDone = onCloseToolDetail
                 )
             }

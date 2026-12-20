@@ -1,5 +1,6 @@
 package com.neurasamu.build.neura_dub.ui.components
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -8,7 +9,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -16,339 +16,458 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.neurasamu.build.neura_dub.model.EditSnapshot
-import com.neurasamu.build.neura_dub.ui.theme.StudioBg
-import com.neurasamu.build.neura_dub.ui.theme.StudioBorder
-import com.neurasamu.build.neura_dub.ui.theme.StudioCyan
-import com.neurasamu.build.neura_dub.ui.theme.StudioSurfaceElevated
-import com.neurasamu.build.neura_dub.ui.theme.StudioSurfaceHighest
-import com.neurasamu.build.neura_dub.ui.theme.TextPrimary
-import com.neurasamu.build.neura_dub.ui.theme.TextSecondary
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private data class CanvasRatioOption(
+private enum class CanvasCardBadge {
+    FIT, INSTAGRAM, REELS, YOUTUBE, TIKTOK, CINEMA, NONE
+}
+
+private data class InShotCanvasRatioCard(
     val id: String,
     val label: String,
-    val tag: String,
-    val boxW: Int,
-    val boxH: Int
+    val cardW: Int,
+    val cardH: Int,
+    val badge: CanvasCardBadge = CanvasCardBadge.NONE
 )
 
-private val InShotCanvasOptions = listOf(
-    CanvasRatioOption("fit", "Original", "FIT", 22, 18),
-    CanvasRatioOption("1_1", "1:1", "IG", 20, 20),
-    CanvasRatioOption("4_5", "4:5", "IG", 18, 22),
-    CanvasRatioOption("9_16", "9:16", "REEL", 14, 24),
-    CanvasRatioOption("16_9", "16:9", "YT", 24, 14),
-    CanvasRatioOption("tiktok_9_16", "9:16", "TT", 14, 24),
-    CanvasRatioOption("3_4", "3:4", "", 17, 22),
-    CanvasRatioOption("4_3", "4:3", "", 22, 17),
-    CanvasRatioOption("2_3", "2:3", "", 16, 23),
-    CanvasRatioOption("3_2", "3:2", "", 23, 16),
-    CanvasRatioOption("235_1", "2.35:1", "CINE", 26, 12),
-    CanvasRatioOption("2_1", "2:1", "", 24, 13),
-    CanvasRatioOption("1_2", "1:2", "", 13, 24)
+private val INSHOT_CANVAS_CARDS = listOf(
+    InShotCanvasRatioCard("fit", "Fit", 48, 52, CanvasCardBadge.FIT),
+    InShotCanvasRatioCard("1_1", "1:1", 48, 48, CanvasCardBadge.INSTAGRAM),
+    InShotCanvasRatioCard("4_5", "4:5", 44, 54, CanvasCardBadge.INSTAGRAM),
+    InShotCanvasRatioCard("9_16", "9:16", 38, 62, CanvasCardBadge.REELS),
+    InShotCanvasRatioCard("16_9", "16:9", 58, 34, CanvasCardBadge.YOUTUBE),
+    InShotCanvasRatioCard("tiktok_9_16", "9:16", 38, 62, CanvasCardBadge.TIKTOK),
+    InShotCanvasRatioCard("3_4", "3:4", 44, 54, CanvasCardBadge.NONE),
+    InShotCanvasRatioCard("4_3", "4:3", 52, 40, CanvasCardBadge.NONE),
+    InShotCanvasRatioCard("2_3", "2:3", 40, 58, CanvasCardBadge.NONE),
+    InShotCanvasRatioCard("3_2", "3:2", 54, 38, CanvasCardBadge.NONE),
+    InShotCanvasRatioCard("235_1", "2.35:1", 62, 32, CanvasCardBadge.CINEMA),
+    InShotCanvasRatioCard("2_1", "2:1", 58, 34, CanvasCardBadge.NONE),
+    InShotCanvasRatioCard("1_2", "1:2", 34, 64, CanvasCardBadge.NONE)
 )
+
+/**
+ * Maps InShot slider [-50..+100] <-> clip zoom [0.50f..3.00f] with 0 == exact Fit (1.0f).
+ */
+fun inShotSliderToZoom(sliderVal: Float): Float {
+    val s = sliderVal.coerceIn(-50f, 100f)
+    return if (s <= 0f) {
+        (1.0f + (s / 50f) * 0.5f).coerceIn(0.5f, 1.0f)
+    } else {
+        (1.0f + (s / 100f) * 2.0f).coerceIn(1.0f, 3.0f)
+    }
+}
+
+fun zoomToInShotSlider(zoom: Float): Float {
+    val z = zoom.coerceIn(0.5f, 3.0f)
+    return if (z <= 1.0f) {
+        ((z - 1.0f) / 0.5f) * 50f
+    } else {
+        ((z - 1.0f) / 2.0f) * 100f
+    }
+}
 
 @Composable
 fun CanvasToolPanel(
     state: EditSnapshot,
-    nativeRatioText: String,
+    activeClipZoom: Float,
+    activeClipFitMode: String,
+    clipAspectRatio: Float,
+    canvasAspectRatio: Float,
     onSelectPreset: (String, String) -> Unit,
     onSetZoom: (Float) -> Unit,
-    onResetFraming: () -> Unit,
-    onRotate90: () -> Unit = {},
-    onToggleCropFit: () -> Unit = {},
-    onOpenCropBox: () -> Unit = {},
+    onAlignStartOrTop: () -> Unit,
+    onAlignEndOrBottom: () -> Unit,
+    onToggleFitFill: () -> Unit,
+    onApplyAllClips: () -> Unit,
     onConfirmDone: () -> Unit
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val isVerticalSlack = clipAspectRatio > canvasAspectRatio + 0.015f
+    val sliderValue = zoomToInShotSlider(activeClipZoom)
+    val sliderInt = sliderValue.roundToInt()
+    val isFilledNow = activeClipFitMode != "fit" || activeClipZoom > 1.04f
+    var appliedAllFlash by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color(0xFF161618))
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        // 1. Exact InShot Header: [✓✓ Apply All]   [Canvas + numeric readout]   [✓ Done (selected clip)]
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = "Canvas",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = TextPrimary,
-                    fontWeight = FontWeight.Bold
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable {
+                        appliedAllFlash = true
+                        onApplyAllClips()
+                    }
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                DoubleCheckIcon(
+                    tint = if (appliedAllFlash) Color(0xFF4ADE80) else Color.White,
+                    modifier = Modifier.size(22.dp)
                 )
-                Spacer(modifier = Modifier.width(8.dp))
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(StudioCyan.copy(alpha = 0.14f))
-                        .padding(horizontal = 7.dp, vertical = 2.dp)
-                ) {
+            }
+
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = if (appliedAllFlash) "Applied to All" else "Canvas",
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                if (sliderInt != 0) {
                     Text(
-                        text = if (state.canvasPresetId == "fit") {
-                            "Original ($nativeRatioText)"
-                        } else {
-                            "${state.aspectRatio} • ${(state.canvasZoom * 100).roundToInt()}%"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = StudioCyan,
-                        fontSize = 10.sp
+                        text = if (sliderInt > 0) "+$sliderInt" else "$sliderInt",
+                        color = Color(0xFFCCCCCC),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium
                     )
                 }
             }
 
-            Surface(
+            Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
-                    .clickable(onClick = onOpenCropBox),
-                shape = RoundedCornerShape(8.dp),
-                color = StudioSurfaceElevated,
-                border = androidx.compose.foundation.BorderStroke(1.dp, StudioCyan.copy(alpha = 0.6f))
+                    .clickable(onClick = onConfirmDone)
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                contentAlignment = Alignment.Center
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = StudioIcons.CropFrame,
-                        contentDescription = "Open Crop Box",
-                        tint = StudioCyan,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text(
-                        text = "Crop Box",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = StudioCyan,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 11.sp
-                    )
-                }
+                SingleCheckIcon(
+                    tint = Color.White,
+                    modifier = Modifier.size(22.dp)
+                )
             }
         }
 
+        // 2. Exact InShot Controls Row: [|< >| or ↑ ↓]  [====o==== Zoom Slider -50..+100]  [Fit/Fill Icon]
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Surface(
+            Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable { onSetZoom((state.canvasZoom - 0.15f).coerceIn(0.25f, 4.0f)) },
-                shape = RoundedCornerShape(8.dp),
-                color = StudioSurfaceHighest,
-                border = androidx.compose.foundation.BorderStroke(1.dp, StudioBorder)
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable {
+                        appliedAllFlash = false
+                        onAlignStartOrTop()
+                    },
+                contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = "-",
-                    color = TextPrimary,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                EdgeSnapArrowIcon(
+                    vertical = isVerticalSlack,
+                    towardEnd = false,
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable {
+                        appliedAllFlash = false
+                        onAlignEndOrBottom()
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                EdgeSnapArrowIcon(
+                    vertical = isVerticalSlack,
+                    towardEnd = true,
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp)
                 )
             }
 
             Slider(
-                value = state.canvasZoom.coerceIn(0.25f, 4.0f),
-                onValueChange = onSetZoom,
-                valueRange = 0.25f..4.0f,
+                value = sliderValue,
+                onValueChange = { v ->
+                    appliedAllFlash = false
+                    val snapped = if (abs(v) < 2.5f) 0f else v
+                    onSetZoom(inShotSliderToZoom(snapped))
+                },
+                valueRange = -50f..100f,
                 modifier = Modifier
                     .weight(1f)
-                    .height(26.dp),
+                    .height(28.dp),
                 colors = SliderDefaults.colors(
                     thumbColor = Color.White,
-                    activeTrackColor = StudioCyan,
-                    inactiveTrackColor = StudioSurfaceHighest
+                    activeTrackColor = Color.White,
+                    inactiveTrackColor = Color(0xFF4A4A4F)
                 )
             )
 
-            Surface(
+            Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable { onSetZoom((state.canvasZoom + 0.15f).coerceIn(0.25f, 4.0f)) },
-                shape = RoundedCornerShape(8.dp),
-                color = StudioSurfaceHighest,
-                border = androidx.compose.foundation.BorderStroke(1.dp, StudioBorder)
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable {
+                        appliedAllFlash = false
+                        onToggleFitFill()
+                    },
+                contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = "+",
-                    color = TextPrimary,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                FitFillCornerIcon(
+                    isFilled = isFilledNow,
+                    tint = Color.White,
+                    modifier = Modifier.size(20.dp)
                 )
-            }
-
-            Surface(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(onClick = onResetFraming),
-                shape = RoundedCornerShape(8.dp),
-                color = StudioSurfaceElevated,
-                border = androidx.compose.foundation.BorderStroke(1.dp, StudioBorder)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = StudioIcons.CropFrame,
-                        contentDescription = "Center Reset",
-                        tint = StudioCyan,
-                        modifier = Modifier.size(13.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = "Center",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = TextPrimary,
-                        fontSize = 10.sp
-                    )
-                }
             }
         }
 
-        // Rotate 90° + Crop/Fit within locked aspect ratio
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            val isCropFill = state.canvasFitMode != "fit"
-            Surface(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(onClick = onToggleCropFit),
-                shape = RoundedCornerShape(8.dp),
-                color = if (isCropFill) StudioCyan.copy(alpha = 0.16f) else StudioSurfaceElevated,
-                border = androidx.compose.foundation.BorderStroke(
-                    1.dp,
-                    if (isCropFill) StudioCyan else StudioBorder
-                )
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    Icon(
-                        imageVector = StudioIcons.CropFrame,
-                        contentDescription = "Crop or Fit",
-                        tint = if (isCropFill) StudioCyan else TextSecondary,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = if (isCropFill) "Fill Frame" else "Fit Full",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (isCropFill) StudioCyan else TextPrimary,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 11.sp
-                    )
-                }
-            }
-
-            Surface(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(onClick = onRotate90),
-                shape = RoundedCornerShape(8.dp),
-                color = if (state.rotationDeg != 0) StudioCyan.copy(alpha = 0.16f) else StudioSurfaceElevated,
-                border = androidx.compose.foundation.BorderStroke(
-                    1.dp,
-                    if (state.rotationDeg != 0) StudioCyan else StudioBorder
-                )
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    Text(
-                        text = if (state.rotationDeg == 0) "Rotate 90°" else "Rotate (${state.rotationDeg}°)",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (state.rotationDeg != 0) StudioCyan else TextPrimary,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 11.sp
-                    )
-                }
-            }
-        }
-
+        // 3. Exact InShot Proportional Aspect Ratio Cards (bottom-aligned, crisp white selected card)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .height(68.dp)
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.Bottom
         ) {
-            InShotCanvasOptions.forEach { opt ->
-                val isSelected = state.canvasPresetId == opt.id
+            INSHOT_CANVAS_CARDS.forEach { card ->
+                val isSelected = state.canvasPresetId == card.id
+                val bgColor = if (isSelected) Color.White else Color(0xFF2A2A2E)
+                val fgColor = if (isSelected) Color(0xFF141416) else Color(0xFFEAEAEF)
+
                 Column(
                     modifier = Modifier
-                        .width(56.dp)
-                        .height(58.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (isSelected) Color.White else StudioSurfaceElevated)
+                        .width(card.cardW.dp)
+                        .height(card.cardH.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(bgColor)
                         .border(
-                            width = 1.dp,
-                            color = if (isSelected) Color.White else StudioBorder,
-                            shape = RoundedCornerShape(10.dp)
+                            width = if (isSelected) 1.5.dp else 0.5.dp,
+                            color = if (isSelected) Color.White else Color(0xFF3A3A40),
+                            shape = RoundedCornerShape(4.dp)
                         )
-                        .clickable { onSelectPreset(opt.id, opt.label) }
-                        .padding(vertical = 5.dp, horizontal = 4.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Box(
-                        modifier = Modifier.height(26.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(width = opt.boxW.dp, height = opt.boxH.dp)
-                                .clip(RoundedCornerShape(3.dp))
-                                .border(
-                                    width = 1.4.dp,
-                                    color = if (isSelected) StudioBg else TextSecondary,
-                                    shape = RoundedCornerShape(3.dp)
-                                ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (opt.tag.isNotEmpty()) {
-                                Text(
-                                    text = opt.tag,
-                                    fontSize = 6.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = if (isSelected) StudioBg else StudioCyan
-                                )
-                            }
+                        .clickable {
+                            appliedAllFlash = false
+                            onSelectPreset(card.id, card.label)
                         }
+                        .padding(horizontal = 3.dp, vertical = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    if (card.badge != CanvasCardBadge.NONE) {
+                        RatioBadgeIcon(
+                            badge = card.badge,
+                            tint = fgColor,
+                            modifier = Modifier
+                                .padding(bottom = 2.dp)
+                                .size(if (card.cardH <= 36) 12.dp else 15.dp)
+                        )
                     }
-
                     Text(
-                        text = opt.label,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (isSelected) StudioBg else TextPrimary,
+                        text = card.label,
+                        color = fgColor,
+                        fontSize = if (card.label.length > 4) 8.5.sp else 10.sp,
                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                        fontSize = 10.sp,
                         maxLines = 1
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun DoubleCheckIcon(tint: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val stroke = Stroke(width = w * 0.11f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val p1 = Path().apply {
+            moveTo(w * 0.08f, h * 0.54f)
+            lineTo(w * 0.30f, h * 0.76f)
+            lineTo(w * 0.68f, h * 0.28f)
+        }
+        val p2 = Path().apply {
+            moveTo(w * 0.36f, h * 0.62f)
+            lineTo(w * 0.52f, h * 0.76f)
+            lineTo(w * 0.92f, h * 0.28f)
+        }
+        drawPath(p1, tint, style = stroke)
+        drawPath(p2, tint, style = stroke)
+    }
+}
+
+@Composable
+private fun SingleCheckIcon(tint: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val stroke = Stroke(width = w * 0.11f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val p = Path().apply {
+            moveTo(w * 0.16f, h * 0.52f)
+            lineTo(w * 0.42f, h * 0.76f)
+            lineTo(w * 0.86f, h * 0.26f)
+        }
+        drawPath(p, tint, style = stroke)
+    }
+}
+
+@Composable
+private fun EdgeSnapArrowIcon(
+    vertical: Boolean,
+    towardEnd: Boolean,
+    tint: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val sw = w * 0.11f
+        if (!vertical) {
+            if (!towardEnd) {
+                // |<- (Align Left)
+                drawLine(tint, Offset(w * 0.16f, h * 0.20f), Offset(w * 0.16f, h * 0.80f), strokeWidth = sw, cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.34f, h * 0.50f), Offset(w * 0.86f, h * 0.50f), strokeWidth = sw, cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.34f, h * 0.50f), Offset(w * 0.54f, h * 0.30f), strokeWidth = sw, cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.34f, h * 0.50f), Offset(w * 0.54f, h * 0.70f), strokeWidth = sw, cap = StrokeCap.Round)
+            } else {
+                // ->| (Align Right)
+                drawLine(tint, Offset(w * 0.84f, h * 0.20f), Offset(w * 0.84f, h * 0.80f), strokeWidth = sw, cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.14f, h * 0.50f), Offset(w * 0.66f, h * 0.50f), strokeWidth = sw, cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.66f, h * 0.50f), Offset(w * 0.46f, h * 0.30f), strokeWidth = sw, cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.66f, h * 0.50f), Offset(w * 0.46f, h * 0.70f), strokeWidth = sw, cap = StrokeCap.Round)
+            }
+        } else {
+            if (!towardEnd) {
+                // Top bar + up arrow (Align Top)
+                drawLine(tint, Offset(w * 0.20f, h * 0.16f), Offset(w * 0.80f, h * 0.16f), strokeWidth = sw, cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.50f, h * 0.34f), Offset(w * 0.50f, h * 0.86f), strokeWidth = sw, cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.50f, h * 0.34f), Offset(w * 0.30f, h * 0.54f), strokeWidth = sw, cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.50f, h * 0.34f), Offset(w * 0.70f, h * 0.54f), strokeWidth = sw, cap = StrokeCap.Round)
+            } else {
+                // Bottom bar + down arrow (Align Bottom)
+                drawLine(tint, Offset(w * 0.20f, h * 0.84f), Offset(w * 0.80f, h * 0.84f), strokeWidth = sw, cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.50f, h * 0.14f), Offset(w * 0.50f, h * 0.66f), strokeWidth = sw, cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.50f, h * 0.66f), Offset(w * 0.30f, h * 0.46f), strokeWidth = sw, cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.50f, h * 0.66f), Offset(w * 0.70f, h * 0.46f), strokeWidth = sw, cap = StrokeCap.Round)
+            }
+        }
+    }
+}
+
+@Composable
+private fun FitFillCornerIcon(isFilled: Boolean, tint: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val sw = w * 0.10f
+        if (!isFilled) {
+            // Inward collapse brackets (currently Fit -> tap to Fill)
+            val d = w * 0.22f
+            drawLine(tint, Offset(w * 0.12f, h * 0.36f), Offset(w * 0.36f, h * 0.36f), strokeWidth = sw, cap = StrokeCap.Round)
+            drawLine(tint, Offset(w * 0.36f, h * 0.12f), Offset(w * 0.36f, h * 0.36f), strokeWidth = sw, cap = StrokeCap.Round)
+            drawLine(tint, Offset(w * 0.88f, h * 0.36f), Offset(w * 0.64f, h * 0.36f), strokeWidth = sw, cap = StrokeCap.Round)
+            drawLine(tint, Offset(w * 0.64f, h * 0.12f), Offset(w * 0.64f, h * 0.36f), strokeWidth = sw, cap = StrokeCap.Round)
+            drawLine(tint, Offset(w * 0.12f, h * 0.64f), Offset(w * 0.36f, h * 0.64f), strokeWidth = sw, cap = StrokeCap.Round)
+            drawLine(tint, Offset(w * 0.36f, h * 0.88f), Offset(w * 0.36f, h * 0.64f), strokeWidth = sw, cap = StrokeCap.Round)
+            drawLine(tint, Offset(w * 0.88f, h * 0.64f), Offset(w * 0.64f, h * 0.64f), strokeWidth = sw, cap = StrokeCap.Round)
+            drawLine(tint, Offset(w * 0.64f, h * 0.88f), Offset(w * 0.64f, h * 0.64f), strokeWidth = sw, cap = StrokeCap.Round)
+            if (d < 0f) Unit
+        } else {
+            // Outward full-frame brackets (currently Filled -> tap to return to Fit)
+            drawLine(tint, Offset(w * 0.14f, h * 0.14f), Offset(w * 0.38f, h * 0.14f), strokeWidth = sw, cap = StrokeCap.Round)
+            drawLine(tint, Offset(w * 0.14f, h * 0.14f), Offset(w * 0.14f, h * 0.38f), strokeWidth = sw, cap = StrokeCap.Round)
+            drawLine(tint, Offset(w * 0.86f, h * 0.14f), Offset(w * 0.62f, h * 0.14f), strokeWidth = sw, cap = StrokeCap.Round)
+            drawLine(tint, Offset(w * 0.86f, h * 0.14f), Offset(w * 0.86f, h * 0.38f), strokeWidth = sw, cap = StrokeCap.Round)
+            drawLine(tint, Offset(w * 0.14f, h * 0.86f), Offset(w * 0.38f, h * 0.86f), strokeWidth = sw, cap = StrokeCap.Round)
+            drawLine(tint, Offset(w * 0.14f, h * 0.86f), Offset(w * 0.14f, h * 0.62f), strokeWidth = sw, cap = StrokeCap.Round)
+            drawLine(tint, Offset(w * 0.86f, h * 0.86f), Offset(w * 0.62f, h * 0.86f), strokeWidth = sw, cap = StrokeCap.Round)
+            drawLine(tint, Offset(w * 0.86f, h * 0.86f), Offset(w * 0.86f, h * 0.62f), strokeWidth = sw, cap = StrokeCap.Round)
+        }
+    }
+}
+
+@Composable
+private fun RatioBadgeIcon(badge: CanvasCardBadge, tint: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val sw = (w * 0.11f).coerceAtLeast(1.4f)
+        when (badge) {
+            CanvasCardBadge.FIT -> {
+                // Opposite corner brackets
+                drawLine(tint, Offset(w * 0.15f, h * 0.45f), Offset(w * 0.15f, h * 0.82f), strokeWidth = sw, cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.15f, h * 0.82f), Offset(w * 0.52f, h * 0.82f), strokeWidth = sw, cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.85f, h * 0.55f), Offset(w * 0.85f, h * 0.18f), strokeWidth = sw, cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.85f, h * 0.18f), Offset(w * 0.48f, h * 0.18f), strokeWidth = sw, cap = StrokeCap.Round)
+            }
+            CanvasCardBadge.INSTAGRAM -> {
+                drawRoundRect(tint, Offset(w * 0.12f, h * 0.12f), Size(w * 0.76f, h * 0.76f), CornerRadius(w * 0.22f), style = Stroke(sw))
+                drawCircle(tint, radius = w * 0.19f, center = Offset(w * 0.5f, h * 0.5f), style = Stroke(sw))
+                drawCircle(tint, radius = w * 0.06f, center = Offset(w * 0.72f, h * 0.28f))
+            }
+            CanvasCardBadge.REELS -> {
+                drawRoundRect(tint, Offset(w * 0.12f, h * 0.14f), Size(w * 0.76f, h * 0.72f), CornerRadius(w * 0.18f), style = Stroke(sw))
+                drawLine(tint, Offset(w * 0.14f, h * 0.36f), Offset(w * 0.86f, h * 0.36f), strokeWidth = sw)
+                val tri = Path().apply {
+                    moveTo(w * 0.42f, h * 0.48f)
+                    lineTo(w * 0.42f, h * 0.74f)
+                    lineTo(w * 0.65f, h * 0.61f)
+                    close()
+                }
+                drawPath(tri, tint)
+            }
+            CanvasCardBadge.YOUTUBE -> {
+                drawRoundRect(tint, Offset(w * 0.06f, h * 0.18f), Size(w * 0.88f, h * 0.64f), CornerRadius(w * 0.20f))
+                val playCol = if (tint == Color(0xFF141416)) Color.White else Color(0xFF2A2A2E)
+                val tri = Path().apply {
+                    moveTo(w * 0.40f, h * 0.34f)
+                    lineTo(w * 0.40f, h * 0.66f)
+                    lineTo(w * 0.68f, h * 0.50f)
+                    close()
+                }
+                drawPath(tri, playCol)
+            }
+            CanvasCardBadge.TIKTOK -> {
+                drawLine(tint, Offset(w * 0.56f, h * 0.16f), Offset(w * 0.56f, h * 0.70f), strokeWidth = sw * 1.15f, cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.56f, h * 0.18f), Offset(w * 0.82f, h * 0.30f), strokeWidth = sw * 1.15f, cap = StrokeCap.Round)
+                drawCircle(tint, radius = w * 0.18f, center = Offset(w * 0.40f, h * 0.70f), style = Stroke(sw * 1.1f))
+            }
+            CanvasCardBadge.CINEMA -> {
+                drawRoundRect(tint, Offset(w * 0.08f, h * 0.20f), Size(w * 0.84f, h * 0.60f), CornerRadius(w * 0.10f), style = Stroke(sw))
+                drawLine(tint, Offset(w * 0.26f, h * 0.20f), Offset(w * 0.26f, h * 0.80f), strokeWidth = sw * 0.8f)
+                drawLine(tint, Offset(w * 0.74f, h * 0.20f), Offset(w * 0.74f, h * 0.80f), strokeWidth = sw * 0.8f)
+            }
+            CanvasCardBadge.NONE -> Unit
         }
     }
 }

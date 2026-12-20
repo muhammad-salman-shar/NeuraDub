@@ -88,7 +88,12 @@ data class VideoClipItem(
     val fx: ClipFxState = ClipFxState(),
     val inputGainDb: Float = 0f,
     val stabilizeLevel: String = "off",
-    val stabilizeTrackPath: String? = null
+    val stabilizeTrackPath: String? = null,
+    // Per-clip Canvas framing (InShot style: Fit by default, never crops sides, applies only to selected clip unless Apply All)
+    val canvasZoom: Float = 1.0f,
+    val canvasPanX: Float = 0f,
+    val canvasPanY: Float = 0f,
+    val canvasFitMode: String = "fit"
 ) {
     fun nativeAspectRatio(): Float {
         val w = width.coerceAtLeast(1).toFloat()

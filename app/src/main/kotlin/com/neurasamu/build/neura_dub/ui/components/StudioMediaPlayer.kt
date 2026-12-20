@@ -421,6 +421,7 @@ fun StudioVideoSurfacePlayer(
 
     val latestIsPlaying by rememberUpdatedState(isPlaying)
     val latestEditState by rememberUpdatedState(editState)
+    val latestActiveClip by rememberUpdatedState(activeClip)
     val latestClips by rememberUpdatedState(clips)
     val latestSafeIndex by rememberUpdatedState(safeIndex)
     val latestClipStartMs by rememberUpdatedState(clipStartGlobalMs)
@@ -481,6 +482,7 @@ fun StudioVideoSurfacePlayer(
         var lastNs = 0L
         while (isActive && latestIsPlaying && isPhotoClip) {
             withFrameNanos { nowNs ->
+                if (!latestIsPlaying) return@withFrameNanos
                 val nextGlobal = if (masterAudioEngine.isPlaying()) {
                     masterAudioEngine.currentClockTimeMs().coerceIn(clipStartGlobalMs, clipEndGlobal)
                 } else {
@@ -654,6 +656,7 @@ fun StudioVideoSurfacePlayer(
 
         while (isActive && latestIsPlaying && isPrepared) {
             withFrameNanos { nowNanos ->
+                if (!latestIsPlaying) return@withFrameNanos
                 try {
                     var droppedDelta = 0
                     if (prevFrameNanos > 0L) {
@@ -794,7 +797,8 @@ fun StudioVideoSurfacePlayer(
         val cropCenterOffsetY = if (applyCropTransform) ((editState.cropTop + editState.cropBottom) * 0.5f) - 0.5f else 0f
         val effectiveVideoRatio = (videoRatio * (cropW / cropH)).coerceIn(0.1f, 4.0f)
 
-        val isFitMode = isCropToolActive || (editState.canvasFitMode == "fit")
+        // Per-clip Canvas Framing: Fit by default (never crops/hides sides), independent per clip!
+        val isFitMode = isCropToolActive || (activeClip.canvasFitMode == "fit")
         val fillScaleX = if (isFitMode) {
             if (effectiveVideoRatio < safeCanvasRatio) (effectiveVideoRatio / safeCanvasRatio) else 1.0f
         } else {
@@ -805,7 +809,7 @@ fun StudioVideoSurfacePlayer(
         } else {
             if (effectiveVideoRatio < safeCanvasRatio) (safeCanvasRatio / effectiveVideoRatio) else 1.0f
         }
-        val userZoom = if (isCropToolActive) 1.0f else editState.canvasZoom.coerceIn(0.1f, 4.0f)
+        val userZoom = if (isCropToolActive) 1.0f else activeClip.canvasZoom.coerceIn(0.5f, 3.0f)
 
         val liveTimeState = remember { mutableLongStateOf(currentTimeMsState?.value ?: getCurrentGlobalTimeMs()) }
         LaunchedEffect(currentTimeMsState) {
@@ -834,9 +838,9 @@ fun StudioVideoSurfacePlayer(
                 if (isCanvasGestureEnabled && !isCropToolActive) {
                     Modifier.pointerInput(boxWpx, boxHpx) {
                         detectTransformGestures { _, pan, zoomChange, _ ->
-                            val nextZoom = (latestEditState.canvasZoom * zoomChange).coerceIn(0.1f, 4.0f)
-                            val nextPanX = (latestEditState.canvasPanX + (pan.x / boxWpx)).coerceIn(-1.2f, 1.2f)
-                            val nextPanY = (latestEditState.canvasPanY + (pan.y / boxHpx)).coerceIn(-1.2f, 1.2f)
+                            val nextZoom = (latestActiveClip.canvasZoom * zoomChange).coerceIn(0.5f, 3.0f)
+                            val nextPanX = (latestActiveClip.canvasPanX + (pan.x / boxWpx)).coerceIn(-1.5f, 1.5f)
+                            val nextPanY = (latestActiveClip.canvasPanY + (pan.y / boxHpx)).coerceIn(-1.5f, 1.5f)
                             latestOnTransform(nextZoom, nextPanX, nextPanY)
                         }
                     }
@@ -863,8 +867,8 @@ fun StudioVideoSurfacePlayer(
                 val flipSign = if (editState.flipHorizontal && !isCropToolActive) -1f else 1f
                 val cropShiftPxX = -cropCenterOffsetX * boxWpx * finalScaleX * flipSign
                 val cropShiftPxY = -cropCenterOffsetY * boxHpx * finalScaleY
-                val basePanX = if (isCropToolActive) 0f else (editState.canvasPanX + fxEval.panX + stabEval.panX).coerceIn(-1.8f, 1.8f) * boxWpx
-                val basePanY = if (isCropToolActive) 0f else (editState.canvasPanY + fxEval.panY + stabEval.panY).coerceIn(-1.8f, 1.8f) * boxHpx
+                val basePanX = if (isCropToolActive) 0f else (activeClip.canvasPanX + fxEval.panX + stabEval.panX).coerceIn(-1.8f, 1.8f) * boxWpx
+                val basePanY = if (isCropToolActive) 0f else (activeClip.canvasPanY + fxEval.panY + stabEval.panY).coerceIn(-1.8f, 1.8f) * boxHpx
                 val transX = basePanX + cropShiftPxX
                 val transY = basePanY + cropShiftPxY
 

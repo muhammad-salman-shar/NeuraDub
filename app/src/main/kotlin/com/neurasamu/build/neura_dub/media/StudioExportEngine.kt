@@ -1093,7 +1093,7 @@ object StudioExportEngine {
 
                     if (photoBmp != null) {
                         val photoRatio = (photoBmp.width.toFloat() / photoBmp.height.coerceAtLeast(1).toFloat()).coerceIn(0.1f, 4.0f)
-                        renderer.updateSourceAspectRatio(photoRatio)
+                        renderer.updateSourceAspectRatio(photoRatio, clip)
                         val frameCount = max(1L, ((clipVisDurMs * targetFps.toLong()) + 500L) / 1000L)
                         var f = 0L
                         while (f < frameCount) {
@@ -1115,7 +1115,7 @@ object StudioExportEngine {
                 }
 
                 // Video Clip decode -> GL render -> Encoder
-                renderer.updateSourceAspectRatio(clip.nativeAspectRatio())
+                renderer.updateSourceAspectRatio(clip.nativeAspectRatio(), clip)
                 val clipExtractor = MediaExtractor()
                 var clipDecoder: MediaCodec? = null
                 try {
@@ -2398,7 +2398,7 @@ object StudioExportEngine {
             }
         }
 
-        fun updateSourceAspectRatio(newRatio: Float) {
+        fun updateSourceAspectRatio(newRatio: Float, clip: VideoClipItem? = null) {
             val flipX = if (state.flipHorizontal) -1f else 1f
             val rot = ((state.rotationDeg % 360) + 360) % 360
             val outRatio = (width.toFloat() / height.coerceAtLeast(1).toFloat()).coerceIn(0.1f, 4.0f)
@@ -2410,7 +2410,12 @@ object StudioExportEngine {
             val cy = if (hasCrop) ((state.cropTop + state.cropBottom) * 0.5f) - 0.5f else 0f
             val effVidRatio = (safeVidRatio * (cw / ch)).coerceIn(0.1f, 4.0f)
 
-            val isFitMode = state.canvasFitMode == "fit"
+            val clipFitMode = clip?.canvasFitMode ?: state.canvasFitMode
+            val clipZoom = clip?.canvasZoom ?: state.canvasZoom
+            val clipPanX = clip?.canvasPanX ?: state.canvasPanX
+            val clipPanY = clip?.canvasPanY ?: state.canvasPanY
+
+            val isFitMode = clipFitMode == "fit"
             val fillScaleX = if (isFitMode) {
                 if (effVidRatio < outRatio) (effVidRatio / outRatio) else 1.0f
             } else {
@@ -2421,11 +2426,11 @@ object StudioExportEngine {
             } else {
                 if (effVidRatio < outRatio) (outRatio / effVidRatio) else 1.0f
             }
-            val userZoom = state.canvasZoom.coerceIn(0.1f, 4.0f)
+            val userZoom = clipZoom.coerceIn(0.5f, 3.0f)
             val sx = (fillScaleX * userZoom) / cw
             val sy = (fillScaleY * userZoom) / ch
-            val tx = (state.canvasPanX.coerceIn(-1.2f, 1.2f) * 2f) + (-cx * 2f * sx * flipX)
-            val ty = (-state.canvasPanY.coerceIn(-1.2f, 1.2f) * 2f) + (cy * 2f * sy)
+            val tx = (clipPanX.coerceIn(-1.5f, 1.5f) * 2f) + (-cx * 2f * sx * flipX)
+            val ty = (-clipPanY.coerceIn(-1.5f, 1.5f) * 2f) + (cy * 2f * sy)
 
             fun tPos(rawX: Float, rawY: Float): Pair<Float, Float> {
                 val fx = (rawX * flipX * sx) + tx

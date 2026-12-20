@@ -486,7 +486,9 @@ fun CropToolBottomPanel(
     onSelectAspectPreset: (String) -> Unit,
     onResetCrop: () -> Unit,
     onCancel: () -> Unit,
-    onConfirm: () -> Unit
+    onConfirm: () -> Unit,
+    onRotate90: () -> Unit = {},
+    onFlipHorizontal: () -> Unit = {}
 ) {
     val safeW = sourceWidth.coerceAtLeast(1)
     val safeH = sourceHeight.coerceAtLeast(1)
@@ -542,18 +544,55 @@ fun CropToolBottomPanel(
                 }
             }
 
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Color(0xFF24242C))
-                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text(
-                    text = "Crop · ${outW}×${outH}",
-                    color = Color.White,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (state.rotationDeg != 0) StudioCyan.copy(alpha = 0.20f) else Color(0xFF282830))
+                        .border(1.dp, if (state.rotationDeg != 0) StudioCyan else Color(0xFF3E3E48), RoundedCornerShape(8.dp))
+                        .clickable(onClick = onRotate90)
+                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (state.rotationDeg == 0) "↻ 90°" else "↻ ${state.rotationDeg}°",
+                        color = if (state.rotationDeg != 0) StudioCyan else Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (state.flipHorizontal) StudioCyan.copy(alpha = 0.20f) else Color(0xFF282830))
+                        .border(1.dp, if (state.flipHorizontal) StudioCyan else Color(0xFF3E3E48), RoundedCornerShape(8.dp))
+                        .clickable(onClick = onFlipHorizontal)
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "⇄ Flip",
+                        color = if (state.flipHorizontal) StudioCyan else Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xFF24242C))
+                        .padding(horizontal = 8.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        text = "${outW}×${outH}",
+                        color = Color(0xFFD4D4DC),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
             }
 
             Box(
