@@ -108,6 +108,60 @@ sealed interface TimelineModelHit {
 object TimelineCoordinateEngine {
 
     /**
+     * Single canonical visible timeline duration: strictly sum of clip.visibleDurationMs()
+     * (trim-aware, speed-aware, photo-duration-aware).
+     */
+    fun totalVisibleDurationMs(clips: List<VideoClipItem>): Long {
+        if (clips.isEmpty()) return 0L
+        return clips.sumOf { it.visibleDurationMs() }.coerceAtLeast(100L)
+    }
+
+    /**
+     * Single pure side-effect-free time -> px mapping shared by track width, clips, ruler, playhead & hit-test.
+     */
+    fun visibleTimeMsToPxFloat(
+        globalMs: Long,
+        pxPerSec: Float,
+        totalDurationMs: Long
+    ): Float {
+        if (pxPerSec <= 0.001f || totalDurationMs <= 0L) return 0f
+        val clamped = globalMs.coerceIn(0L, totalDurationMs)
+        return ((clamped.toDouble() / 1000.0) * pxPerSec.toDouble()).toFloat()
+    }
+
+    /**
+     * Single pure side-effect-free px -> time mapping (exact inverse of visibleTimeMsToPxFloat).
+     */
+    fun pxToVisibleTimeMs(
+        scrollPx: Float,
+        pxPerSec: Float,
+        totalDurationMs: Long
+    ): Long {
+        if (pxPerSec <= 0.001f || totalDurationMs <= 0L) return 0L
+        val rawMs = ((scrollPx.coerceAtLeast(0f).toDouble() / pxPerSec.toDouble()) * 1000.0).roundToLong()
+        return rawMs.coerceIn(0L, totalDurationMs)
+    }
+
+    /**
+     * Canonical visible strip width in dp — shrinks/expands immediately on trim, speed, or photo resize!
+     */
+    fun visibleStripWidthDp(clips: List<VideoClipItem>, pxPerSecDp: Float): Double {
+        if (clips.isEmpty() || pxPerSecDp <= 0.001f) return 32.0
+        val totalSec = totalVisibleDurationMs(clips).toDouble() / 1000.0
+        return (totalSec * pxPerSecDp.toDouble()).coerceAtLeast(32.0)
+    }
+
+    /**
+     * Snaps a target timestamp to the center of the nearest frame grid slot: (round(t * fps) + 0.5) / fps.
+     */
+    fun snapTimeMsToFrameCenter(localMs: Int, fps: Float = 30f): Int {
+        val safeFps = fps.coerceIn(12f, 120f).toDouble()
+        val tSec = localMs.coerceAtLeast(0).toDouble() / 1000.0
+        val snappedSec = (kotlin.math.round(tSec * safeFps) + 0.5) / safeFps
+        return (snappedSec * 1000.0).roundToInt().coerceAtLeast(0)
+    }
+
+    /**
      * Single coordinate equation: x(t) = ORIGIN + t * PX_PER_SEC
      */
     fun timeSecToX(tSec: Float, originXPx: Float, pxPerSec: Float): Float {
@@ -115,8 +169,7 @@ object TimelineCoordinateEngine {
     }
 
     /**
-     * Single inverse equation: t = (scrollLeft + playheadX - ORIGIN) / PX_PER_SEC
-     * Maps scroll pixel offset to visible timeline timeMs (accounting for non-destructive curtains).
+     * Maps scroll pixel offset to visible timeline timeMs via the single canonical pure function.
      */
     fun scrollToVisibleTimeMs(
         scrollLeftPx: Float,
@@ -126,57 +179,22 @@ object TimelineCoordinateEngine {
         clips: List<VideoClipItem>,
         totalDurationMs: Long
     ): Long {
-        if (pxPerSec <= 0.01f || clips.isEmpty()) return 0L
-        // startSpacer aligns content t=0 directly under playheadCenterXPx at scrollLeft==0
-        val effectiveScrollPx = scrollLeftPx.coerceAtLeast(0f)
-        var accFullPx = 0f
-        var accVisibleMs = 0L
-        for (c in clips) {
-            val spd = c.speed.coerceIn(0.1f, 4.0f).toDouble()
-            val segSourceSec = (((c.sourceMaxRatio - c.sourceMinRatio).coerceIn(0.0005f, 1f).toDouble() * c.durationMs.toDouble()) / spd) / 1000.0
-            val segFullPx = (segSourceSec * pxPerSec.toDouble()).toFloat()
-            val leftCurtainPx = ((((c.trimStartRatio - c.sourceMinRatio).coerceAtLeast(0f).toDouble() * c.durationMs.toDouble()) / spd) / 1000.0 * pxPerSec.toDouble()).toFloat()
-            val visiblePx = ((c.visibleDurationMs().toDouble() / 1000.0) * pxPerSec.toDouble()).toFloat()
-
-            if (effectiveScrollPx <= accFullPx + segFullPx + 0.5f || c == clips.last()) {
-                val localPxInSeg = (effectiveScrollPx - accFullPx).coerceIn(0f, segFullPx)
-                val visibleOffsetPx = (localPxInSeg - leftCurtainPx).coerceIn(0f, visiblePx)
-                val visibleOffsetMs = ((visibleOffsetPx.toDouble() / pxPerSec.toDouble()) * 1000.0).roundToLong()
-                return (accVisibleMs + visibleOffsetMs).coerceIn(0L, totalDurationMs)
-            }
-            accFullPx += segFullPx
-            accVisibleMs += c.visibleDurationMs()
-        }
-        return 0L
+        if (pxPerSec <= 0.001f || clips.isEmpty()) return 0L
+        val maxDur = maxOf(totalVisibleDurationMs(clips), totalDurationMs).coerceAtLeast(100L)
+        return pxToVisibleTimeMs(scrollLeftPx, pxPerSec, maxDur).coerceIn(0L, totalDurationMs.coerceAtLeast(100L))
     }
 
     /**
-     * Exact inverse: converts timeline visible timeMs -> scrollLeftPx for time-based re-anchoring.
+     * Exact inverse: converts timeline visible timeMs -> scrollLeftPx via the single canonical pure function.
      */
     fun visibleTimeMsToScrollPx(
         globalMs: Long,
         pxPerSec: Float,
         clips: List<VideoClipItem>
     ): Int {
-        if (pxPerSec <= 0.01f || clips.isEmpty()) return 0
-        var accFullPx = 0f
-        var accVisibleMs = 0L
-        for (c in clips) {
-            val spd = c.speed.coerceIn(0.1f, 4.0f).toDouble()
-            val segSourceSec = (((c.sourceMaxRatio - c.sourceMinRatio).coerceIn(0.0005f, 1f).toDouble() * c.durationMs.toDouble()) / spd) / 1000.0
-            val segFullPx = (segSourceSec * pxPerSec.toDouble()).toFloat()
-            val leftCurtainPx = ((((c.trimStartRatio - c.sourceMinRatio).coerceAtLeast(0f).toDouble() * c.durationMs.toDouble()) / spd) / 1000.0 * pxPerSec.toDouble()).toFloat()
-            val visDurMs = c.visibleDurationMs()
-
-            if (globalMs <= accVisibleMs + visDurMs || c == clips.last()) {
-                val offsetInVisMs = (globalMs - accVisibleMs).coerceIn(0L, visDurMs)
-                val targetPx = accFullPx + leftCurtainPx + ((offsetInVisMs.toDouble() / 1000.0) * pxPerSec.toDouble()).toFloat()
-                return targetPx.roundToInt().coerceAtLeast(0)
-            }
-            accFullPx += segFullPx
-            accVisibleMs += visDurMs
-        }
-        return 0
+        if (pxPerSec <= 0.001f || clips.isEmpty()) return 0
+        val totalDur = totalVisibleDurationMs(clips)
+        return visibleTimeMsToPxFloat(globalMs, pxPerSec, totalDur).roundToInt().coerceAtLeast(0)
     }
 
     /**
@@ -189,9 +207,7 @@ object TimelineCoordinateEngine {
         pxPerSec: Float,
         totalDurationMs: Long
     ): Long {
-        if (pxPerSec <= 0.01f) return 0L
-        val rawSec = (scrollLeftPx.coerceAtLeast(0f) / pxPerSec).coerceAtLeast(0f)
-        return (rawSec * 1000.0).roundToLong().coerceIn(0L, totalDurationMs)
+        return pxToVisibleTimeMs(scrollLeftPx, pxPerSec, totalDurationMs)
     }
 
     /**
@@ -241,16 +257,16 @@ object TimelineCoordinateEngine {
             }
         }
 
-        // 2. Check Video Filmstrip region
+        // 2. Check Video Filmstrip region (strictly aligned with visibleDurationMs() ripple layout!)
         if (videoRowBottomPx > videoRowTopPx && touchYPx in (videoRowTopPx - 6f)..(videoRowBottomPx + 6f)) {
-            var accFullPx = 0f
+            var accVisPx = 0f
             videoClips.forEachIndexed { idx, vc ->
-                val segSourceSec = ((vc.sourceMaxRatio - vc.sourceMinRatio).coerceIn(0.005f, 1f) * vc.durationMs) / 1000f
-                val segFullPx = segSourceSec * pxPerSec
-                if (contentXPx >= accFullPx && contentXPx <= accFullPx + segFullPx) {
+                val visMs = vc.visibleDurationMs()
+                val segVisPx = visibleTimeMsToPxFloat(visMs, pxPerSec, visMs)
+                if (contentXPx >= accVisPx && contentXPx <= accVisPx + segVisPx) {
                     return TimelineModelHit.VideoHit(vc, idx)
                 }
-                accFullPx += segFullPx
+                accVisPx += segVisPx
             }
         }
 
@@ -276,5 +292,100 @@ object TimelineCoordinateEngine {
         return thumbs[idx].also {
             if (cacheKey.isEmpty()) return null
         }
+    }
+}
+
+data class SeekCommand(val targetLocalMs: Int, val exactFrame: Boolean)
+
+/**
+ * Pure deterministic seek queue:
+ * - Strictly 1 in-flight seek at any time (ZERO overlapping seeks).
+ * - Latest-wins coalescing while scrubbing (SEEK_CLOSEST_SYNC).
+ * - Deferred single frame-snapped SEEK_CLOSEST on finger-up / idle settle.
+ */
+class CoalescedSeekMachine(private val watchdogMs: Long = 800L) {
+    var inFlight: Boolean = false
+        private set
+    private var inFlightSinceMs: Long = 0L
+    private var pendingScrubMs: Int = -1
+    private var pendingExactSettleMs: Int = -1
+    var lastRequestedTargetMs: Int = -1
+        private set
+    var issuedSyncCount: Int = 0
+        private set
+    var issuedExactCount: Int = 0
+        private set
+    var coalescedDropCount: Int = 0
+        private set
+    var overlapViolationCount: Int = 0
+        private set
+
+    val pendingQueueSize: Int
+        get() = (if (pendingScrubMs >= 0) 1 else 0) + (if (pendingExactSettleMs >= 0) 1 else 0)
+
+    fun reset() {
+        inFlight = false
+        inFlightSinceMs = 0L
+        pendingScrubMs = -1
+        pendingExactSettleMs = -1
+        lastRequestedTargetMs = -1
+    }
+
+    fun resetDragCounters() {
+        issuedSyncCount = 0
+        issuedExactCount = 0
+        coalescedDropCount = 0
+        overlapViolationCount = 0
+    }
+
+    fun enqueueScrub(targetLocalMs: Int, nowMs: Long): SeekCommand? {
+        val safe = targetLocalMs.coerceAtLeast(0)
+        lastRequestedTargetMs = safe
+        pendingExactSettleMs = -1
+        if (inFlight && (nowMs - inFlightSinceMs) < watchdogMs) {
+            if (pendingScrubMs >= 0) coalescedDropCount++
+            pendingScrubMs = safe
+            return null
+        }
+        inFlight = true
+        inFlightSinceMs = nowMs
+        pendingScrubMs = -1
+        issuedSyncCount++
+        return SeekCommand(safe, exactFrame = false)
+    }
+
+    fun enqueueExactSettle(targetLocalMs: Int, fps: Float, nowMs: Long): SeekCommand? {
+        val snapped = TimelineCoordinateEngine.snapTimeMsToFrameCenter(targetLocalMs.coerceAtLeast(0), fps)
+        lastRequestedTargetMs = snapped
+        pendingScrubMs = -1
+        if (inFlight && (nowMs - inFlightSinceMs) < watchdogMs) {
+            pendingExactSettleMs = snapped
+            return null
+        }
+        inFlight = true
+        inFlightSinceMs = nowMs
+        pendingExactSettleMs = -1
+        issuedExactCount++
+        return SeekCommand(snapped, exactFrame = true)
+    }
+
+    fun onSeekComplete(nowMs: Long): SeekCommand? {
+        if (!inFlight) return null
+        val nextScrub = pendingScrubMs
+        if (nextScrub >= 0) {
+            pendingScrubMs = -1
+            inFlightSinceMs = nowMs
+            issuedSyncCount++
+            return SeekCommand(nextScrub, exactFrame = false)
+        }
+        val nextExact = pendingExactSettleMs
+        if (nextExact >= 0) {
+            pendingExactSettleMs = -1
+            inFlightSinceMs = nowMs
+            issuedExactCount++
+            return SeekCommand(nextExact, exactFrame = true)
+        }
+        inFlight = false
+        return null
     }
 }

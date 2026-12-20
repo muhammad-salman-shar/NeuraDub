@@ -228,6 +228,7 @@ fun InShotCenterTimeline(
     var videoRowBottomInRootPx by remember { mutableFloatStateOf(0f) }
 
     var isProgrammaticScroll by remember { mutableStateOf(false) }
+    var isUserScrolling by remember { mutableStateOf(false) }
     var isDraggingTrimHandle by remember { mutableStateOf(false) }
     var extraTracksExpanded by remember { mutableStateOf(false) }
     var hoveredAudioLane by remember { mutableStateOf<Int?>(null) }
@@ -304,7 +305,7 @@ fun InShotCenterTimeline(
 
     // 0. Re-anchor scroll on mount (exiting Fullscreen) AND keep pinch-zoom locked to playhead center!
     LaunchedEffect(scrollState.maxValue, pxPerSec, isPinchZooming) {
-        if (scrollState.maxValue > 0 && !scrollState.isScrollInProgress && !isDraggingTrimHandle) {
+        if (scrollState.maxValue > 0 && !isUserScrolling && !scrollState.isScrollInProgress && !isDraggingTrimHandle) {
             val anchorMs = if (isPinchZooming && pinchAnchorTimeMs >= 0L) pinchAnchorTimeMs else currentTimeMsState.value
             val targetPx = visibleGlobalMsToScrollPx(anchorMs).coerceIn(0, scrollState.maxValue)
             if (abs(targetPx - scrollState.value) > 1) {
@@ -318,20 +319,32 @@ fun InShotCenterTimeline(
         }
     }
 
-    // 1. User Swipe / Scroll -> Single Clock from Scroll + scrollend assertion (<16ms)
+    // 1. User Swipe / Scroll -> Single Clock from Scroll + Strict Loop Guard + Instant Finger-Up Exact Settle
     LaunchedEffect(scrollState, pxPerSec) {
-        var wasScrolling = false
+        var wasUserDragging = false
         snapshotFlow { scrollState.value to scrollState.isScrollInProgress }
             .distinctUntilChanged()
             .collect { (scrollPx, inProgress) ->
-                val endedUserScroll = wasScrolling && !inProgress
-                wasScrolling = inProgress
+                if (isProgrammaticScroll || isDraggingTrimHandle || isPinchZooming) {
+                    if (!inProgress) {
+                        wasUserDragging = false
+                        isUserScrolling = false
+                    }
+                    return@collect
+                }
+                val endedUserScroll = wasUserDragging && !inProgress
+                wasUserDragging = inProgress
+                isUserScrolling = inProgress
 
-                if (isProgrammaticScroll || isDraggingTrimHandle || isPinchZooming) return@collect
                 // CRITICAL GUARD: Never scrub to 0L on initial mount/remount (e.g. returning from Fullscreen Preview)!
                 if (!inProgress && !endedUserScroll) return@collect
 
                 val exactScrollMs = freshScrollTimeMs(scrollPx)
+                if (inProgress && latestIsPlaying) {
+                    latestOnPause()
+                }
+                latestOnUserScrub(exactScrollMs)
+
                 if (endedUserScroll) {
                     val exactRulerMs = TimelineCoordinateEngine.rulerTickTimeAtPlayheadMs(
                         scrollLeftPx = scrollPx.toFloat(),
@@ -344,22 +357,19 @@ fun InShotCenterTimeline(
                     TimelineDebugStore.latestLabelTimeMs = exactScrollMs
                     TimelineDebugStore.latestRulerTickTimeMs = exactRulerMs
                     TimelineDebugStore.recordScrollEndAssertion(exactScrollMs, exactRulerMs)
+                    // Finger lifted -> trigger ONE non-overlapping exact SEEK_CLOSEST to frame center!
+                    VideoPlaybackController.notifyActiveScrubSettled()
                 }
-
-                if (inProgress && latestIsPlaying) {
-                    latestOnPause()
-                }
-                latestOnUserScrub(exactScrollMs)
             }
     }
 
-    // 2. Zero-Recomposition Playback & Programmatic Seek -> Collect inside coroutine so 18-thumb timeline NEVER recomposes 60x/sec!
+    // 2. Zero-Recomposition Playback & Programmatic Seek -> Derive scroll px strictly from authoritative TimeMs
     LaunchedEffect(currentTimeMsState, isPlaying, pxPerSec) {
         currentTimeMsState.collect { timeMs ->
-            if (!scrollState.isScrollInProgress && !isDraggingTrimHandle && !isPinchZooming) {
+            if (!isUserScrolling && !scrollState.isScrollInProgress && !isDraggingTrimHandle && !isPinchZooming) {
                 val targetScrollPx = visibleGlobalMsToScrollPx(timeMs)
                     .coerceIn(0, scrollState.maxValue)
-                val threshold = if (isPlaying) 0 else 2
+                val threshold = if (isPlaying) 0 else 1
                 if (abs(targetScrollPx - scrollState.value) > threshold) {
                     isProgrammaticScroll = true
                     try {
@@ -433,11 +443,8 @@ fun InShotCenterTimeline(
     val trackRowHeightPx = with(density) { (trackHeightDp + trackSpacingDp).toPx() }.coerceAtLeast(1f)
     val collapsedBarHeightPx = with(density) { 10.dp.toPx() }
 
-    val fullSourceStripWidthDp = clips.sumOf { c ->
-        val spd = c.speed.coerceIn(0.1f, 10.0f).toDouble()
-        val spanSec = (((c.sourceMaxRatio - c.sourceMinRatio).coerceIn(0.0005f, 1f).toDouble() * c.durationMs.toDouble()) / spd) / 1000.0
-        spanSec * activePxPerSecDp.toDouble()
-    }.coerceAtLeast(32.0).dp
+    // Single canonical visible strip width: shrinks/expands immediately on video trim & photo duration edits!
+    val fullSourceStripWidthDp = TimelineCoordinateEngine.visibleStripWidthDp(clips, activePxPerSecDp).dp
 
     Column(
         modifier = Modifier
@@ -1462,11 +1469,12 @@ private fun CurtainTrimFilmstripClipBox(
     val latestOnGrab by rememberUpdatedState(onHandleGrabbed)
     val latestOnRelease by rememberUpdatedState(onHandleReleased)
 
-    // True InShot Magnetic Ripple width: ALWAYS equals visibleDurationMs() -> ZERO gap between clips!
-    val visibleSec = (clip.visibleDurationMs() / 1000f)
-        .coerceAtLeast(InShotTimelineConstants.MIN_CLIP_DURATION_SEC)
+    // True InShot Magnetic Ripple width: uses the exact same pure visibleTimeMsToPxFloat equation as ruler & track!
+    val visMs = clip.visibleDurationMs()
     val clipDensity = LocalDensity.current
-    val visibleWindowWidthDp = with(clipDensity) { (visibleSec * pxPerSec).toDp() }
+    val visibleWindowWidthDp = with(clipDensity) {
+        TimelineCoordinateEngine.visibleTimeMsToPxFloat(visMs, pxPerSec, visMs).toDp()
+    }
 
     Box(
         modifier = Modifier

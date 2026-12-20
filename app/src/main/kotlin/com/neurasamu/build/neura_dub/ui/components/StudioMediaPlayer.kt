@@ -146,6 +146,15 @@ object SyncEngineConstants {
 
 @Stable
 class VideoPlaybackController {
+    companion object {
+        @Volatile
+        private var activeInstance: VideoPlaybackController? = null
+
+        fun notifyActiveScrubSettled() {
+            activeInstance?.settleLastScrubExact()
+        }
+    }
+
     @Volatile
     private var activePlayer: MediaPlayer? = null
 
@@ -153,35 +162,48 @@ class VideoPlaybackController {
     private var prepared: Boolean = false
 
     @Volatile
-    private var seekInFlight: Boolean = false
+    var activeClipFps: Float = 30f
 
-    @Volatile
-    private var seekInFlightSinceMs: Long = 0L
-
-    @Volatile
-    private var pendingSeekLocalMs: Int = -1
-
-    @Volatile
-    private var lastSeekCallMs: Long = 0L
-
+    private val seekMachine = CoalescedSeekMachine(watchdogMs = 800L)
+    private val seekLock = Any()
     private val settleHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var settleRunnable: Runnable? = null
+
+    @Volatile
+    private var dragSessionStartMs: Long = 0L
+
+    @Volatile
+    private var lastIssuedStartMs: Long = 0L
+
+    @Volatile
+    var lastSeekLatencyMs: Long = 0L
+        private set
 
     @Volatile
     var totalSeekCount: Int = 0
         private set
 
+    val pendingQueueSize: Int
+        get() = synchronized(seekLock) { seekMachine.pendingQueueSize }
+
     fun attach(mp: MediaPlayer, isReady: Boolean) {
+        activeInstance = this
         activePlayer = mp
         prepared = isReady
+        synchronized(seekLock) {
+            seekMachine.reset()
+        }
         if (isReady) {
             mp.setOnSeekCompleteListener { player ->
-                val nextTarget = pendingSeekLocalMs
-                if (nextTarget >= 0) {
-                    pendingSeekLocalMs = -1
-                    issueSeekInternal(player, nextTarget, exactFrame = false)
-                } else {
-                    seekInFlight = false
+                val now = android.os.SystemClock.uptimeMillis()
+                if (lastIssuedStartMs > 0L) {
+                    lastSeekLatencyMs = (now - lastIssuedStartMs).coerceAtLeast(0L)
+                }
+                val nextCmd = synchronized(seekLock) {
+                    seekMachine.onSeekComplete(now)
+                }
+                if (nextCmd != null) {
+                    issueSeekInternal(player, nextCmd.targetLocalMs, nextCmd.exactFrame, now)
                 }
             }
         }
@@ -193,47 +215,89 @@ class VideoPlaybackController {
             settleRunnable = null
             activePlayer = null
             prepared = false
-            seekInFlight = false
-            pendingSeekLocalMs = -1
+            synchronized(seekLock) {
+                seekMachine.reset()
+            }
         }
     }
 
+    /**
+     * Strict coalesced seek policy:
+     * - While scrubbing (forceImmediate = false): strictly 1 in-flight SEEK_CLOSEST_SYNC, latest-wins queue,
+     *   next seek ONLY after onSeekComplete. Idle 85ms timer or finger-up triggers ONE exact frame-snapped SEEK_CLOSEST.
+     * - On discrete settle / pause (forceImmediate = true): queues ONE frame-snapped SEEK_CLOSEST (still non-overlapping!).
+     */
     fun seekLocalMsCoalesced(targetLocalMs: Int, forceImmediate: Boolean = false) {
         val mp = activePlayer ?: return
         if (!prepared) return
         val safeTarget = targetLocalMs.coerceAtLeast(0)
         val now = android.os.SystemClock.uptimeMillis()
         val playingNow = try { mp.isPlaying } catch (_: Exception) { false }
-        val isRapidScrub = !forceImmediate && (now - lastSeekCallMs) < 110L
-        lastSeekCallMs = now
 
-        // Schedule a crisp exact-frame settle seek once manual scrubbing pauses (NEVER while playing!)
         settleRunnable?.let { settleHandler.removeCallbacks(it) }
-        if (isRapidScrub && !playingNow) {
-            val r = Runnable {
-                val p = activePlayer
-                if (p != null && prepared && !p.isPlaying) {
-                    issueSeekInternal(p, safeTarget, exactFrame = true)
-                }
+        settleRunnable = null
+
+        if (forceImmediate && !playingNow) {
+            val cmd = synchronized(seekLock) {
+                seekMachine.enqueueExactSettle(safeTarget, activeClipFps, now)
             }
+            if (cmd != null) {
+                issueSeekInternal(mp, cmd.targetLocalMs, exactFrame = true, nowMs = now)
+            }
+            return
+        }
+
+        // Track 2-second drag seek counter for telemetry & proof of zero overlap
+        if (dragSessionStartMs == 0L || (now - dragSessionStartMs) > 2_500L) {
+            dragSessionStartMs = now
+            synchronized(seekLock) { seekMachine.resetDragCounters() }
+        }
+
+        // Schedule ONE non-overlapping exact-frame settle once manual scrubbing stops for ~85ms
+        if (!playingNow) {
+            val r = Runnable { settleLastScrubExact() }
             settleRunnable = r
             settleHandler.postDelayed(r, 85L)
         }
 
-        if (seekInFlight && !forceImmediate && (now - seekInFlightSinceMs) < 140L) {
-            pendingSeekLocalMs = safeTarget
-            return
+        val cmd = synchronized(seekLock) {
+            seekMachine.enqueueScrub(safeTarget, now)
         }
-        seekInFlight = true
-        seekInFlightSinceMs = now
-        pendingSeekLocalMs = -1
-        // CRITICAL: Never use SEEK_CLOSEST while MediaPlayer is actively playing (stalls HW decoder!)
-        val useExactFrame = !playingNow && !isRapidScrub
-        issueSeekInternal(mp, safeTarget, exactFrame = useExactFrame)
+        if (cmd != null) {
+            issueSeekInternal(mp, cmd.targetLocalMs, exactFrame = false, nowMs = now)
+        }
     }
 
-    private fun issueSeekInternal(mp: MediaPlayer, targetMs: Int, exactFrame: Boolean) {
+    fun settleLastScrubExact() {
+        val mp = activePlayer ?: return
+        if (!prepared) return
+        val playingNow = try { mp.isPlaying } catch (_: Exception) { false }
+        if (playingNow) return
+
+        settleRunnable?.let { settleHandler.removeCallbacks(it) }
+        settleRunnable = null
+
+        val now = android.os.SystemClock.uptimeMillis()
+        val (cmd, syncs, exacts, drops, overlaps) = synchronized(seekLock) {
+            val target = seekMachine.lastRequestedTargetMs
+            val c = if (target >= 0) seekMachine.enqueueExactSettle(target, activeClipFps, now) else null
+            arrayOf(c, seekMachine.issuedSyncCount, seekMachine.issuedExactCount, seekMachine.coalescedDropCount, seekMachine.overlapViolationCount)
+        }
+        val seekCmd = cmd as? SeekCommand
+        if (seekCmd != null) {
+            issueSeekInternal(mp, seekCmd.targetLocalMs, exactFrame = true, nowMs = now)
+        }
+        val dragDur = if (dragSessionStartMs > 0L) (now - dragSessionStartMs).coerceAtLeast(0L) else 0L
+        android.util.Log.d(
+            "SaMuDubSeek",
+            "Scrub settled (${dragDur}ms drag): syncSeeks=$syncs exactSeeks=$exacts coalesced=$drops overlaps=$overlaps lastLatency=${lastSeekLatencyMs}ms"
+        )
+        dragSessionStartMs = 0L
+    }
+
+    private fun issueSeekInternal(mp: MediaPlayer, targetMs: Int, exactFrame: Boolean, nowMs: Long) {
         totalSeekCount++
+        lastIssuedStartMs = nowMs
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val mode = if (exactFrame) MediaPlayer.SEEK_CLOSEST else MediaPlayer.SEEK_CLOSEST_SYNC
@@ -242,8 +306,7 @@ class VideoPlaybackController {
                 mp.seekTo(targetMs)
             }
         } catch (_: Exception) {
-            seekInFlight = false
-            pendingSeekLocalMs = -1
+            synchronized(seekLock) { seekMachine.reset() }
         }
     }
 }
@@ -525,7 +588,8 @@ fun StudioVideoSurfacePlayer(
                 .coerceIn(latestTrimStartMs, latestTrimEndMs)
             val curPos = try { mp.currentPosition } catch (_: Exception) { -1 }
             if (curPos < 0 || abs(curPos - targetLocalMs) > 45 || curPos < latestTrimStartMs - 45 || curPos > latestTrimEndMs + 45) {
-                playbackController.seekLocalMsCoalesced(targetLocalMs, forceImmediate = true)
+                // Non-overlapping seek: fast SYNC during play/trim drag, exact settle when paused
+                playbackController.seekLocalMsCoalesced(targetLocalMs, forceImmediate = !latestIsPlaying)
             }
         } catch (_: Exception) {
         }

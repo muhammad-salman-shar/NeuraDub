@@ -1137,9 +1137,9 @@ class StudioViewModel @Inject constructor(
             _activeClipIndex.value = clipIdx
         }
         if (!targetClip.isPhoto) {
-            playbackController.seekLocalMsCoalesced(localMs)
+            // Strictly coalesced SEEK_CLOSEST_SYNC while dragging; never flood or bypass queue via _seekTrigger!
+            playbackController.seekLocalMsCoalesced(localMs, forceImmediate = false)
         }
-        _seekTrigger.value += 1
     }
 
     fun pausePlayback() {
