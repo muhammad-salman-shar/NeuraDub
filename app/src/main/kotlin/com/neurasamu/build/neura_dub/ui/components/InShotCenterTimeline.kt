@@ -375,7 +375,7 @@ fun InShotCenterTimeline(
     // 3. Time-based re-anchoring after layout changes (split, trim, speed, reorder)
     val clips = project.effectiveVideoClips()
     val clipLayoutSig = remember(clips) {
-        clips.joinToString("|") { "${it.id}:${it.trimStartRatio}:${it.trimEndRatio}:${it.sourceMinRatio}:${it.sourceMaxRatio}:${it.speed}" }
+        clips.joinToString("|") { "${it.id}:${it.durationMs}:${it.trimStartRatio}:${it.trimEndRatio}:${it.sourceMinRatio}:${it.sourceMaxRatio}:${it.speed}" }
     }
     LaunchedEffect(clipLayoutSig) {
         if (!isPlaying && !scrollState.isScrollInProgress && !isDraggingTrimHandle) {

@@ -2607,6 +2607,8 @@ private fun StudioToolsRibbon(
                             onSetVideoClipKeepPitch = onSetVideoClipKeepPitch,
             onSetVideoClipSmoothSlowMo = onSetVideoClipSmoothSlowMo,
                     onSetVideoClipStabilizeLevel = onSetVideoClipStabilizeLevel,
+                            onSetPhotoDurationMs = onSetPhotoDurationMs,
+                            onApplyAllPhotoDurationMs = onApplyAllPhotoDurationMs,
                             onOpenCropTool = { onSelectVideoTool(VideoTool.CROP) },
                             onCloseToolDetail = onConfirmToolEditSession,
                             onCancelToolDetail = onCancelToolEditSession,
