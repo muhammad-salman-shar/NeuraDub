@@ -827,7 +827,7 @@ fun TextAiCreateStyleSheet(
             val finalName = autoLabel?.takeIf { it.isNotBlank() } ?: parsedName
             onApplyStyledClip(styled.copy(customStyleName = finalName))
             if (presetName.isBlank()) presetName = finalName
-            statusMsg = "Applied "$finalName"!"
+            statusMsg = "Applied \"$finalName\"!"
             isError = false
         }.onFailure { err ->
             statusMsg = err.message ?: "Invalid JSON"
@@ -981,7 +981,7 @@ fun TextAiCreateStyleSheet(
                 decorationBox = { inner ->
                     if (jsonText.isBlank()) {
                         Text(
-                            text = "Paste AI-generated JSON here... {"style_name": "...", "font_id": "display", ...}",
+                            text = "Paste AI-generated JSON here... {\"style_name\": \"...\", \"font_id\": \"display\", ...}",
                             color = Color(0xFF666678),
                             fontSize = 11.sp,
                             fontFamily = FontFamily.Monospace
@@ -1063,7 +1063,7 @@ fun TextAiCreateStyleSheet(
                             )
                             savedPresets = TextStyleAiJsonEngine.savePreset(context, saved)
                             onApplyStyledClip(styled.copy(customStyleName = finalName))
-                            statusMsg = "Saved & applied "$finalName"!"
+                            statusMsg = "Saved & applied \"$finalName\"!"
                             isError = false
                         }.onFailure { err ->
                             statusMsg = err.message ?: "Invalid JSON"
