@@ -478,13 +478,28 @@ object ContextKeyframeRouter {
         if (!UniversalKeyframeEngine.hasAnyKeyframes(raw.keyframeChannels)) return after
         val localMs = (globalTimeMs - raw.startMs).coerceIn(0L, raw.durationMs.coerceAtLeast(1L))
         val deltas = mutableMapOf<AnimatableProperty, Float>()
-        if (abs(after.posX - resolvedBefore.posX) > 0.0005f) deltas[AnimatableProperty.POS_X] = after.posX
-        if (abs(after.posY - resolvedBefore.posY) > 0.0005f) deltas[AnimatableProperty.POS_Y] = after.posY
-        if (abs(after.scale - resolvedBefore.scale) > 0.001f) deltas[AnimatableProperty.SCALE_X] = after.scale
-        if (abs(after.rotationDeg - resolvedBefore.rotationDeg) > 0.05f) deltas[AnimatableProperty.ROTATION] = after.rotationDeg
-        if (abs(after.opacity - resolvedBefore.opacity) > 0.002f) deltas[AnimatableProperty.OPACITY] = after.opacity
-        if (abs(after.letterSpacing - resolvedBefore.letterSpacing) > 0.002f) deltas[AnimatableProperty.TEXT_TRACKING] = after.letterSpacing
-        if (deltas.isEmpty()) return after
+        if (abs(after.posX - resolvedBefore.posX) > 0.00001f) deltas[AnimatableProperty.POS_X] = after.posX
+        if (abs(after.posY - resolvedBefore.posY) > 0.00001f) deltas[AnimatableProperty.POS_Y] = after.posY
+        if (abs(after.scale - resolvedBefore.scale) > 0.0001f) deltas[AnimatableProperty.SCALE_X] = after.scale
+        if (abs(after.rotationDeg - resolvedBefore.rotationDeg) > 0.005f) deltas[AnimatableProperty.ROTATION] = after.rotationDeg
+        if (abs(after.opacity - resolvedBefore.opacity) > 0.0005f) deltas[AnimatableProperty.OPACITY] = after.opacity
+        if (abs(after.letterSpacing - resolvedBefore.letterSpacing) > 0.0005f) deltas[AnimatableProperty.TEXT_TRACKING] = after.letterSpacing
+        if (deltas.isEmpty()) {
+            return after.copy(
+                posX = raw.posX,
+                posY = raw.posY,
+                scale = raw.scale,
+                rotationDeg = raw.rotationDeg,
+                opacity = raw.opacity,
+                letterSpacing = raw.letterSpacing,
+                keyframeChannels = raw.keyframeChannels
+            )
+        }
+        // Keep X & Y coupled whenever moving so slow axis movement never snaps back
+        if (AnimatableProperty.POS_X in deltas || AnimatableProperty.POS_Y in deltas) {
+            deltas[AnimatableProperty.POS_X] = after.posX
+            deltas[AnimatableProperty.POS_Y] = after.posY
+        }
         val nextCh = UniversalKeyframeEngine.autoRecordIfKeyframed(
             channels = raw.keyframeChannels,
             localTimeMs = localMs,
@@ -511,14 +526,30 @@ object ContextKeyframeRouter {
         if (!UniversalKeyframeEngine.hasAnyKeyframes(raw.keyframeChannels)) return after
         val localMs = (globalTimeMs - raw.startTimeMs).coerceIn(0L, raw.durationMs.coerceAtLeast(1L))
         val deltas = mutableMapOf<AnimatableProperty, Float>()
-        if (abs(after.x - resolvedBefore.x) > 0.0005f) deltas[AnimatableProperty.POS_X] = after.x
-        if (abs(after.y - resolvedBefore.y) > 0.0005f) deltas[AnimatableProperty.POS_Y] = after.y
-        if (abs(after.widthFrac - resolvedBefore.widthFrac) > 0.001f) deltas[AnimatableProperty.SCALE_X] = after.widthFrac
-        if (abs(after.rotationDeg - resolvedBefore.rotationDeg) > 0.05f) deltas[AnimatableProperty.ROTATION] = after.rotationDeg
-        if (abs(after.opacity - resolvedBefore.opacity) > 0.002f) deltas[AnimatableProperty.OPACITY] = after.opacity
-        if (abs(after.maskFeather - resolvedBefore.maskFeather) > 0.002f) deltas[AnimatableProperty.MASK_FEATHER] = after.maskFeather
-        if (abs(after.blurRadius - resolvedBefore.blurRadius) > 0.1f) deltas[AnimatableProperty.BLUR_RADIUS] = after.blurRadius
-        if (deltas.isEmpty()) return after
+        if (abs(after.x - resolvedBefore.x) > 0.00001f) deltas[AnimatableProperty.POS_X] = after.x
+        if (abs(after.y - resolvedBefore.y) > 0.00001f) deltas[AnimatableProperty.POS_Y] = after.y
+        if (abs(after.widthFrac - resolvedBefore.widthFrac) > 0.0001f) deltas[AnimatableProperty.SCALE_X] = after.widthFrac
+        if (abs(after.rotationDeg - resolvedBefore.rotationDeg) > 0.005f) deltas[AnimatableProperty.ROTATION] = after.rotationDeg
+        if (abs(after.opacity - resolvedBefore.opacity) > 0.0005f) deltas[AnimatableProperty.OPACITY] = after.opacity
+        if (abs(after.maskFeather - resolvedBefore.maskFeather) > 0.0005f) deltas[AnimatableProperty.MASK_FEATHER] = after.maskFeather
+        if (abs(after.blurRadius - resolvedBefore.blurRadius) > 0.02f) deltas[AnimatableProperty.BLUR_RADIUS] = after.blurRadius
+        if (deltas.isEmpty()) {
+            return after.copy(
+                x = raw.x,
+                y = raw.y,
+                widthFrac = raw.widthFrac,
+                rotationDeg = raw.rotationDeg,
+                opacity = raw.opacity,
+                maskFeather = raw.maskFeather,
+                blurRadius = raw.blurRadius,
+                keyframeChannels = raw.keyframeChannels
+            )
+        }
+        // Keep X & Y coupled whenever moving so slow diagonal drags never freeze/snap back
+        if (AnimatableProperty.POS_X in deltas || AnimatableProperty.POS_Y in deltas) {
+            deltas[AnimatableProperty.POS_X] = after.x
+            deltas[AnimatableProperty.POS_Y] = after.y
+        }
         val nextCh = UniversalKeyframeEngine.autoRecordIfKeyframed(
             channels = raw.keyframeChannels,
             localTimeMs = localMs,

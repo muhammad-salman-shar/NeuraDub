@@ -5,7 +5,10 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.BlurMaskFilter
+import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Shader
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
@@ -31,11 +34,18 @@ object TextClipRenderer {
 
     val FONT_OPTIONS: List<Pair<String, String>> = listOf(
         "bold" to "Bold",
+        "display" to "Heavy",
+        "condensed" to "Tall",
         "sans" to "Sans",
         "serif" to "Serif",
-        "condensed" to "Tall",
         "mono" to "Mono",
-        "display" to "Heavy"
+        "thin" to "Thin",
+        "light" to "Light",
+        "medium" to "Medium",
+        "slab" to "Slab",
+        "casual" to "Casual",
+        "cursive" to "Script",
+        "wide" to "Wide"
     )
 
     fun resolveTypeface(fontId: String, isBold: Boolean, isItalic: Boolean): Typeface {
@@ -45,11 +55,18 @@ object TextClipRenderer {
             isItalic -> Typeface.ITALIC
             else -> Typeface.NORMAL
         }
-        val base = when (fontId) {
+        val base = when (fontId.lowercase()) {
             "serif" -> Typeface.SERIF
             "mono" -> Typeface.MONOSPACE
             "condensed" -> Typeface.create("sans-serif-condensed", Typeface.NORMAL)
             "display" -> Typeface.create("sans-serif-black", Typeface.NORMAL)
+            "thin" -> Typeface.create("sans-serif-thin", Typeface.NORMAL)
+            "light" -> Typeface.create("sans-serif-light", Typeface.NORMAL)
+            "medium" -> Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            "slab" -> Typeface.create("serif-monospace", Typeface.NORMAL)
+            "casual" -> Typeface.create("casual", Typeface.NORMAL)
+            "cursive" -> Typeface.create("cursive", Typeface.NORMAL)
+            "wide" -> Typeface.create("sans-serif-black", Typeface.NORMAL)
             "bold" -> Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             else -> Typeface.SANS_SERIF
         }
@@ -69,6 +86,12 @@ object TextClipRenderer {
             typeface = resolveTypeface(clip.fontId, clip.isBold, clip.isItalic)
             isUnderlineText = clip.isUnderline && !isStroke
             letterSpacing = clip.letterSpacing.coerceIn(-2f, 12f) * 0.04f
+            if (kotlin.math.abs(clip.skewX) > 0.005f) {
+                textSkewX = clip.skewX.coerceIn(-0.45f, 0.45f)
+            }
+            if (clip.fontId.equals("wide", ignoreCase = true)) {
+                textScaleX = 1.22f
+            }
             if (isStroke) {
                 style = Paint.Style.STROKE
                 strokeJoin = Paint.Join.ROUND
@@ -79,9 +102,14 @@ object TextClipRenderer {
                 style = Paint.Style.FILL
                 color = applyAlphaToArgb(clip.textColorHex.toInt(), totalAlpha)
                 if (clip.shadowEnabled) {
-                    val rad = (stageMinDim * (clip.shadowRadius.coerceIn(0f, 12f) / 260f)).coerceAtLeast(1f)
+                    val rad = (stageMinDim * (clip.shadowRadius.coerceIn(0f, 16f) / 260f)).coerceAtLeast(1f)
                     val shCol = applyAlphaToArgb(clip.shadowColorHex.toInt(), totalAlpha)
-                    setShadowLayer(rad, rad * 0.35f, rad * 0.45f, shCol)
+                    setShadowLayer(
+                        rad,
+                        rad * clip.shadowOffsetX.coerceIn(-2.5f, 2.5f),
+                        rad * clip.shadowOffsetY.coerceIn(-2.5f, 2.5f),
+                        shCol
+                    )
                 }
             }
         }
@@ -195,16 +223,52 @@ object TextClipRenderer {
             canvas.drawRoundRect(rect, corner, corner, bgPaint)
         }
 
-        // 2. Border Stroke Pass (drawn behind fill)
+        // 2. Optional Neon / Soft Outer Glow Pass (drawn behind stroke & fill)
         canvas.translate(-contentW / 2f, -contentH / 2f)
+        if (clip.glowEnabled && clip.glowRadius > 0.5f && Color.alpha(clip.glowColorHex.toInt()) > 4) {
+            val glowPx = (minDim * (clip.glowRadius.coerceIn(0.5f, 24f) / 180f) * clip.scale.coerceIn(0.4f, 2.5f)).coerceAtLeast(2f)
+            val glowPaint = buildTextPaint(clip, minDim, eval.alpha, isStroke = false).apply {
+                clearShadowLayer()
+                color = applyAlphaToArgb(clip.glowColorHex.toInt(), clip.opacity.coerceIn(0.05f, 1f) * eval.alpha)
+                maskFilter = BlurMaskFilter(glowPx, BlurMaskFilter.Blur.NORMAL)
+            }
+            val glowLayout = makeLayout(displayText, glowPaint, tightW, clip.alignment, clip.lineHeightMult)
+            glowLayout.draw(canvas)
+        }
+
+        // 3. Border Stroke Pass (drawn behind fill)
         if (clip.borderWidthDp > 0.1f && Color.alpha(clip.borderColorHex.toInt()) > 4) {
             val strokePaint = buildTextPaint(clip, minDim, eval.alpha, isStroke = true)
             val strokeLayout = makeLayout(displayText, strokePaint, tightW, clip.alignment, clip.lineHeightMult)
             strokeLayout.draw(canvas)
         }
 
-        // 3. Fill Pass (with optional drop shadow)
-        fillLayout.draw(canvas)
+        // 4. Fill Pass (supports 2-stop or 3-stop AI Gradient + Drop Shadow!)
+        if (clip.gradientEnabled) {
+            val totalA = clip.opacity.coerceIn(0.05f, 1f) * eval.alpha
+            val cStart = applyAlphaToArgb(clip.gradientStartHex.toInt(), totalA)
+            val cEnd = applyAlphaToArgb(clip.gradientEndHex.toInt(), totalA)
+            val hasMid = Color.alpha(clip.gradientMidHex.toInt()) > 4
+            val rad = Math.toRadians(clip.gradientAngleDeg.toDouble())
+            val dx = kotlin.math.cos(rad).toFloat() * contentW * 0.5f
+            val dy = kotlin.math.sin(rad).toFloat() * contentH * 0.5f
+            val gCx = contentW * 0.5f
+            val gCy = contentH * 0.5f
+            val colors = if (hasMid) {
+                intArrayOf(cStart, applyAlphaToArgb(clip.gradientMidHex.toInt(), totalA), cEnd)
+            } else {
+                intArrayOf(cStart, cEnd)
+            }
+            val stops = if (hasMid) floatArrayOf(0f, 0.5f, 1f) else floatArrayOf(0f, 1f)
+            fillPaint.shader = LinearGradient(
+                gCx - dx, gCy - dy, gCx + dx, gCy + dy,
+                colors, stops, Shader.TileMode.CLAMP
+            )
+            val gradLayout = makeLayout(displayText, fillPaint, tightW, clip.alignment, clip.lineHeightMult)
+            gradLayout.draw(canvas)
+        } else {
+            fillLayout.draw(canvas)
+        }
         canvas.restore()
 
         return MeasuredTextBounds(

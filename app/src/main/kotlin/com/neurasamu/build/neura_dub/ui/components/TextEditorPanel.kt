@@ -48,6 +48,15 @@ import com.neurasamu.build.neura_dub.ui.theme.StudioCyan
 import com.neurasamu.build.neura_dub.ui.theme.StudioRose
 import com.neurasamu.build.neura_dub.ui.theme.StudioSurfaceHighest
 import com.neurasamu.build.neura_dub.ui.theme.TextSecondary
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.runtime.mutableStateOf
+import com.neurasamu.build.neura_dub.media.SavedTextStylePreset
+import com.neurasamu.build.neura_dub.media.TextStyleAiJsonEngine
+import java.util.UUID
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -92,6 +101,7 @@ fun TextActionToolbar(
     hasSelectedClip: Boolean,
     canSplit: Boolean,
     onAddText: () -> Unit,
+    onCreateStyle: () -> Unit,
     onEditSelected: () -> Unit,
     onSplitSelected: () -> Unit,
     onDuplicateSelected: () -> Unit,
@@ -135,6 +145,7 @@ fun TextActionToolbar(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 TextActionTile("Add", StudioIcons.TextTool, Color(0xFFA2C997), enabled = true, onClick = onAddText)
+                TextActionTile("Create", StudioIcons.SparklesMagic, Color(0xFFFFD54F), enabled = true, onClick = onCreateStyle)
                 TextActionTile("Edit", StudioIcons.EditPencil, Color.White, enabled = hasSelectedClip, onClick = onEditSelected)
                 TextActionTile("Split", StudioIcons.Scissors, StudioCyan, enabled = canSplit, onClick = onSplitSelected)
                 TextActionTile("Duplicate", StudioIcons.Duplicate, Color.White, enabled = hasSelectedClip, onClick = onDuplicateSelected)
@@ -199,6 +210,7 @@ private fun TextActionTile(
 fun TextStyleEditorSheet(
     clip: TextClipItem,
     onUpdateClip: ((TextClipItem) -> TextClipItem) -> Unit,
+    onOpenCreateStyle: () -> Unit = {},
     onDone: () -> Unit
 ) {
     var activeTab by remember { mutableIntStateOf(0) }
@@ -273,6 +285,22 @@ fun TextStyleEditorSheet(
                 }
                 EditorIconTab(StudioIcons.FormatLines, "Format", activeTab == 3) { activeTab = 3 }
                 EditorIconTab(StudioIcons.AnimMotion, "Animation", activeTab == 4) { activeTab = 4 }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xFFFFD54F).copy(alpha = 0.18f))
+                        .border(1.dp, Color(0xFFFFD54F).copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                        .clickable(onClick = onOpenCreateStyle)
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "✦ Create",
+                        color = Color(0xFFFFD54F),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
             }
 
             Box(
@@ -768,5 +796,339 @@ private fun FormatTogglePill(label: String, active: Boolean, onClick: () -> Unit
             fontSize = 11.sp,
             fontWeight = FontWeight.ExtraBold
         )
+    }
+}
+
+
+/**
+ * AI Font & Style JSON Creator Sheet ("Create" inside Text Tool):
+ * 1. Copy Sample Prompt -> user pastes in any AI + writes/attaches reference style at the bottom.
+ * 2. Paste AI JSON -> 1-tap Apply to current text (or create new styled text) & Save Preset for reuse.
+ */
+@Composable
+fun TextAiCreateStyleSheet(
+    clip: TextClipItem?,
+    onApplyStyledClip: (TextClipItem) -> Unit,
+    onClose: () -> Unit
+) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+
+    var jsonText by remember { mutableStateOf("") }
+    var presetName by remember { mutableStateOf("") }
+    var statusMsg by remember { mutableStateOf<String?>(null) }
+    var isError by remember { mutableStateOf(false) }
+    var savedPresets by remember { mutableStateOf(TextStyleAiJsonEngine.loadSavedPresets(context)) }
+
+    fun applyJson(raw: String, autoLabel: String? = null) {
+        val base = clip ?: TextClipItem(id = "tmp_create", text = "SaMuDub")
+        val res = TextStyleAiJsonEngine.parseAndApplyStyleJson(raw, base)
+        res.onSuccess { (parsedName, styled) ->
+            val finalName = autoLabel?.takeIf { it.isNotBlank() } ?: parsedName
+            onApplyStyledClip(styled.copy(customStyleName = finalName))
+            if (presetName.isBlank()) presetName = finalName
+            statusMsg = "Applied "$finalName"!"
+            isError = false
+        }.onFailure { err ->
+            statusMsg = err.message ?: "Invalid JSON"
+            isError = true
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = 460.dp)
+            .verticalScroll(rememberScrollState())
+            .background(Color(0xFF17171D))
+            .border(1.dp, StudioBorder, RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(9.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column {
+                Text(
+                    text = "✦ Create AI Font & Style",
+                    color = Color(0xFFFFD54F),
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+                Text(
+                    text = "Copy prompt -> Paste in any AI + write your style -> Paste JSON below",
+                    color = TextSecondary,
+                    fontSize = 10.5.sp
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(StudioCyan)
+                    .clickable(onClick = onClose),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(StudioIcons.CheckMark, "Done", tint = StudioBg, modifier = Modifier.size(15.dp))
+            }
+        }
+
+        // Step 1: Copy Sample Prompt + Paste JSON quick actions
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(1.3f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xFFFFD54F))
+                    .clickable {
+                        clipboard.setText(AnnotatedString(TextStyleAiJsonEngine.SAMPLE_AI_TEXT_STYLE_PROMPT))
+                        statusMsg = "Sample Prompt copied! Paste in any AI & write your style at the end."
+                        isError = false
+                    }
+                    .padding(vertical = 9.dp, horizontal = 10.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "Copy Sample Prompt",
+                    color = Color.Black,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xFF262632))
+                    .border(1.dp, StudioCyan.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+                    .clickable {
+                        val pasted = clipboard.getText()?.text.orEmpty()
+                        if (pasted.isNotBlank()) {
+                            jsonText = pasted
+                            statusMsg = "JSON pasted! Tap Apply Style."
+                            isError = false
+                        } else {
+                            statusMsg = "Clipboard is empty"
+                            isError = true
+                        }
+                    }
+                    .padding(vertical = 9.dp, horizontal = 10.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "Paste JSON",
+                    color = StudioCyan,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+
+        // Starter 1-tap Pro AI Styles
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Starters:", color = TextSecondary, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+            TextStyleAiJsonEngine.STARTER_STYLE_PRESETS.forEach { (title, sampleJson) ->
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xFF23232E))
+                        .border(1.dp, Color(0xFF39394A), RoundedCornerShape(8.dp))
+                        .clickable {
+                            jsonText = sampleJson
+                            presetName = title
+                            applyJson(sampleJson, title)
+                        }
+                        .padding(horizontal = 9.dp, vertical = 5.dp)
+                ) {
+                    Text(title, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+
+        // JSON Input Field
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 78.dp, max = 128.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color(0xFF101016))
+                .border(1.dp, if (isError) StudioRose else Color(0xFF343444), RoundedCornerShape(10.dp))
+                .padding(10.dp)
+        ) {
+            BasicTextField(
+                value = jsonText,
+                onValueChange = { jsonText = it },
+                textStyle = TextStyle(
+                    color = Color(0xFFE6F4FF),
+                    fontSize = 11.5.sp,
+                    fontFamily = FontFamily.Monospace
+                ),
+                cursorBrush = SolidColor(StudioCyan),
+                maxLines = 6,
+                modifier = Modifier.fillMaxWidth(),
+                decorationBox = { inner ->
+                    if (jsonText.isBlank()) {
+                        Text(
+                            text = "Paste AI-generated JSON here... {"style_name": "...", "font_id": "display", ...}",
+                            color = Color(0xFF666678),
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                    inner()
+                }
+            )
+        }
+
+        // Optional Preset Name + Apply / Save buttons
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0xFF23232D))
+                    .border(1.dp, StudioBorder, RoundedCornerShape(8.dp))
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
+            ) {
+                BasicTextField(
+                    value = presetName,
+                    onValueChange = { presetName = it },
+                    textStyle = TextStyle(color = Color.White, fontSize = 12.sp),
+                    cursorBrush = SolidColor(StudioCyan),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    decorationBox = { inner ->
+                        if (presetName.isBlank()) {
+                            Text("Preset name (optional)", color = Color(0xFF707082), fontSize = 11.5.sp)
+                        }
+                        inner()
+                    }
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(StudioCyan)
+                    .clickable {
+                        if (jsonText.isBlank()) {
+                            statusMsg = "Paste JSON first (or tap a Starter above)"
+                            isError = true
+                        } else {
+                            applyJson(jsonText, presetName.ifBlank { null })
+                        }
+                    }
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
+            ) {
+                Text("Apply", color = Color.Black, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+            }
+
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(Color(0xFF282834))
+                    .border(1.dp, Color(0xFFFFD54F).copy(alpha = 0.6f), RoundedCornerShape(9.dp))
+                    .clickable {
+                        if (jsonText.isBlank()) {
+                            statusMsg = "Paste valid JSON before saving"
+                            isError = true
+                            return@clickable
+                        }
+                        val base = clip ?: TextClipItem(id = "tmp", text = "Text")
+                        val res = TextStyleAiJsonEngine.parseAndApplyStyleJson(jsonText, base)
+                        res.onSuccess { (parsedName, styled) ->
+                            val finalName = presetName.ifBlank { parsedName }
+                            val saved = SavedTextStylePreset(
+                                id = "ts_${UUID.randomUUID().toString().take(8)}",
+                                name = finalName,
+                                json = TextStyleAiJsonEngine.extractJsonBlock(jsonText),
+                                previewColorHex = if (styled.gradientEnabled) styled.gradientStartHex else styled.textColorHex,
+                                previewBgHex = if ((styled.labelBgColorHex ushr 24) > 20L) styled.labelBgColorHex else 0xFF222330
+                            )
+                            savedPresets = TextStyleAiJsonEngine.savePreset(context, saved)
+                            onApplyStyledClip(styled.copy(customStyleName = finalName))
+                            statusMsg = "Saved & applied "$finalName"!"
+                            isError = false
+                        }.onFailure { err ->
+                            statusMsg = err.message ?: "Invalid JSON"
+                            isError = true
+                        }
+                    }
+                    .padding(horizontal = 11.dp, vertical = 8.dp)
+            ) {
+                Text("Save", color = Color(0xFFFFD54F), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+
+        if (!statusMsg.isNullOrBlank()) {
+            Text(
+                text = statusMsg!!,
+                color = if (isError) StudioRose else Color(0xFF4ADE80),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium
+            )
+        }
+
+        // Saved Custom Presets Strip
+        if (savedPresets.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Your Saved AI Styles:", color = TextSecondary, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    savedPresets.forEach { preset ->
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(preset.previewBgHex.toInt()))
+                                .border(1.dp, Color(preset.previewColorHex.toInt()).copy(alpha = 0.7f), RoundedCornerShape(8.dp))
+                                .clickable {
+                                    jsonText = preset.json
+                                    presetName = preset.name
+                                    applyJson(preset.json, preset.name)
+                                }
+                                .padding(horizontal = 9.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = preset.name,
+                                color = Color(preset.previewColorHex.toInt()),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "×",
+                                color = StudioRose,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                modifier = Modifier.clickable {
+                                    savedPresets = TextStyleAiJsonEngine.deletePreset(context, preset.id)
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }

@@ -219,6 +219,19 @@ data class TextClipItem(
     val animOut: String = "none",
     val animInDurationMs: Long = 400L,
     val animOutDurationMs: Long = 400L,
+    // AI Custom Text Style fields (2/3-stop gradient, neon glow, 3D shadow offset, slant)
+    val gradientEnabled: Boolean = false,
+    val gradientStartHex: Long = 0xFFFFD54F,
+    val gradientMidHex: Long = 0x00000000,
+    val gradientEndHex: Long = 0xFFFF4081,
+    val gradientAngleDeg: Float = 90f,
+    val glowEnabled: Boolean = false,
+    val glowColorHex: Long = 0xFF00E5FF,
+    val glowRadius: Float = 10f,
+    val shadowOffsetX: Float = 0.35f,
+    val shadowOffsetY: Float = 0.45f,
+    val skewX: Float = 0f,
+    val customStyleName: String = "",
     val keyframeChannels: Map<AnimatableProperty, KeyframeChannel> = emptyMap()
 ) {
     fun endMs(): Long = startMs + durationMs.coerceAtLeast(300L)

@@ -4,6 +4,11 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateRotation
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
@@ -119,20 +124,78 @@ fun TextStageOverlay(
             }
         }
 
-        // 2. Interactive Selection & Transform Overlay (active in Text Mode)
+        // 2. Interactive Selection & Anywhere-on-Preview Drag/Pinch/Rotate Overlay (active in Text Mode)
         if (isTextModeActive) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .pointerInput(stageW, stageH) {
-                        detectTapGestures { tap ->
-                            val hitClip = latestClips
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val downPos = down.position
+                            val hitOnDown = latestClips
                                 .sortedByDescending { it.laneIndex }
                                 .firstOrNull { c ->
                                     val b = latestBoundsMap[c.id] ?: return@firstOrNull false
-                                    pointInRotatedBox(tap.x, tap.y, b, padPx = 18f)
+                                    pointInRotatedBox(downPos.x, downPos.y, b, padPx = 18f)
                                 }
-                            latestOnSelect(hitClip?.id)
+
+                            val activeTargetId = hitOnDown?.id
+                                ?: latestSelectedId?.takeIf { id -> latestClips.any { it.id == id } }
+                                ?: latestClips.lastOrNull { latestBoundsMap.containsKey(it.id) }?.id
+
+                            if (hitOnDown != null && hitOnDown.id != latestSelectedId) {
+                                latestOnSelect(hitOnDown.id)
+                            }
+                            if (activeTargetId == null) return@awaitEachGesture
+
+                            var movedPx = 0f
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val pressed = event.changes.filter { it.pressed }
+                                    if (pressed.isEmpty()) break
+
+                                    val pan = event.calculatePan()
+                                    val zoom = if (pressed.size >= 2) event.calculateZoom() else 1f
+                                    val rot = if (pressed.size >= 2) event.calculateRotation() else 0f
+                                    movedPx += hypot(pan.x, pan.y)
+
+                                    if (pressed.size >= 2) {
+                                        showSnapCenterX = false
+                                        showSnapCenterY = false
+                                        latestOnUpdate(activeTargetId) { prev ->
+                                            prev.copy(
+                                                posX = (prev.posX + pan.x / stageW).coerceIn(-0.4f, 1.4f),
+                                                posY = (prev.posY + pan.y / stageH).coerceIn(-0.4f, 1.4f),
+                                                scale = (prev.scale * zoom).coerceIn(0.35f, 3.5f),
+                                                rotationDeg = (prev.rotationDeg + rot) % 360f
+                                            )
+                                        }
+                                        pressed.forEach { it.consume() }
+                                    } else if (pan != Offset.Zero && movedPx > 3f) {
+                                        latestOnUpdate(activeTargetId) { prev ->
+                                            var nx = (prev.posX + pan.x / stageW).coerceIn(-0.4f, 1.4f)
+                                            var ny = (prev.posY + pan.y / stageH).coerceIn(-0.4f, 1.4f)
+                                            val snapX = abs(nx - 0.5f) < 0.018f
+                                            val snapY = abs(ny - 0.5f) < 0.018f
+                                            if (snapX) nx = 0.5f
+                                            if (snapY) ny = 0.5f
+                                            showSnapCenterX = snapX
+                                            showSnapCenterY = snapY
+                                            prev.copy(posX = nx, posY = ny)
+                                        }
+                                        pressed.forEach { it.consume() }
+                                    }
+                                }
+                            } finally {
+                                showSnapCenterX = false
+                                showSnapCenterY = false
+                            }
+                            // Only change selection on a clean tap (no drag)
+                            if (movedPx < 8f && hitOnDown != null) {
+                                latestOnSelect(hitOnDown.id)
+                            }
                         }
                     }
             )

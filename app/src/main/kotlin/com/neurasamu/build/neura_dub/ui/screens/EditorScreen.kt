@@ -20,6 +20,7 @@ import com.neurasamu.build.neura_dub.ui.components.StabilizerToolPanel
 import com.neurasamu.build.neura_dub.ui.components.MultiTrackStageBridge
 import com.neurasamu.build.neura_dub.ui.components.MultiTrackStageOverlay
 import com.neurasamu.build.neura_dub.ui.components.WatermarkEditorPanel
+import com.neurasamu.build.neura_dub.ui.components.TextAiCreateStyleSheet
 import com.neurasamu.build.neura_dub.ui.components.TextStyleEditorSheet
 import com.neurasamu.build.neura_dub.ui.components.MakeEffectsUiState
 import com.neurasamu.build.neura_dub.ui.components.MakeEffectsBottomSheetContent
@@ -289,6 +290,7 @@ fun EditorScreen(
     val isTextToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.TEXT
     var selectedTextClipId by remember { mutableStateOf<String?>(null) }
     var isTextStyleEditorOpen by remember { mutableStateOf(false) }
+    var isTextCreateStyleOpen by remember { mutableStateOf(false) }
     val isAnimToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.ANIMATION
     var selectedAnimClipId by remember { mutableStateOf<String?>(null) }
     var isAnimPickerOpen by remember { mutableStateOf(false) }
@@ -304,6 +306,7 @@ fun EditorScreen(
     LaunchedEffect(isTextToolMode) {
         if (!isTextToolMode) {
             isTextStyleEditorOpen = false
+            isTextCreateStyleOpen = false
             selectedTextClipId = null
         } else if (selectedTextClipId == null) {
             selectedTextClipId = project.editState.textClips.firstOrNull()?.id
@@ -753,7 +756,38 @@ fun EditorScreen(
                 )
             } else if (isTextToolMode) {
                 val selTextClip = project.editState.textClips.find { it.id == selectedTextClipId }
-                if (isTextStyleEditorOpen && selTextClip != null) {
+                if (isTextCreateStyleOpen) {
+                    TextAiCreateStyleSheet(
+                        clip = selTextClip,
+                        onApplyStyledClip = { styled ->
+                            if (selTextClip != null) {
+                                onUpdateEdit { s ->
+                                    s.copy(textClips = s.textClips.map { tc ->
+                                        if (tc.id == selTextClip.id) styled.copy(id = tc.id, startMs = tc.startMs, durationMs = tc.durationMs, posX = tc.posX, posY = tc.posY, keyframeChannels = tc.keyframeChannels) else tc
+                                    })
+                                }
+                            } else {
+                                val baseNew = TextTimelineEngine.createNewTextClip(
+                                    existingClips = project.editState.textClips,
+                                    playheadMs = currentTimeMsState.value,
+                                    totalDurationMs = totalProjectDurMs,
+                                    initialText = styled.text.ifBlank { "Text" }
+                                )
+                                val merged = styled.copy(
+                                    id = baseNew.id,
+                                    startMs = baseNew.startMs,
+                                    durationMs = baseNew.durationMs,
+                                    laneIndex = baseNew.laneIndex,
+                                    posX = baseNew.posX,
+                                    posY = baseNew.posY
+                                )
+                                onUpdateEdit { s -> s.copy(textClips = s.textClips + merged) }
+                                selectedTextClipId = merged.id
+                            }
+                        },
+                        onClose = { isTextCreateStyleOpen = false }
+                    )
+                } else if (isTextStyleEditorOpen && selTextClip != null) {
                     TextStyleEditorSheet(
                         clip = selTextClip,
                         onUpdateClip = { transform ->
@@ -762,6 +796,10 @@ fun EditorScreen(
                                     if (tc.id == selTextClip.id) transform(tc) else tc
                                 })
                             }
+                        },
+                        onOpenCreateStyle = {
+                            isTextStyleEditorOpen = false
+                            isTextCreateStyleOpen = true
                         },
                         onDone = { isTextStyleEditorOpen = false }
                     )
@@ -784,6 +822,10 @@ fun EditorScreen(
                             onUpdateEdit { s -> s.copy(textClips = s.textClips + newClip) }
                             selectedTextClipId = newClip.id
                             isTextStyleEditorOpen = true
+                        },
+                        onCreateStyle = {
+                            isTextStyleEditorOpen = false
+                            isTextCreateStyleOpen = true
                         },
                         onEditSelected = {
                             if (selTextClip != null) isTextStyleEditorOpen = true

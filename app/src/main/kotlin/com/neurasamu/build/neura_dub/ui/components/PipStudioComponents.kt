@@ -165,18 +165,19 @@ fun InteractivePipStageOverlay(
         val hitR = with(density) { 26.dp.toPx() }
         val borderStroke = with(density) { 1.6.dp.toPx() }
 
-        val gestureMod = if (isPipToolMode) {
+        val gestureMod = if (isPipToolMode || selectedPipId != null) {
             Modifier.pointerInput(stageW, stageH) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val downPos = down.position
+                    val tNow = currentTimeMsState.value
                     val activeList = latestClips.filter {
-                        currentTimeMsState.value in it.startTimeMs..(it.startTimeMs + it.durationMs)
+                        tNow in it.startTimeMs..(it.startTimeMs + it.durationMs)
                     }
                     if (activeList.isEmpty()) return@awaitEachGesture
 
                     val rawSel = activeList.find { it.id == latestSelectedId } ?: activeList.last()
-                    val sel = UniversalKeyframeEngine.resolvePipClipAt(rawSel, currentTimeMsState.value)
+                    val sel = UniversalKeyframeEngine.resolvePipClipAt(rawSel, tNow)
                     val (bw, bh) = PipLayerRenderer.computePipBoxSizePx(sel, stageW, stageH)
                     val cx = sel.x * stageW
                     val cy = sel.y * stageH
@@ -190,23 +191,25 @@ fun InteractivePipStageOverlay(
                     val bl = corner(-bw * 0.5f, bh * 0.5f)
                     val br = corner(bw * 0.5f, bh * 0.5f)
 
-                    // Check 4 corner buttons first
-                    if (hypot(downPos.x - tl.x, downPos.y - tl.y) <= hitR) {
-                        latestOnDelete(sel.id)
-                        down.consume()
-                        return@awaitEachGesture
-                    }
-                    if (hypot(downPos.x - tr.x, downPos.y - tr.y) <= hitR) {
-                        latestOnSelect(sel.id)
-                        latestOnEdit()
-                        down.consume()
-                        return@awaitEachGesture
-                    }
-                    if (hypot(downPos.x - bl.x, downPos.y - bl.y) <= hitR) {
-                        latestOnSelect(sel.id)
-                        latestOnUpdate(sel.id) { it.copy(flipHorizontal = !it.flipHorizontal) }
-                        down.consume()
-                        return@awaitEachGesture
+                    // Check 4 corner buttons first (only when selection chrome is visible)
+                    if (isPipToolMode) {
+                        if (hypot(downPos.x - tl.x, downPos.y - tl.y) <= hitR) {
+                            latestOnDelete(sel.id)
+                            down.consume()
+                            return@awaitEachGesture
+                        }
+                        if (hypot(downPos.x - tr.x, downPos.y - tr.y) <= hitR) {
+                            latestOnSelect(sel.id)
+                            latestOnEdit()
+                            down.consume()
+                            return@awaitEachGesture
+                        }
+                        if (hypot(downPos.x - bl.x, downPos.y - bl.y) <= hitR) {
+                            latestOnSelect(sel.id)
+                            latestOnUpdate(sel.id) { it.copy(flipHorizontal = !it.flipHorizontal) }
+                            down.consume()
+                            return@awaitEachGesture
+                        }
                     }
 
                     var dragMode = PipDragMode.NONE
@@ -216,16 +219,17 @@ fun InteractivePipStageOverlay(
                     var startWidthFrac = sel.widthFrac
                     var startRot = sel.rotationDeg
 
-                    if (hypot(downPos.x - br.x, downPos.y - br.y) <= hitR) {
+                    if (isPipToolMode && hypot(downPos.x - br.x, downPos.y - br.y) <= hitR) {
                         dragMode = PipDragMode.RESIZE_ROTATE
                         startHandleDist = hypot(downPos.x - cx, downPos.y - cy).coerceAtLeast(16f)
                         startHandleAngle = Math.toDegrees(atan2((downPos.y - cy).toDouble(), (downPos.x - cx).toDouble())).toFloat()
                         startWidthFrac = sel.widthFrac
                         startRot = sel.rotationDeg
                     } else {
-                        // Hit-test active PIP clips from top to bottom
+                        // Hit-test active PIP clips using KEYFRAME-RESOLVED coordinates!
                         var hitClip: PipClipItem? = null
-                        for (cand in activeList.asReversed()) {
+                        for (rawCand in activeList.asReversed()) {
+                            val cand = UniversalKeyframeEngine.resolvePipClipAt(rawCand, tNow)
                             val (cw, ch) = PipLayerRenderer.computePipBoxSizePx(cand, stageW, stageH)
                             val ccx = cand.x * stageW
                             val ccy = cand.y * stageH
@@ -242,6 +246,11 @@ fun InteractivePipStageOverlay(
                         if (hitClip != null) {
                             targetClipId = hitClip.id
                             latestOnSelect(hitClip.id)
+                            dragMode = PipDragMode.MOVE
+                        } else {
+                            // Anywhere-on-Preview Drag: if a PIP is selected/active, hold & drag ANYWHERE on stage to move/zoom it!
+                            targetClipId = sel.id
+                            latestOnSelect(sel.id)
                             dragMode = PipDragMode.MOVE
                         }
                     }
@@ -263,9 +272,9 @@ fun InteractivePipStageOverlay(
                                 showSnapV = false
                                 latestOnUpdate(targetClipId) { prev ->
                                     prev.copy(
-                                        x = (prev.x + pan.x / stageW).coerceIn(0.02f, 0.98f),
-                                        y = (prev.y + pan.y / stageH).coerceIn(0.02f, 0.98f),
-                                        widthFrac = (prev.widthFrac * zoom).coerceIn(0.12f, 1.30f),
+                                        x = (prev.x + pan.x / stageW).coerceIn(-0.55f, 1.55f),
+                                        y = (prev.y + pan.y / stageH).coerceIn(-0.55f, 1.55f),
+                                        widthFrac = (prev.widthFrac * zoom).coerceIn(0.10f, 2.20f),
                                         rotationDeg = (prev.rotationDeg + rot) % 360f
                                     )
                                 }
@@ -274,7 +283,7 @@ fun InteractivePipStageOverlay(
                                 val curDist = hypot(p.x - cx, p.y - cy).coerceAtLeast(16f)
                                 val curAngle = Math.toDegrees(atan2((p.y - cy).toDouble(), (p.x - cx).toDouble())).toFloat()
                                 val scaleRatio = curDist / startHandleDist
-                                val nextWidth = (startWidthFrac * scaleRatio).coerceIn(0.12f, 1.30f)
+                                val nextWidth = (startWidthFrac * scaleRatio).coerceIn(0.10f, 2.20f)
                                 var nextRot = (startRot + (curAngle - startHandleAngle)) % 360f
                                 if (abs(nextRot) < 4f) nextRot = 0f
                                 latestOnUpdate(targetClipId) { prev ->
@@ -282,10 +291,10 @@ fun InteractivePipStageOverlay(
                                 }
                             } else if (dragMode == PipDragMode.MOVE && pan != Offset.Zero) {
                                 latestOnUpdate(targetClipId) { prev ->
-                                    var nx = (prev.x + pan.x / stageW).coerceIn(0.02f, 0.98f)
-                                    var ny = (prev.y + pan.y / stageH).coerceIn(0.02f, 0.98f)
-                                    val snapV = abs(nx - 0.5f) < 0.022f
-                                    val snapH = abs(ny - 0.5f) < 0.022f
+                                    var nx = (prev.x + pan.x / stageW).coerceIn(-0.55f, 1.55f)
+                                    var ny = (prev.y + pan.y / stageH).coerceIn(-0.55f, 1.55f)
+                                    val snapV = abs(nx - 0.5f) < 0.020f
+                                    val snapH = abs(ny - 0.5f) < 0.020f
                                     if (snapV) nx = 0.5f
                                     if (snapH) ny = 0.5f
                                     showSnapV = snapV
