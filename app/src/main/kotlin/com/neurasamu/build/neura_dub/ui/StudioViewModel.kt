@@ -2673,8 +2673,8 @@ class StudioViewModel @Inject constructor(
             else -> "off"
         }
 
-        // Turning OFF or reusing already-analyzed track is instantaneous!
-        if (normalizedLevel == "off" || (!target.stabilizeTrackPath.isNullOrBlank() && java.io.File(target.stabilizeTrackPath).exists())) {
+        // Turning OFF or reusing an up-to-date v2 KLT+RANSAC track is instantaneous!
+        if (normalizedLevel == "off" || VideoStabilizerEngine.isCurrentVersionTrack(target.stabilizeTrackPath)) {
             stabilizeClipJob?.cancel()
             stabilizeClipJob = null
             _effectsApplyState.value = MakeEffectsUiState()

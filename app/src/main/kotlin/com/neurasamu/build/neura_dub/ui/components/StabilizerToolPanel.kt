@@ -44,11 +44,12 @@ fun StabilizerToolPanel(
     currentLevel: String,
     hasAnalyzedTrack: Boolean,
     isPhotoClip: Boolean,
+    actualCropPercent: Int? = null,
     onSelectLevel: (String) -> Unit,
     onConfirm: () -> Unit
 ) {
     val activeOpt = STABILIZE_LEVELS.firstOrNull { it.id == currentLevel } ?: STABILIZE_LEVELS.first()
-    val cropPct = VideoStabilizerEngine.cropPercentForLevel(currentLevel)
+    val cropPct = actualCropPercent ?: VideoStabilizerEngine.cropPercentForLevel(currentLevel)
 
     Column(
         modifier = Modifier
@@ -78,7 +79,7 @@ fun StabilizerToolPanel(
                     } else if (currentLevel == "off") {
                         activeOpt.desc
                     } else {
-                        "${activeOpt.desc} · Auto-crop ${cropPct}%${if (hasAnalyzedTrack) " · Active" else ""}"
+                        "${activeOpt.desc} · Auto-crop ${cropPct}%${if (hasAnalyzedTrack) " · Optical Flow Active" else ""}"
                     },
                     color = if (currentLevel != "off" && !isPhotoClip) StudioCyan else Color(0xFF8E8E9C),
                     fontSize = 11.sp

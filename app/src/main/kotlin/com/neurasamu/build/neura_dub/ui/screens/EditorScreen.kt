@@ -2934,7 +2934,8 @@ private fun VideoToolDetailPanel(
             VideoTool.STABILIZE -> {
                 StabilizerToolPanel(
                     currentLevel = activeVideoClip?.stabilizeLevel ?: "off",
-                    hasAnalyzedTrack = !activeVideoClip?.stabilizeTrackPath.isNullOrBlank(),
+                    hasAnalyzedTrack = com.neurasamu.build.neura_dub.media.VideoStabilizerEngine.isCurrentVersionTrack(activeVideoClip?.stabilizeTrackPath),
+                    actualCropPercent = com.neurasamu.build.neura_dub.media.VideoStabilizerEngine.actualCropPercent(activeVideoClip),
                     isPhotoClip = activeVideoClip?.isPhoto == true,
                     onSelectLevel = onSetVideoClipStabilizeLevel,
                     onConfirm = onCloseToolDetail
