@@ -301,7 +301,7 @@ object VideoStabilizerEngine {
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (_: Throwable) {
-            null
+            return null
         } finally {
             try { decoder?.stop() } catch (_: Throwable) {}
             try { decoder?.release() } catch (_: Throwable) {}
