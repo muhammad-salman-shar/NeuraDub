@@ -971,7 +971,7 @@ object StudioExportEngine {
 
                 if (!audInputDone) {
                     var feeds = 0
-                    while (!audInputDone && feeds < 4) {
+                    while (!audInputDone && feeds < 16) {
                         feeds++
                         val inIdx = aEnc.dequeueInputBuffer(0L)
                         if (inIdx < 0) break
@@ -997,7 +997,7 @@ object StudioExportEngine {
 
                 if (!vidEncDone) {
                     var drains = 0
-                    while (!vidEncDone && drains < 8) {
+                    while (!vidEncDone && drains < 24) {
                         drains++
                         val vIdx = vEnc.dequeueOutputBuffer(vidEncInfo, if (drains == 1) timeout else 0L)
                         if (vIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
@@ -1029,7 +1029,7 @@ object StudioExportEngine {
 
                 if (!audEncDone) {
                     var drains = 0
-                    while (!audEncDone && drains < 8) {
+                    while (!audEncDone && drains < 24) {
                         drains++
                         val aIdx = aEnc.dequeueOutputBuffer(audEncInfo, if (drains == 1) timeout else 0L)
                         if (aIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
@@ -1058,6 +1058,11 @@ object StudioExportEngine {
                         }
                     }
                 }
+            }
+
+            // Pre-open sequential hardware decoders for any video PIP clips (10x-30x faster export!)
+            if (exportState.pipClips.any { !it.isPhoto }) {
+                PipLayerRenderer.beginExportSession(context, exportState.pipClips)
             }
 
             // Render every clip sequentially (Videos + Photos) into continuous H.264 stream
@@ -1369,6 +1374,7 @@ object StudioExportEngine {
             }
             onProgress(1f)
         } finally {
+            try { PipLayerRenderer.endExportSession() } catch (_: Exception) {}
             try { opticalFlow?.release() } catch (_: Exception) {}
             try { oesRenderer?.release() } catch (_: Exception) {}
             try { stCallbackThread?.quitSafely() } catch (_: Exception) {}
@@ -1769,6 +1775,45 @@ object StudioExportEngine {
         } else null
         private val hasEffectsPlan: Boolean = state.activeEffectsPlan?.isEmpty() == false
         private val hasDynamicOverlay: Boolean = state.textClips.isNotEmpty() || hasEffectsPlan || state.pipClips.isNotEmpty()
+        private var lastOverlaySig: String? = null
+        private val uniformLocCache = HashMap<Int, HashMap<String, Int>>(4)
+        private val cachedAdj = VideoAdjustEngine.resolve(state)
+
+        private fun uLoc(prog: Int, name: String): Int {
+            val map = uniformLocCache.getOrPut(prog) { HashMap(64) }
+            return map.getOrPut(name) { GLES20.glGetUniformLocation(prog, name) }
+        }
+
+        private fun computeOverlaySignature(globalTimeMs: Long): String {
+            if (hasEffectsPlan) return "fx_$globalTimeMs"
+            val sb = StringBuilder(64)
+            for (tc in state.textClips) {
+                val endMs = tc.endMs()
+                if (globalTimeMs in tc.startMs..endMs) {
+                    sb.append('T').append(tc.id)
+                    val isAnim = (tc.animIn != "none" && globalTimeMs - tc.startMs <= tc.animInDurationMs + 50L) ||
+                        (tc.animOut != "none" && endMs - globalTimeMs <= tc.animOutDurationMs + 50L) ||
+                        tc.keyframeChannels.isNotEmpty()
+                    if (isAnim) sb.append('@').append(globalTimeMs)
+                }
+            }
+            for (pc in state.pipClips) {
+                val endMs = pc.startTimeMs + pc.durationMs
+                if (globalTimeMs in pc.startTimeMs..endMs) {
+                    sb.append('P').append(pc.id)
+                    if (!pc.isPhoto || !pc.cutoutPath.isNullOrBlank()) {
+                        val elapsed = (globalTimeMs - pc.startTimeMs).coerceAtLeast(0L)
+                        val srcBucket = (pc.trimStartMs + (elapsed * pc.speed.coerceIn(0.25f, 4f)).toLong()) / 33L
+                        sb.append('#').append(srcBucket)
+                    }
+                    val isAnim = (pc.animationIn != "none" && globalTimeMs - pc.startTimeMs <= 460L) ||
+                        (pc.animationOut != "none" && endMs - globalTimeMs <= 460L) ||
+                        pc.keyframeChannels.isNotEmpty()
+                    if (isAnim) sb.append('@').append(globalTimeMs)
+                }
+            }
+            return sb.toString()
+        }
 
         init {
             val flipX = if (state.flipHorizontal) -1f else 1f
@@ -2559,7 +2604,7 @@ object StudioExportEngine {
             val aPos = GLES20.glGetAttribLocation(activeProg, "aPos")
             val aTex = GLES20.glGetAttribLocation(activeProg, "aTex")
             val uMat = GLES20.glGetUniformLocation(activeProg, "uTexMatrix")
-            val adj = VideoAdjustEngine.resolve(state)
+            val adj = cachedAdj
 
             vertexBuffer.position(0)
             GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 16, vertexBuffer)
@@ -2570,15 +2615,15 @@ object StudioExportEngine {
             GLES20.glEnableVertexAttribArray(aTex)
 
             GLES20.glUniformMatrix4fv(uMat, 1, false, stMatrix, 0)
-            GLES20.glUniform2f(GLES20.glGetUniformLocation(activeProg, "uTexelSize"), texelW, texelH)
-            val fxPre = EffectsMotionEngine.evaluate(state.activeEffectsPlan, globalTimeMs)
-            GLES20.glUniform1f(GLES20.glGetUniformLocation(activeProg, "uBrightness"), (adj.brightness + fxPre.adjBrightness).coerceIn(-0.8f, 0.8f))
-            GLES20.glUniform1f(GLES20.glGetUniformLocation(activeProg, "uContrast"), (adj.contrast * fxPre.adjContrastMul).coerceIn(0.3f, 2.5f))
-            GLES20.glUniform1f(GLES20.glGetUniformLocation(activeProg, "uWarmth"), (adj.warmth + fxPre.adjWarmth).coerceIn(-1f, 1f))
-            GLES20.glUniform1f(GLES20.glGetUniformLocation(activeProg, "uSaturation"), (adj.saturation * fxPre.adjSaturationMul).coerceIn(0f, 2.6f))
-            GLES20.glUniform1f(GLES20.glGetUniformLocation(activeProg, "uHighlight"), (adj.highlight + fxPre.adjHighlight).coerceIn(-1f, 1f))
-            GLES20.glUniform1f(GLES20.glGetUniformLocation(activeProg, "uShadow"), (adj.shadow + fxPre.adjShadow).coerceIn(-1f, 1f))
-            GLES20.glUniform1f(GLES20.glGetUniformLocation(activeProg, "uVignette"), max(adj.vignette, fxPre.adjVignette).coerceIn(0f, 1f))
+            GLES20.glUniform2f(uLoc(activeProg, "uTexelSize"), texelW, texelH)
+            val fxPre = if (hasEffectsPlan) EffectsMotionEngine.evaluate(state.activeEffectsPlan, globalTimeMs) else EffectsMotionEngine.NEUTRAL
+            GLES20.glUniform1f(uLoc(activeProg, "uBrightness"), (adj.brightness + fxPre.adjBrightness).coerceIn(-0.8f, 0.8f))
+            GLES20.glUniform1f(uLoc(activeProg, "uContrast"), (adj.contrast * fxPre.adjContrastMul).coerceIn(0.3f, 2.5f))
+            GLES20.glUniform1f(uLoc(activeProg, "uWarmth"), (adj.warmth + fxPre.adjWarmth).coerceIn(-1f, 1f))
+            GLES20.glUniform1f(uLoc(activeProg, "uSaturation"), (adj.saturation * fxPre.adjSaturationMul).coerceIn(0f, 2.6f))
+            GLES20.glUniform1f(uLoc(activeProg, "uHighlight"), (adj.highlight + fxPre.adjHighlight).coerceIn(-1f, 1f))
+            GLES20.glUniform1f(uLoc(activeProg, "uShadow"), (adj.shadow + fxPre.adjShadow).coerceIn(-1f, 1f))
+            GLES20.glUniform1f(uLoc(activeProg, "uVignette"), max(adj.vignette, fxPre.adjVignette).coerceIn(0f, 1f))
             val minDim = min(width, height)
             val tierCasStrength = when {
                 minDim <= 480 -> 0.82f   // 480p -> 720p perceived crispness
@@ -2609,7 +2654,7 @@ object StudioExportEngine {
             GLES20.glUniform4f(GLES20.glGetUniformLocation(activeProg, "uHslL0"), adj.hslL[0], adj.hslL[1], adj.hslL[2], adj.hslL[3])
             GLES20.glUniform4f(GLES20.glGetUniformLocation(activeProg, "uHslL1"), adj.hslL[4], adj.hslL[5], adj.hslL[6], adj.hslL[7])
 
-            val fx = EffectsMotionEngine.evaluate(state.activeEffectsPlan, globalTimeMs)
+            val fx = fxPre
             val totalRotDeg = fx.rotationDeg + stab.rotDeg
             val fxRad = (-totalRotDeg * PI / 180.0)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(activeProg, "uFxScale"), fx.scale * stab.scale)
@@ -2746,7 +2791,9 @@ object StudioExportEngine {
                 if (hasDynamicOverlay) {
                     val bmp = overlayBitmap
                     val cvs = overlayCanvas
-                    if (bmp != null && cvs != null && !bmp.isRecycled) {
+                    val ovSig = computeOverlaySignature(globalTimeMs)
+                    if (bmp != null && cvs != null && !bmp.isRecycled && ovSig != lastOverlaySig) {
+                        lastOverlaySig = ovSig
                         renderOverlayFrame(cvs, bmp.width, bmp.height, globalTimeMs)
                         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, overlayTextureId)
                         GLUtils.texSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, bmp)

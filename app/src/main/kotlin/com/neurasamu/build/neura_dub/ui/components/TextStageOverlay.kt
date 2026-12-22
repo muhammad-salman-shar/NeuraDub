@@ -149,6 +149,10 @@ fun TextStageOverlay(
                             }
                             if (activeTargetId == null) return@awaitEachGesture
 
+                            val initClip = latestClips.find { it.id == activeTargetId }
+                                ?.let { UniversalKeyframeEngine.resolveTextClipAt(it, currentTimeMsState.value) }
+                            var rawPosX = initClip?.posX ?: 0.5f
+                            var rawPosY = initClip?.posY ?: 0.5f
                             var movedPx = 0f
                             try {
                                 while (true) {
@@ -164,26 +168,28 @@ fun TextStageOverlay(
                                     if (pressed.size >= 2) {
                                         showSnapCenterX = false
                                         showSnapCenterY = false
+                                        rawPosX = (rawPosX + pan.x / stageW).coerceIn(-0.4f, 1.4f)
+                                        rawPosY = (rawPosY + pan.y / stageH).coerceIn(-0.4f, 1.4f)
                                         latestOnUpdate(activeTargetId) { prev ->
                                             prev.copy(
-                                                posX = (prev.posX + pan.x / stageW).coerceIn(-0.4f, 1.4f),
-                                                posY = (prev.posY + pan.y / stageH).coerceIn(-0.4f, 1.4f),
+                                                posX = rawPosX,
+                                                posY = rawPosY,
                                                 scale = (prev.scale * zoom).coerceIn(0.35f, 3.5f),
                                                 rotationDeg = (prev.rotationDeg + rot) % 360f
                                             )
                                         }
                                         pressed.forEach { it.consume() }
                                     } else if (pan != Offset.Zero && movedPx > 3f) {
+                                        rawPosX = (rawPosX + pan.x / stageW).coerceIn(-0.4f, 1.4f)
+                                        rawPosY = (rawPosY + pan.y / stageH).coerceIn(-0.4f, 1.4f)
+                                        val snapX = abs(rawPosX - 0.5f) < 0.015f
+                                        val snapY = abs(rawPosY - 0.5f) < 0.015f
+                                        val outX = if (snapX) 0.5f else rawPosX
+                                        val outY = if (snapY) 0.5f else rawPosY
+                                        showSnapCenterX = snapX
+                                        showSnapCenterY = snapY
                                         latestOnUpdate(activeTargetId) { prev ->
-                                            var nx = (prev.posX + pan.x / stageW).coerceIn(-0.4f, 1.4f)
-                                            var ny = (prev.posY + pan.y / stageH).coerceIn(-0.4f, 1.4f)
-                                            val snapX = abs(nx - 0.5f) < 0.018f
-                                            val snapY = abs(ny - 0.5f) < 0.018f
-                                            if (snapX) nx = 0.5f
-                                            if (snapY) ny = 0.5f
-                                            showSnapCenterX = snapX
-                                            showSnapCenterY = snapY
-                                            prev.copy(posX = nx, posY = ny)
+                                            prev.copy(posX = outX, posY = outY)
                                         }
                                         pressed.forEach { it.consume() }
                                     }
@@ -226,7 +232,15 @@ fun TextStageOverlay(
                             .size(with(density) { boxW.toDp() }, with(density) { boxH.toDp() })
                             .border(1.5.dp, Color.White)
                             .pointerInput(selectedClip.id, stageW, stageH) {
+                                var rawBodyX = 0.5f
+                                var rawBodyY = 0.5f
                                 detectDragGestures(
+                                    onDragStart = {
+                                        val rawCur = latestClips.find { it.id == selectedClip.id }
+                                        val cur = rawCur?.let { UniversalKeyframeEngine.resolveTextClipAt(it, currentTimeMsState.value) }
+                                        rawBodyX = cur?.posX ?: 0.5f
+                                        rawBodyY = cur?.posY ?: 0.5f
+                                    },
                                     onDragEnd = {
                                         showSnapCenterX = false
                                         showSnapCenterY = false
@@ -239,19 +253,18 @@ fun TextStageOverlay(
                                         change.consume()
                                         val rawCur = latestClips.find { it.id == selectedClip.id } ?: return@detectDragGestures
                                         val cur = UniversalKeyframeEngine.resolveTextClipAt(rawCur, currentTimeMsState.value)
-                                        // Convert local rotated drag back to stage coordinates
                                         val rad = (cur.rotationDeg * PI / 180.0)
                                         val stageDx = (dragAmount.x * cos(rad) - dragAmount.y * sin(rad)).toFloat()
                                         val stageDy = (dragAmount.x * sin(rad) + dragAmount.y * cos(rad)).toFloat()
-                                        var nx = (cur.posX + stageDx / stageW).coerceIn(0.05f, 0.95f)
-                                        var ny = (cur.posY + stageDy / stageH).coerceIn(0.06f, 0.94f)
-                                        val snapX = abs(nx - 0.5f) < 0.018f
-                                        val snapY = abs(ny - 0.5f) < 0.018f
-                                        if (snapX) nx = 0.5f
-                                        if (snapY) ny = 0.5f
+                                        rawBodyX = (rawBodyX + stageDx / stageW).coerceIn(-0.4f, 1.4f)
+                                        rawBodyY = (rawBodyY + stageDy / stageH).coerceIn(-0.4f, 1.4f)
+                                        val snapX = abs(rawBodyX - 0.5f) < 0.015f
+                                        val snapY = abs(rawBodyY - 0.5f) < 0.015f
+                                        val outX = if (snapX) 0.5f else rawBodyX
+                                        val outY = if (snapY) 0.5f else rawBodyY
                                         showSnapCenterX = snapX
                                         showSnapCenterY = snapY
-                                        latestOnUpdate(cur.id) { it.copy(posX = nx, posY = ny) }
+                                        latestOnUpdate(cur.id) { it.copy(posX = outX, posY = outY) }
                                     }
                                 )
                             }

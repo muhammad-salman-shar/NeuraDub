@@ -77,6 +77,26 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import android.graphics.RenderEffect
+import android.graphics.RuntimeShader
+import android.graphics.SurfaceTexture
+import android.media.MediaPlayer
+import android.media.PlaybackParams
+import android.net.Uri
+import android.os.Build
+import android.view.Surface
+import android.view.TextureView
+import androidx.compose.foundation.layout.offset
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.key
+import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.viewinterop.AndroidView
+import com.neurasamu.build.neura_dub.media.ChromaKeyEngine
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlin.math.roundToInt
 import java.util.Locale
 import java.util.UUID
 import kotlin.math.abs
@@ -119,22 +139,34 @@ fun InteractivePipStageOverlay(
     LaunchedEffect(currentTimeMsState) {
         currentTimeMsState.collect { t -> liveTimeState.longValue = t }
     }
-    // Real-time background IO video frame decoder for active video PIPs (zero UI-thread jank!)
-    val hasVideoPips = remember(pipClips) { pipClips.any { !it.isPhoto } }
-    LaunchedEffect(hasVideoPips, pipClips, currentTimeMsState) {
-        if (!hasVideoPips) return@LaunchedEffect
+    // Video PIPs with normal blend mode & standard shape run on 60fps Hardware TextureView+MediaPlayer!
+    fun canUseHardwareVideoPip(c: PipClipItem): Boolean {
+        if (c.isPhoto || !c.cutoutPath.isNullOrBlank() || c.uriString.isBlank()) return false
+        val bmNormal = c.blendMode.equals("normal", ignoreCase = true) || c.blendMode.isBlank()
+        val stdMask = c.maskShape.isBlank() || c.maskShape == "none" || c.maskShape == "circle" || c.maskShape == "rect"
+        val chromaOk = !c.chromaKeyEnabled || Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+        val cropNone = c.cropLeft <= 0.01f && c.cropTop <= 0.01f && c.cropRight >= 0.99f && c.cropBottom >= 0.99f
+        return bmNormal && stdMask && chromaOk && cropNone && c.blurRadius <= 0.5f
+    }
+    val hwVideoPips = remember(pipClips) { pipClips.filter { canUseHardwareVideoPip(it) } }
+    val hwVideoPipIds = remember(hwVideoPips) { hwVideoPips.map { it.id }.toSet() }
+
+    // Lightweight IO frame fallback ONLY for video PIPs using special blend modes / custom masks / crops
+    val hasCanvasVideoPips = remember(pipClips, hwVideoPipIds) { pipClips.any { !it.isPhoto && it.id !in hwVideoPipIds } }
+    LaunchedEffect(hasCanvasVideoPips, pipClips, hwVideoPipIds, currentTimeMsState) {
+        if (!hasCanvasVideoPips) return@LaunchedEffect
         var lastDecodedBucket = -1L
         currentTimeMsState.collect { tMs ->
-            val bucket = tMs / 40L
+            val bucket = tMs / 80L
             if (bucket == lastDecodedBucket) return@collect
             lastDecodedBucket = bucket
-            val activeVideoPips = pipClips.filter {
-                !it.isPhoto && it.cutoutPath.isNullOrBlank() && tMs in it.startTimeMs..(it.startTimeMs + it.durationMs)
+            val activeCanvasVideoPips = pipClips.filter {
+                !it.isPhoto && it.id !in hwVideoPipIds && it.cutoutPath.isNullOrBlank() && tMs in it.startTimeMs..(it.startTimeMs + it.durationMs)
             }
-            if (activeVideoPips.isNotEmpty()) {
+            if (activeCanvasVideoPips.isNotEmpty()) {
                 val decodedAny = withContext(Dispatchers.IO) {
                     var changed = false
-                    for (pc in activeVideoPips) {
+                    for (pc in activeCanvasVideoPips) {
                         if (PipLayerRenderer.prefetchVideoPipFrameIo(context, pc, tMs)) {
                             changed = true
                         }
@@ -257,6 +289,12 @@ fun InteractivePipStageOverlay(
 
                     if (dragMode == PipDragMode.NONE) return@awaitEachGesture
 
+                    // Unsnapped raw position accumulator so magnetic center snap NEVER traps/freezes drag!
+                    val targetResolved = activeList.find { it.id == targetClipId }
+                        ?.let { UniversalKeyframeEngine.resolvePipClipAt(it, tNow) } ?: sel
+                    var rawPosX = targetResolved.x
+                    var rawPosY = targetResolved.y
+
                     try {
                         while (true) {
                             val event = awaitPointerEvent()
@@ -270,10 +308,12 @@ fun InteractivePipStageOverlay(
                             if (pressed.size >= 2) {
                                 showSnapH = false
                                 showSnapV = false
+                                rawPosX = (rawPosX + pan.x / stageW).coerceIn(-0.55f, 1.55f)
+                                rawPosY = (rawPosY + pan.y / stageH).coerceIn(-0.55f, 1.55f)
                                 latestOnUpdate(targetClipId) { prev ->
                                     prev.copy(
-                                        x = (prev.x + pan.x / stageW).coerceIn(-0.55f, 1.55f),
-                                        y = (prev.y + pan.y / stageH).coerceIn(-0.55f, 1.55f),
+                                        x = rawPosX,
+                                        y = rawPosY,
                                         widthFrac = (prev.widthFrac * zoom).coerceIn(0.10f, 2.20f),
                                         rotationDeg = (prev.rotationDeg + rot) % 360f
                                     )
@@ -290,16 +330,16 @@ fun InteractivePipStageOverlay(
                                     prev.copy(widthFrac = nextWidth, rotationDeg = nextRot)
                                 }
                             } else if (dragMode == PipDragMode.MOVE && pan != Offset.Zero) {
+                                rawPosX = (rawPosX + pan.x / stageW).coerceIn(-0.55f, 1.55f)
+                                rawPosY = (rawPosY + pan.y / stageH).coerceIn(-0.55f, 1.55f)
+                                val snapV = abs(rawPosX - 0.5f) < 0.015f
+                                val snapH = abs(rawPosY - 0.5f) < 0.015f
+                                val outX = if (snapV) 0.5f else rawPosX
+                                val outY = if (snapH) 0.5f else rawPosY
+                                showSnapV = snapV
+                                showSnapH = snapH
                                 latestOnUpdate(targetClipId) { prev ->
-                                    var nx = (prev.x + pan.x / stageW).coerceIn(-0.55f, 1.55f)
-                                    var ny = (prev.y + pan.y / stageH).coerceIn(-0.55f, 1.55f)
-                                    val snapV = abs(nx - 0.5f) < 0.020f
-                                    val snapH = abs(ny - 0.5f) < 0.020f
-                                    if (snapV) nx = 0.5f
-                                    if (snapH) ny = 0.5f
-                                    showSnapV = snapV
-                                    showSnapH = snapH
-                                    prev.copy(x = nx, y = ny)
+                                    prev.copy(x = outX, y = outY)
                                 }
                             }
                             pressed.forEach { it.consume() }
@@ -314,10 +354,22 @@ fun InteractivePipStageOverlay(
             Modifier
         }
 
+        // 0. 60fps Hardware TextureView + MediaPlayer layers for Video PIPs (zero UI/CPU lag!)
+        for (hwClip in hwVideoPips) {
+            key(hwClip.id, hwClip.uriString) {
+                HardwareVideoPipLayer(
+                    clip = hwClip,
+                    currentTimeMsState = currentTimeMsState,
+                    stageW = stageW,
+                    stageH = stageH
+                )
+            }
+        }
+
         Canvas(modifier = Modifier.fillMaxSize().then(gestureMod)) {
             val frameTick = pipVideoFrameTick.intValue
             if (frameTick < 0) Unit
-            // 1. Draw all active PIP clips using exact shared export renderer (non-blocking cached video frames)
+            // 1. Draw photo/cutout/blend-mode PIP clips using shared export renderer (skipping hardware video PIPs)
             drawIntoCanvas { canvas ->
                 try {
                     PipLayerRenderer.drawPipClips(
@@ -327,7 +379,8 @@ fun InteractivePipStageOverlay(
                         globalTimeMs = liveTimeState.longValue,
                         stageW = size.width,
                         stageH = size.height,
-                        preferCachedVideoOnly = true
+                        preferCachedVideoOnly = true,
+                        skipClipIds = hwVideoPipIds
                     )
                 } catch (_: Throwable) {}
             }
@@ -1047,6 +1100,274 @@ private fun PipChip(
             color = if (selected) StudioCyan else Color(0xFFDCDCE4),
             fontSize = 11.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+        )
+    }
+}
+
+
+/**
+ * 60fps Hardware-Decoded Video PIP Layer (TextureView + muted MediaPlayer synced to master timeline clock).
+ * Audio is mixed cleanly through MasterAudioMixerEngine so there is zero double-audio or echo.
+ */
+@Composable
+private fun HardwareVideoPipLayer(
+    clip: PipClipItem,
+    currentTimeMsState: StateFlow<Long>,
+    stageW: Float,
+    stageH: Float
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val liveTimeState = remember { mutableLongStateOf(currentTimeMsState.value) }
+    LaunchedEffect(currentTimeMsState) {
+        currentTimeMsState.collect { t -> liveTimeState.longValue = t }
+    }
+    val latestClip by rememberUpdatedState(clip)
+
+    val playerHolder = remember(clip.id, clip.uriString) { arrayOfNulls<MediaPlayer>(1) }
+    val preparedFlag = remember(clip.id, clip.uriString) { mutableStateOf(false) }
+    val cachedChromaShader = remember {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            try { RuntimeShader(ChromaKeyEngine.AGSL_CHROMA_KEY_SHADER) } catch (_: Throwable) { null }
+        } else null
+    }
+
+    // Master-clock synchronizer: auto-detects continuous playback vs paused scrubbing
+    LaunchedEffect(clip.id, clip.uriString, preparedFlag.value, currentTimeMsState) {
+        if (!preparedFlag.value) return@LaunchedEffect
+        var lastTickWall = 0L
+        var lastTickMedia = -1L
+        var lastScrubSeekWall = 0L
+        var consecutivePlayTicks = 0
+
+        // Watchdog pauses MediaPlayer when master clock stops advancing
+        val watchdog = launch {
+            while (isActive) {
+                delay(110L)
+                val mp = playerHolder[0] ?: continue
+                val now = System.currentTimeMillis()
+                if (lastTickWall > 0L && now - lastTickWall > 130L) {
+                    consecutivePlayTicks = 0
+                    try {
+                        if (mp.isPlaying) mp.pause()
+                    } catch (_: Throwable) {}
+                }
+            }
+        }
+
+        try {
+            currentTimeMsState.collect { tMs ->
+                val mp = playerHolder[0] ?: return@collect
+                val c = latestClip
+                val inWindow = tMs in c.startTimeMs..(c.startTimeMs + c.durationMs)
+                if (!inWindow) {
+                    consecutivePlayTicks = 0
+                    try { if (mp.isPlaying) mp.pause() } catch (_: Throwable) {}
+                    return@collect
+                }
+
+                val now = System.currentTimeMillis()
+                val elapsed = (tMs - c.startTimeMs).coerceAtLeast(0L)
+                val spd = c.speed.coerceIn(0.25f, 4f)
+                val targetSrcMs = (c.trimStartMs + (elapsed * spd).toLong())
+                    .coerceIn(0L, (c.sourceDurationMs - 40L).coerceAtLeast(0L))
+
+                val wallDt = if (lastTickWall > 0L) (now - lastTickWall) else 999L
+                val mediaDt = if (lastTickMedia >= 0L) (tMs - lastTickMedia) else 999L
+                val looksLikePlayback = mediaDt in 4L..160L && wallDt in 4L..180L
+                if (looksLikePlayback) consecutivePlayTicks++ else consecutivePlayTicks = 0
+                lastTickWall = now
+                lastTickMedia = tMs
+
+                try {
+                    if (consecutivePlayTicks >= 2) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                            val curSpd = try { mp.playbackParams.speed } catch (_: Throwable) { 1f }
+                            if (abs(curSpd - spd) > 0.05f) {
+                                try { mp.playbackParams = PlaybackParams().setSpeed(spd) } catch (_: Throwable) {}
+                            }
+                        }
+                        val drift = abs(mp.currentPosition.toLong() - targetSrcMs)
+                        if (drift > 240L) {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                mp.seekTo(targetSrcMs, MediaPlayer.SEEK_CLOSEST_SYNC)
+                            } else {
+                                mp.seekTo(targetSrcMs.toInt())
+                            }
+                        }
+                        if (!mp.isPlaying) mp.start()
+                    } else {
+                        if (mp.isPlaying) mp.pause()
+                        if (now - lastScrubSeekWall >= 65L) {
+                            lastScrubSeekWall = now
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                mp.seekTo(targetSrcMs, MediaPlayer.SEEK_CLOSEST)
+                            } else {
+                                mp.seekTo(targetSrcMs.toInt())
+                            }
+                        }
+                    }
+                } catch (_: Throwable) {}
+            }
+        } finally {
+            watchdog.cancel()
+        }
+    }
+
+    DisposableEffect(clip.id, clip.uriString) {
+        onDispose {
+            try {
+                playerHolder[0]?.stop()
+                playerHolder[0]?.release()
+            } catch (_: Throwable) {}
+            playerHolder[0] = null
+            preparedFlag.value = false
+        }
+    }
+
+    val initBox = PipLayerRenderer.computePipBoxSizePx(clip, stageW, stageH)
+    val boxW = initBox.first
+    val boxH = initBox.second
+    val boxWDp = with(density) { boxW.toDp() }
+    val boxHDp = with(density) { boxH.toDp() }
+    val cornerPx = kotlin.math.min(boxW, boxH) * clip.cornerRadius.coerceIn(0f, 0.5f)
+    val clipShape = when {
+        clip.maskShape == "circle" -> CircleShape
+        cornerPx > 1f -> RoundedCornerShape(with(density) { cornerPx.toDp() })
+        else -> RoundedCornerShape(0.dp)
+    }
+    val borderStrokeDp = if (clip.borderWidthDp > 0.2f && clip.maskShape != "circle") clip.borderWidthDp.dp else 0.dp
+
+    Box(
+        modifier = Modifier
+            .size(boxWDp, boxHDp)
+            .graphicsLayer {
+                val tMs = liveTimeState.longValue
+                val inRange = tMs in latestClip.startTimeMs..(latestClip.startTimeMs + latestClip.durationMs)
+                if (!inRange) {
+                    alpha = 0f
+                    return@graphicsLayer
+                }
+                val resolved = UniversalKeyframeEngine.resolvePipClipAt(latestClip, tMs)
+                val (rW, rH) = PipLayerRenderer.computePipBoxSizePx(resolved, stageW, stageH)
+                val scaleToResolved = (rW / boxW.coerceAtLeast(1f)).coerceIn(0.1f, 5f)
+
+                val elapsed = (tMs - resolved.startTimeMs).coerceAtLeast(0L)
+                val remain = (resolved.startTimeMs + resolved.durationMs - tMs).coerceAtLeast(0L)
+                val animDur = minOf(420L, resolved.durationMs / 3L).coerceAtLeast(100L)
+                val inT = (elapsed.toFloat() / animDur.toFloat()).coerceIn(0f, 1f)
+                val outT = (remain.toFloat() / animDur.toFloat()).coerceIn(0f, 1f)
+                val easeIn = 1f - (1f - inT) * (1f - inT)
+                val easeOut = 1f - (1f - outT) * (1f - outT)
+
+                var animAlpha = 1f
+                var animScale = 1f
+                var animDx = 0f
+                var animDy = 0f
+                when (resolved.animationIn) {
+                    "fade" -> animAlpha *= easeIn
+                    "zoom_in" -> { animScale *= (0.35f + 0.65f * easeIn); animAlpha *= easeIn }
+                    "pop" -> animScale *= if (inT < 0.7f) 0.4f + 0.72f * (inT / 0.7f) else 1.12f - 0.12f * ((inT - 0.7f) / 0.3f)
+                    "slide_left" -> animDx += (1f - easeIn) * stageW * 0.38f
+                    "slide_right" -> animDx -= (1f - easeIn) * stageW * 0.38f
+                    "slide_up" -> animDy += (1f - easeIn) * stageH * 0.32f
+                }
+                when (resolved.animationOut) {
+                    "fade" -> animAlpha *= easeOut
+                    "zoom_out" -> { animScale *= (0.35f + 0.65f * easeOut); animAlpha *= easeOut }
+                    "slide_left" -> animDx -= (1f - easeOut) * stageW * 0.38f
+                    "slide_right" -> animDx += (1f - easeOut) * stageW * 0.38f
+                }
+
+                val cx = resolved.x * stageW + animDx
+                val cy = resolved.y * stageH + animDy
+                translationX = cx - boxW * 0.5f
+                translationY = cy - boxH * 0.5f
+                scaleX = scaleToResolved * animScale * (if (resolved.flipHorizontal) -1f else 1f)
+                scaleY = scaleToResolved * animScale
+                rotationZ = resolved.rotationDeg
+                alpha = (resolved.opacity * animAlpha).coerceIn(0f, 1f)
+                this.shape = clipShape
+                this.clip = (clip.maskShape == "circle" || cornerPx > 1f)
+
+                if (resolved.chromaKeyEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && cachedChromaShader != null) {
+                    val keyInt = resolved.chromaKeyColorHex.toInt()
+                    cachedChromaShader.setFloatUniform(
+                        "uKeyRgb",
+                        android.graphics.Color.red(keyInt) / 255f,
+                        android.graphics.Color.green(keyInt) / 255f,
+                        android.graphics.Color.blue(keyInt) / 255f
+                    )
+                    cachedChromaShader.setFloatUniform("uStrength", resolved.chromaKeyStrength.coerceIn(0f, 1f))
+                    cachedChromaShader.setFloatUniform("uFeather", resolved.chromaKeyFeather.coerceIn(0f, 1f))
+                    cachedChromaShader.setFloatUniform("uShadow", resolved.chromaKeyShadow.coerceIn(0f, 1f))
+                    cachedChromaShader.setFloatUniform("uSpill", resolved.chromaKeySpill.coerceIn(0f, 1f))
+                    renderEffect = RenderEffect.createRuntimeShaderEffect(cachedChromaShader, "inputShader").asComposeRenderEffect()
+                } else {
+                    renderEffect = null
+                }
+            }
+            .then(
+                if (borderStrokeDp > 0.dp) {
+                    Modifier.border(borderStrokeDp, Color(clip.borderColorHex.toInt()), clipShape)
+                } else Modifier
+            )
+    ) {
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { ctx ->
+                TextureView(ctx).apply {
+                    isOpaque = false
+                    surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                        private var boundSurface: Surface? = null
+
+                        override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
+                            val surf = Surface(st)
+                            boundSurface = surf
+                            try {
+                                val mp = MediaPlayer()
+                                if (clip.uriString.startsWith("content://") || clip.uriString.startsWith("file://")) {
+                                    mp.setDataSource(ctx, Uri.parse(clip.uriString))
+                                } else {
+                                    mp.setDataSource(clip.uriString)
+                                }
+                                mp.setSurface(surf)
+                                mp.setVolume(0f, 0f)
+                                mp.isLooping = false
+                                mp.setOnPreparedListener { readyMp ->
+                                    playerHolder[0] = readyMp
+                                    preparedFlag.value = true
+                                    try {
+                                        val initT = (currentTimeMsState.value - latestClip.startTimeMs).coerceAtLeast(0L)
+                                        val initSrc = (latestClip.trimStartMs + (initT * latestClip.speed).toLong())
+                                            .coerceIn(0L, (latestClip.sourceDurationMs - 40L).coerceAtLeast(0L))
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                            readyMp.seekTo(initSrc, MediaPlayer.SEEK_CLOSEST)
+                                        } else {
+                                            readyMp.seekTo(initSrc.toInt())
+                                        }
+                                    } catch (_: Throwable) {}
+                                }
+                                mp.prepareAsync()
+                            } catch (_: Throwable) {}
+                        }
+
+                        override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {}
+                        override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
+                        override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                            try {
+                                playerHolder[0]?.setSurface(null)
+                                playerHolder[0]?.release()
+                            } catch (_: Throwable) {}
+                            playerHolder[0] = null
+                            preparedFlag.value = false
+                            try { boundSurface?.release() } catch (_: Throwable) {}
+                            boundSurface = null
+                            return true
+                        }
+                    }
+                }
+            }
         )
     }
 }
