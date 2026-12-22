@@ -588,6 +588,7 @@ fun ChromaKeyReticleStageOverlay(
         if (sourceUriOrPath.isNullOrBlank()) return@LaunchedEffect
         val tempClip = com.neurasamu.build.neura_dub.model.VideoClipItem(
             id = "reticle_sample",
+            label = "reticle_sample",
             uriString = sourceUriOrPath,
             isPhoto = isPhoto,
             durationMs = sourceDurationMs.coerceAtLeast(1000L),
