@@ -1965,4 +1965,31 @@ object StudioIcons {
             }
         }.build()
     }
+
+    val CameraLens: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "CameraLens",
+            defaultWidth = 24.dp, defaultHeight = 24.dp,
+            viewportWidth = 24f, viewportHeight = 24f
+        ).apply {
+            path(
+                fill = null, stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(3f, 8.5f)
+                curveTo(3f, 7.4f, 3.9f, 6.5f, 5f, 6.5f)
+                horizontalLineTo(7.4f); lineTo(9f, 4.5f); horizontalLineTo(15f)
+                lineTo(16.6f, 6.5f); horizontalLineTo(19f)
+                curveTo(20.1f, 6.5f, 21f, 7.4f, 21f, 8.5f)
+                verticalLineTo(17.5f)
+                curveTo(21f, 18.6f, 20.1f, 19.5f, 19f, 19.5f)
+                horizontalLineTo(5f)
+                curveTo(3.9f, 19.5f, 3f, 18.6f, 3f, 17.5f)
+                close()
+                moveTo(15.5f, 13f)
+                arcTo(3.5f, 3.5f, 0f, true, true, 8.5f, 13f)
+                arcTo(3.5f, 3.5f, 0f, true, true, 15.5f, 13f)
+            }
+        }.build()
+    }
 }

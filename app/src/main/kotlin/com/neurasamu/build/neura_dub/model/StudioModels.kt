@@ -93,6 +93,7 @@ data class VideoClipItem(
     val canvasZoom: Float = 1.0f,
     val canvasPanX: Float = 0f,
     val canvasPanY: Float = 0f,
+    val canvasRotationDeg: Float = 0f,
     val canvasFitMode: String = "fit",
     // Per-clip Broadcast YCbCr Chroma Key + Spill Suppression
     val chromaKeyEnabled: Boolean = false,
@@ -445,6 +446,7 @@ enum class DockLevel {
 
 enum class VideoTool(val title: String, val subtitle: String) {
     CANVAS("Canvas", "Aspect ratio, zoom & rotation"),
+    CAMERA("Camera", "Position, Zoom & Rotate"),
     KEYFRAME("Keyframe", "Smooth motion diamond keyframes"),
     CROP("Crop", "8-handle interactive crop box"),
     ANIMATION("Animation", "My Creates, In, Out & Combo clips"),

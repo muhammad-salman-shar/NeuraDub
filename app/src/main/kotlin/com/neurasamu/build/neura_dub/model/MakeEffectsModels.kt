@@ -427,7 +427,15 @@ data class EffectsTimelineOp(
     val chromaStrength: Float = 0.36f,
     val chromaFeather: Float = 0.22f,
     val chromaShadow: Float = 0.35f,
-    val chromaSpill: Float = 0.55f
+    val chromaSpill: Float = 0.55f,
+    val hasCameraPanX: Boolean = false,
+    val cameraPanX: Float = 0f,
+    val hasCameraPanY: Boolean = false,
+    val cameraPanY: Float = 0f,
+    val hasCameraZoom: Boolean = false,
+    val cameraZoom: Float = 1.0f,
+    val hasCameraRotation: Boolean = false,
+    val cameraRotationDeg: Float = 0f
 )
 
 @Serializable

@@ -79,7 +79,8 @@ object MakeEffectsSanitizer {
         "reset_timeline", "set_photo_duration", "apply_all_photo_duration", "trim_clip", "split_at_ms",
         "delete_clip_index", "delete_range_ms", "copy_clip_index", "duplicate_clip_index",
         "reorder_clips", "set_clip_order", "set_clip_speed", "reverse_clip",
-        "set_clip_transition", "apply_all_transitions", "set_clip_volume", "set_clip_chroma_key"
+        "set_clip_transition", "apply_all_transitions", "set_clip_volume", "set_clip_chroma_key",
+        "set_clip_camera"
     )
 
     private val VALID_AUDIO_OPS = setOf(
@@ -345,7 +346,15 @@ object MakeEffectsSanitizer {
                 chromaStrength = normCk01(o.floatAny("strength", "intensity", "similarity") ?: 0.36f).coerceIn(0.02f, 1f),
                 chromaFeather = normCk01(o.floatAny("feather", "edge_feather", "smoothness") ?: 0.22f),
                 chromaShadow = normCk01(o.floatAny("shadow", "shadow_tolerance") ?: 0.35f),
-                chromaSpill = normCk01(o.floatAny("spill", "despill", "spill_suppression") ?: 0.55f)
+                chromaSpill = normCk01(o.floatAny("spill", "despill", "spill_suppression") ?: 0.55f),
+                hasCameraPanX = o.floatAny("pan_x", "panX", "x", "pos_x") != null,
+                cameraPanX = (o.floatAny("pan_x", "panX", "x", "pos_x") ?: 0f).coerceIn(-1.5f, 1.5f),
+                hasCameraPanY = o.floatAny("pan_y", "panY", "y", "pos_y") != null,
+                cameraPanY = (o.floatAny("pan_y", "panY", "y", "pos_y") ?: 0f).coerceIn(-1.5f, 1.5f),
+                hasCameraZoom = o.floatAny("zoom", "scale") != null,
+                cameraZoom = (o.floatAny("zoom", "scale") ?: 1.0f).coerceIn(0.1f, 5.0f),
+                hasCameraRotation = o.floatAny("rotation_deg", "rotation", "rotate", "angle") != null,
+                cameraRotationDeg = (o.floatAny("rotation_deg", "rotation", "rotate", "angle") ?: 0f).coerceIn(-180f, 180f)
             )
         }
 
@@ -1362,6 +1371,7 @@ object MakeEffectsSanitizer {
             raw in setOf("set_order", "clip_order", "sequence_clips", "resequence_clips", "reorder_sequence", "arrange_clips") -> "set_clip_order"
             raw in setOf("reorder", "move_clip", "swap_clips") -> "reorder_clips"
             raw in setOf("chroma_key", "chroma", "green_screen", "remove_green_screen", "set_chroma_key", "key_color") -> "set_clip_chroma_key"
+            raw in setOf("camera", "set_camera", "clip_camera", "camera_transform", "set_clip_transform") -> "set_clip_camera"
             raw in setOf("speed", "clip_speed", "set_speed") -> "set_clip_speed"
             raw in setOf("reverse", "reverse_video", "invert_clip", "play_backwards") -> "reverse_clip"
             raw in setOf("transition", "clip_transition", "set_transition") -> "set_clip_transition"

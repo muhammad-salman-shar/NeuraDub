@@ -298,6 +298,20 @@ object MakeEffectsCompiler {
                         }
                         if (targets.isNotEmpty()) appliedTimelineOps++
                     }
+                    "set_clip_camera" -> {
+                        val targets = if (op.clipIndex < 0) clips.indices.toList()
+                        else if (op.clipIndex in clips.indices) listOf(op.clipIndex) else emptyList()
+                        for (idx in targets) {
+                            val c = clips[idx]
+                            clips[idx] = c.copy(
+                                canvasPanX = if (op.hasCameraPanX) op.cameraPanX.coerceIn(-1.5f, 1.5f) else c.canvasPanX,
+                                canvasPanY = if (op.hasCameraPanY) op.cameraPanY.coerceIn(-1.5f, 1.5f) else c.canvasPanY,
+                                canvasZoom = if (op.hasCameraZoom) op.cameraZoom.coerceIn(0.1f, 5.0f) else c.canvasZoom,
+                                canvasRotationDeg = if (op.hasCameraRotation) op.cameraRotationDeg.coerceIn(-180f, 180f) else c.canvasRotationDeg
+                            )
+                        }
+                        if (targets.isNotEmpty()) appliedTimelineOps++
+                    }
                     "set_clip_speed" -> {
                         if (op.clipIndex in clips.indices) {
                             val spd = op.speed.coerceIn(0.1f, 4.0f)

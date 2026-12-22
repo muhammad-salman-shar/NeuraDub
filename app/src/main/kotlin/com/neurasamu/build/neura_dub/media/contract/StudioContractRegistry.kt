@@ -47,7 +47,8 @@ object StudioContractRegistry {
         "trim_clip", "split_at_ms", "delete_clip_index", "delete_range_ms",
         "copy_clip_index", "duplicate_clip_index", "reorder_clips", "set_clip_order",
         "set_clip_speed", "reverse_clip",
-        "set_clip_transition", "apply_all_transitions", "set_clip_volume", "set_clip_chroma_key"
+        "set_clip_transition", "apply_all_transitions", "set_clip_volume", "set_clip_chroma_key",
+        "set_clip_camera"
     )
 
     val AUDIO_OPS = listOf(
@@ -98,6 +99,14 @@ object StudioContractRegistry {
   * `{ "op": "duplicate_clip_index", "clip_index": 0 }` appends a duplicate AT THE VERY END of all clips.
   * `{ "op": "set_clip_order", "order": [2, 0, 1] }` (or `reorder_clips` with `"order"`) rearranges multiple clips into ANY exact sequence in one step!
   * `{ "op": "set_clip_chroma_key", "clip_index": 0, "enabled": true, "color": "#00FF00", "strength": 0.36, "feather": 0.22, "shadow": 0.35, "spill": 0.55 }` enables/tunes real-time YCbCr Chroma Key on any clip (use `clip_index: -1` for all clips).
+- Dedicated Camera Tool Control inside `timeline_ops` AND `camera_keyframes`:
+  * Static/per-clip camera: `{ "op": "set_clip_camera", "clip_index": 0, "pan_x": 0.15, "pan_y": -0.10, "zoom": 1.35, "rotation_deg": -15.0 }` (use `clip_index: -1` for all clips; zoom `0.1..5.0`, rotation `-180..180`).
+  * Animated camera: use `camera_keyframes` with `scale`, `pan_x`, `pan_y`, `rotation`, `tilt`, and custom `cubic_bezier`.
+- LIVE PROJECT & TOOL STATUS INSPECTOR QUERY:
+  * Whenever you need to inspect current timeline clips, camera values, active layers, or available tools before editing, output ONLY: `{"inspect": ["all"]}` (or specific scopes: `["timeline", "camera", "tools", "effects", "audio", "text", "pip"]`).
+- STRICT NO-PRESET & STEP-BY-STEP POLICY:
+  * NEVER rely on built-in app presets for animations, effects, color grading, or text styles — craft custom parameters, curves, and keyframes from scratch.
+  * For multi-step edits, output ONE step JSON at a time, wait for the user to confirm via Output Box JSON, then continue.
 - Unknown top-level JSON keys trigger explicit warnings — use ONLY keys from this contract!
 """.trimIndent()
 }

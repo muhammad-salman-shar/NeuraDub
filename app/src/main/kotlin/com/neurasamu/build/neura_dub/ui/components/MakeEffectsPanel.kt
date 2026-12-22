@@ -91,6 +91,8 @@ fun MakeEffectsBottomSheetContent(
     audioSummary: String = "",
     safeZoneSummary: String = "",
     currentPlanJson: String = "",
+    inspectorDefaultJson: String = "",
+    onRunInspectQuery: (String) -> String? = { null },
     initialJsonCode: String,
     savedPresets: List<SavedEffectsPreset>,
     applyState: MakeEffectsUiState,
@@ -108,6 +110,22 @@ fun MakeEffectsBottomSheetContent(
     var justCopiedCode by remember { mutableStateOf(false) }
     var showSaveNameRow by remember { mutableStateOf(false) }
     var presetNameInput by remember { mutableStateOf("") }
+    var inspectorOutput by remember(inspectorDefaultJson) { mutableStateOf(inspectorDefaultJson) }
+    var justCopiedOutput by remember { mutableStateOf(false) }
+    var inspectorNotice by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(justCopiedOutput) {
+        if (justCopiedOutput) {
+            delay(1400L)
+            justCopiedOutput = false
+        }
+    }
+    LaunchedEffect(applyState.stage, applyState.statusLine, inspectorDefaultJson) {
+        if (applyState.stage == EffectsApplyStage.APPLIED && inspectorDefaultJson.isNotBlank()) {
+            inspectorOutput = inspectorDefaultJson
+            inspectorNotice = "Step applied! Copy Output JSON below to confirm with AI."
+        }
+    }
 
     LaunchedEffect(copiedPromptId) {
         if (copiedPromptId != null) {
@@ -788,9 +806,18 @@ fun MakeEffectsBottomSheetContent(
                 }
             }
 
-            // Primary Apply CTA
+            // Primary Apply / Run Inspector Query CTA
             Button(
-                onClick = { onApplyJson(codeText) },
+                onClick = {
+                    val inspectRes = onRunInspectQuery(codeText)
+                    if (inspectRes != null) {
+                        inspectorOutput = inspectRes
+                        inspectorNotice = "Inspector query executed — copy Output JSON below for AI!"
+                    } else {
+                        inspectorNotice = null
+                        onApplyJson(codeText)
+                    }
+                },
                 enabled = !isBusy && codeText.isNotBlank(),
                 shape = RoundedCornerShape(11.dp),
                 colors = ButtonDefaults.buttonColors(
@@ -808,11 +835,100 @@ fun MakeEffectsBottomSheetContent(
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = if (isBusy) "Applying..." else "Apply Effects",
+                    text = if (isBusy) "Applying..." else "Apply / Run Query",
                     color = if (!isBusy && codeText.isNotBlank()) StudioBg else TextSecondary,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.ExtraBold
                 )
+            }
+
+            // AI OUTPUT / LIVE PROJECT & TOOL STATUS INSPECTOR BOX
+            Spacer(modifier = Modifier.height(4.dp))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(Color(0xFF12151E))
+                    .border(1.dp, StudioCyan.copy(alpha = 0.35f), RoundedCornerShape(11.dp))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "AI OUTPUT / STATUS INSPECTOR",
+                        color = StudioCyan,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 0.7.sp
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(StudioSurfaceHighest)
+                                .border(1.dp, StudioBorder, RoundedCornerShape(7.dp))
+                                .clickable {
+                                    val fresh = onRunInspectQuery("{\"inspect\":[\"all\"]}") ?: inspectorDefaultJson
+                                    inspectorOutput = fresh
+                                    inspectorNotice = "Live project, camera & tools status refreshed."
+                                }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text("Inspect All", color = TextPrimary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(if (justCopiedOutput) StudioGreen.copy(alpha = 0.22f) else StudioCyan.copy(alpha = 0.18f))
+                                .border(1.dp, if (justCopiedOutput) StudioGreen else StudioCyan.copy(alpha = 0.7f), RoundedCornerShape(7.dp))
+                                .clickable {
+                                    val out = inspectorOutput.ifBlank { inspectorDefaultJson }
+                                    if (out.isNotBlank()) {
+                                        clipboard.setText(AnnotatedString(out))
+                                        justCopiedOutput = true
+                                    }
+                                }
+                                .padding(horizontal = 9.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = if (justCopiedOutput) "Copied!" else "Copy Output",
+                                color = if (justCopiedOutput) StudioGreen else StudioCyan,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+                    }
+                }
+                if (!inspectorNotice.isNullOrBlank()) {
+                    Text(
+                        text = inspectorNotice!!,
+                        color = StudioGreen,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(120.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xFF0C0E14))
+                        .border(1.dp, StudioBorder.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
+                        .verticalScroll(rememberScrollState())
+                        .padding(8.dp)
+                ) {
+                    Text(
+                        text = inspectorOutput.ifBlank { "Tap 'Inspect All' or paste {\"inspect\":[\"all\"]} above to inspect timeline, camera & tools status for AI." },
+                        color = Color(0xFFA7F3D0),
+                        fontSize = 10.5.sp,
+                        fontFamily = FontFamily.Monospace,
+                        lineHeight = 14.sp
+                    )
+                }
             }
         }
     }

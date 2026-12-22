@@ -2538,6 +2538,7 @@ object StudioExportEngine {
             val clipZoom = clip?.canvasZoom ?: state.canvasZoom
             val clipPanX = clip?.canvasPanX ?: state.canvasPanX
             val clipPanY = clip?.canvasPanY ?: state.canvasPanY
+            val clipRotDeg = clip?.canvasRotationDeg ?: 0f
 
             val isFitMode = clipFitMode == "fit"
             val fillScaleX = if (isFitMode) {
@@ -2550,21 +2551,21 @@ object StudioExportEngine {
             } else {
                 if (effVidRatio < outRatio) (outRatio / effVidRatio) else 1.0f
             }
-            val userZoom = clipZoom.coerceIn(0.5f, 3.0f)
+            val userZoom = clipZoom.coerceIn(0.1f, 5.0f)
             val sx = (fillScaleX * userZoom) / cw
             val sy = (fillScaleY * userZoom) / ch
             val tx = (clipPanX.coerceIn(-1.5f, 1.5f) * 2f) + (-cx * 2f * sx * flipX)
             val ty = (-clipPanY.coerceIn(-1.5f, 1.5f) * 2f) + (cy * 2f * sy)
+            val totalRotRad = Math.toRadians((rot.toDouble() + clipRotDeg.toDouble()))
+            val cosR = kotlin.math.cos(totalRotRad).toFloat()
+            val sinR = kotlin.math.sin(totalRotRad).toFloat()
 
             fun tPos(rawX: Float, rawY: Float): Pair<Float, Float> {
-                val fx = (rawX * flipX * sx) + tx
-                val fy = (rawY * sy) + ty
-                return when (rot) {
-                    90 -> Pair(fy, -fx)
-                    180 -> Pair(-fx, -fy)
-                    270 -> Pair(-fy, fx)
-                    else -> Pair(fx, fy)
-                }
+                val lx = (rawX * flipX * sx) * outRatio
+                val ly = (rawY * sy)
+                val rx = (lx * cosR + ly * sinR) / outRatio
+                val ry = (-lx * sinR + ly * cosR)
+                return Pair(rx + tx, ry + ty)
             }
             val bl = tPos(-1f, -1f)
             val br = tPos(1f, -1f)

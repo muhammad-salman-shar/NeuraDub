@@ -157,6 +157,9 @@ import com.neurasamu.build.neura_dub.audio.VoiceFxPreset
 import com.neurasamu.build.neura_dub.audio.ClipFxState
 import com.neurasamu.build.neura_dub.audio.AudioTimelineEngine
 import com.neurasamu.build.neura_dub.ui.components.CanvasToolPanel
+import com.neurasamu.build.neura_dub.ui.components.CameraToolPanel
+import com.neurasamu.build.neura_dub.ui.components.CameraStageOverlay
+import com.neurasamu.build.neura_dub.media.AiProjectInspector
 import com.neurasamu.build.neura_dub.ui.components.InAppMediaPickerWindow
 import com.neurasamu.build.neura_dub.ui.components.InShotCenterTimeline
 import com.neurasamu.build.neura_dub.ui.components.RecordBoothPanel
@@ -278,6 +281,7 @@ fun EditorScreen(
     var activeTransitionDotIndex by remember { mutableStateOf<Int?>(null) }
     val isFilterAdjustMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.FILTER
     val isCanvasToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.CANVAS
+    val isCameraToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.CAMERA
     val isCutoutToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.CUTOUT
     val isCropToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.CROP
     val isMaskToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.MASK
@@ -401,6 +405,7 @@ fun EditorScreen(
                 countdownSeconds = countdownSeconds,
                 isVideoClipSelected = isVideoClipSelected,
                 isCanvasToolActive = (dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.CANVAS),
+                isCameraToolActive = isCameraToolMode,
                 isCropToolActive = isCropToolMode,
                 onUpdateCrop = { l, t, r, b ->
                     onUpdateEdit { s -> s.copy(cropLeft = l, cropTop = t, cropRight = r, cropBottom = b) }
@@ -408,7 +413,7 @@ fun EditorScreen(
                 isMaskToolActive = isMaskToolMode,
                 isPipToolMode = isPipToolMode,
                 isKeyframeToolMode = isKeyframeToolMode || (
-                    (isVideoClipSelected || isCanvasToolMode) &&
+                    (isVideoClipSelected || isCanvasToolMode || isCameraToolMode) &&
                     !isTextToolMode && !isMaskToolMode && !isPipToolMode && !isCropToolMode && !isCutoutToolMode && !isAudioSection &&
                     project.editState.activeEffectsPlan?.cameraKeyframes?.isNotEmpty() == true
                 ),
@@ -632,7 +637,7 @@ fun EditorScreen(
                     snapshot = project.editState,
                     currentTimeMsState = currentTimeMsState,
                     isVideoClipSelected = isVideoClipSelected,
-                    isCanvasToolMode = isCanvasToolMode,
+                    isCanvasToolMode = isCanvasToolMode || isCameraToolMode,
                     isTextToolMode = isTextToolMode,
                     selectedTextClipId = selectedTextClipId,
                     isMaskToolMode = isMaskToolMode,
@@ -1649,6 +1654,22 @@ fun EditorScreen(
                 audioSummary = liveAudioSummary,
                 safeZoneSummary = liveSafeZoneSummary,
                 currentPlanJson = livePlanJson,
+                inspectorDefaultJson = AiProjectInspector.buildStatusJson(
+                    project = project,
+                    currentTimeMs = currentTimeMsState.value,
+                    scopes = setOf("all"),
+                    lastStatus = effectsApplyState.statusLine,
+                    lastWarnings = effectsApplyState.warnings
+                ),
+                onRunInspectQuery = { rawQuery ->
+                    AiProjectInspector.tryExecuteInspectQuery(
+                        rawInput = rawQuery,
+                        project = project,
+                        currentTimeMs = currentTimeMsState.value,
+                        lastStatus = effectsApplyState.statusLine,
+                        lastWarnings = effectsApplyState.warnings
+                    )
+                },
                 initialJsonCode = project.editState.activeEffectsJson,
                 savedPresets = savedEffectsPresets,
                 applyState = effectsApplyState,
@@ -1914,6 +1935,7 @@ private fun StudioStagePreview(
     countdownSeconds: Int,
     isVideoClipSelected: Boolean,
     isCanvasToolActive: Boolean,
+    isCameraToolActive: Boolean = false,
     isCropToolActive: Boolean = false,
     onUpdateCrop: (Float, Float, Float, Float) -> Unit = { _, _, _, _ -> },
     isMaskToolActive: Boolean = false,
@@ -2085,6 +2107,20 @@ private fun StudioStagePreview(
                 MultiTrackStageOverlay(
                     bridge = multiTrackBridge,
                     currentTimeMsState = currentTimeMsState,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            if (isCameraToolActive) {
+                val camClip = state.videoClips.firstOrNull()
+                val camClipRatio = camClip?.nativeAspectRatio() ?: resolvedRatioFloat
+                CameraStageOverlay(
+                    panX = camClip?.canvasPanX ?: 0f,
+                    panY = camClip?.canvasPanY ?: 0f,
+                    zoom = camClip?.canvasZoom ?: 1.0f,
+                    rotationDeg = camClip?.canvasRotationDeg ?: 0f,
+                    clipAspectRatio = camClipRatio,
+                    canvasAspectRatio = resolvedRatioFloat,
+                    isFitMode = (camClip?.canvasFitMode ?: "fit") == "fit",
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -3103,6 +3139,71 @@ private fun VideoToolDetailPanel(
                 )
             }
 
+            VideoTool.CAMERA -> {
+                val targetClip = activeVideoClip ?: state.videoClips.firstOrNull()
+                val liveCamMs by currentTimeMsState.collectAsState()
+                val camKfs = state.activeEffectsPlan?.cameraKeyframes.orEmpty()
+                val hasKfNow = camKfs.any { kotlin.math.abs(it.timeMs - liveCamMs) <= 75L }
+                fun updateCamClip(transform: (VideoClipItem) -> VideoClipItem) {
+                    val tid = targetClip?.id ?: return
+                    onUpdateEdit { s ->
+                        val updated = s.videoClips.map { c -> if (c.id == tid) transform(c) else c }
+                        var nextSnap = s.copy(videoClips = updated)
+                        val afterClip = updated.find { it.id == tid }
+                        if (afterClip != null && (nextSnap.activeEffectsPlan?.cameraKeyframes?.isNotEmpty() == true)) {
+                            val (kfSnap, _) = com.neurasamu.build.neura_dub.ui.components.keyframes.upsertCameraKeyframe(nextSnap, liveCamMs) { k ->
+                                k.copy(
+                                    scale = afterClip.canvasZoom.coerceIn(0.1f, 5.0f),
+                                    panX = afterClip.canvasPanX.coerceIn(-1.5f, 1.5f),
+                                    panY = afterClip.canvasPanY.coerceIn(-1.5f, 1.5f),
+                                    rotationDeg = afterClip.canvasRotationDeg.coerceIn(-180f, 180f)
+                                )
+                            }
+                            nextSnap = kfSnap
+                        }
+                        nextSnap
+                    }
+                }
+                CameraToolPanel(
+                    panX = targetClip?.canvasPanX ?: 0f,
+                    panY = targetClip?.canvasPanY ?: 0f,
+                    zoom = targetClip?.canvasZoom ?: 1.0f,
+                    rotationDeg = targetClip?.canvasRotationDeg ?: 0f,
+                    hasKeyframeAtPlayhead = hasKfNow,
+                    keyframeCount = camKfs.size,
+                    onPanXChange = { v -> updateCamClip { it.copy(canvasPanX = v.coerceIn(-1.5f, 1.5f)) } },
+                    onPanYChange = { v -> updateCamClip { it.copy(canvasPanY = v.coerceIn(-1.5f, 1.5f)) } },
+                    onZoomChange = { v -> updateCamClip { it.copy(canvasZoom = v.coerceIn(0.1f, 5.0f)) } },
+                    onRotationChange = { v -> updateCamClip { it.copy(canvasRotationDeg = v.coerceIn(-180f, 180f)) } },
+                    onReset = {
+                        updateCamClip { it.copy(canvasPanX = 0f, canvasPanY = 0f, canvasZoom = 1.0f, canvasRotationDeg = 0f) }
+                    },
+                    onToggleKeyframe = {
+                        onUpdateEdit { s ->
+                            val tNow = currentTimeMsState.value
+                            val ctx = ContextKeyframeRouter.resolveState(
+                                snapshot = s,
+                                timeMs = tNow,
+                                isVideoClipSelected = true,
+                                isCanvasToolMode = true,
+                                isTextToolMode = false,
+                                selectedTextClipId = null,
+                                isMaskToolMode = false,
+                                isPipToolMode = false,
+                                selectedPipClipId = null,
+                                isEffectToolMode = false,
+                                selectedEffectClipId = null,
+                                isAnimToolMode = false,
+                                selectedAnimClipId = null
+                            )
+                            ContextKeyframeRouter.toggleKeyframeAtPlayhead(s, tNow, ctx)
+                        }
+                    },
+                    onCancel = onCancelToolDetail,
+                    onConfirm = onCloseToolDetail
+                )
+            }
+
             VideoTool.FILTER -> {
                 VideoFilterBottomScreen(
                     state = state,
@@ -3674,6 +3775,7 @@ private fun formatEstimatedMbSize(bytes: Long): String {
 
 private fun videoToolIcon(tool: VideoTool): ImageVector = when (tool) {
     VideoTool.CANVAS -> StudioIcons.CropFrame
+    VideoTool.CAMERA -> StudioIcons.CameraLens
     VideoTool.KEYFRAME -> StudioIcons.KeyframeDiamond
     VideoTool.CROP -> StudioIcons.CropFrame
     VideoTool.ANIMATION -> StudioIcons.MotionBlurAnim

@@ -405,10 +405,18 @@ fun StudioVideoSurfacePlayer(
     var surfaceReady by remember { mutableStateOf<Surface?>(null) }
     var nativeVideoWidth by remember(activeClip.id) { mutableIntStateOf(activeClip.width.coerceAtLeast(1)) }
     var nativeVideoHeight by remember(activeClip.id) { mutableIntStateOf(activeClip.height.coerceAtLeast(1)) }
+    var displayedVideoWidth by remember { mutableIntStateOf(activeClip.width.coerceAtLeast(1)) }
+    var displayedVideoHeight by remember { mutableIntStateOf(activeClip.height.coerceAtLeast(1)) }
+    var displayedVideoClipId by remember { mutableStateOf(activeClip.id) }
+    var videoFrameRenderedForClipId by remember { mutableStateOf<String?>(if (activeClip.isPhoto) activeClip.id else null) }
     LaunchedEffect(activeClip.id, activeClip.width, activeClip.height) {
         if (activeClip.width > 0 && activeClip.height > 0) {
             nativeVideoWidth = activeClip.width
             nativeVideoHeight = activeClip.height
+            if (displayedVideoClipId == activeClip.id) {
+                displayedVideoWidth = activeClip.width
+                displayedVideoHeight = activeClip.height
+            }
         }
     }
     val isPhotoClip = activeClip.isPhoto
@@ -557,8 +565,23 @@ fun StudioVideoSurfacePlayer(
                     } catch (_: Exception) {
                     }
                     isPrepared = true
+                    if (!latestIsPlaying) {
+                        displayedVideoWidth = vW.coerceAtLeast(1)
+                        displayedVideoHeight = vH.coerceAtLeast(1)
+                        displayedVideoClipId = activeClip.id
+                        videoFrameRenderedForClipId = activeClip.id
+                    }
                     latestOnReady(true)
                     latestOnPerf(ttffMs, ttffMs, 0, playbackController.totalSeekCount, 16.6f, 0L)
+                }
+                mp.setOnInfoListener { _, what, _ ->
+                    if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
+                        displayedVideoWidth = nativeVideoWidth.coerceAtLeast(1)
+                        displayedVideoHeight = nativeVideoHeight.coerceAtLeast(1)
+                        displayedVideoClipId = activeClip.id
+                        videoFrameRenderedForClipId = activeClip.id
+                    }
+                    false
                 }
                 mp.setOnCompletionListener {
                     if (latestSafeIndex < latestClips.lastIndex) {
@@ -788,7 +811,21 @@ fun StudioVideoSurfacePlayer(
         val boxWpx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
         val boxHpx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
 
-        val videoRatio = (nativeVideoWidth.toFloat() / nativeVideoHeight.toFloat()).coerceIn(0.1f, 4.0f)
+        val effectiveW = if (isPhotoClip && photoBitmap != null && !photoBitmap.isRecycled) {
+            photoBitmap.width.coerceAtLeast(1)
+        } else if (!isPhotoClip) {
+            displayedVideoWidth.coerceAtLeast(1)
+        } else {
+            nativeVideoWidth.coerceAtLeast(1)
+        }
+        val effectiveH = if (isPhotoClip && photoBitmap != null && !photoBitmap.isRecycled) {
+            photoBitmap.height.coerceAtLeast(1)
+        } else if (!isPhotoClip) {
+            displayedVideoHeight.coerceAtLeast(1)
+        } else {
+            nativeVideoHeight.coerceAtLeast(1)
+        }
+        val videoRatio = (effectiveW.toFloat() / effectiveH.toFloat()).coerceIn(0.1f, 4.0f)
         val safeCanvasRatio = canvasAspectRatio.coerceIn(0.1f, 4.0f)
 
         val applyCropTransform = !isCropToolActive && editState.hasActiveCrop()
@@ -810,7 +847,7 @@ fun StudioVideoSurfacePlayer(
         } else {
             if (effectiveVideoRatio < safeCanvasRatio) (safeCanvasRatio / effectiveVideoRatio) else 1.0f
         }
-        val userZoom = if (isCropToolActive) 1.0f else activeClip.canvasZoom.coerceIn(0.5f, 3.0f)
+        val userZoom = if (isCropToolActive) 1.0f else activeClip.canvasZoom.coerceIn(0.1f, 5.0f)
 
         val liveTimeState = remember { mutableLongStateOf(currentTimeMsState?.value ?: getCurrentGlobalTimeMs()) }
         LaunchedEffect(currentTimeMsState) {
@@ -882,7 +919,7 @@ fun StudioVideoSurfacePlayer(
                 scaleY = finalScaleY
                 translationX = transX
                 translationY = transY
-                rotationZ = editState.rotationDeg.toFloat() + fxEval.rotationDeg + stabEval.rotDeg
+                rotationZ = editState.rotationDeg.toFloat() + (if (isCropToolActive) 0f else activeClip.canvasRotationDeg) + fxEval.rotationDeg + stabEval.rotDeg
                 rotationX = fxEval.tiltDeg
 
                 val adj = VideoAdjustEngine.resolve(editState)
@@ -1081,6 +1118,12 @@ fun StudioVideoSurfacePlayer(
                             }
 
                             override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
+                                if (isPrepared && displayedVideoClipId != latestActiveClip.id) {
+                                    displayedVideoWidth = nativeVideoWidth.coerceAtLeast(1)
+                                    displayedVideoHeight = nativeVideoHeight.coerceAtLeast(1)
+                                    displayedVideoClipId = latestActiveClip.id
+                                    videoFrameRenderedForClipId = latestActiveClip.id
+                                }
                             }
                         }
                     }
