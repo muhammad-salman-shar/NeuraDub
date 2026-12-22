@@ -156,6 +156,19 @@ object AiProjectInspector {
                                 if (c.flipX) put("flip_x", true)
                                 if (c.flipY) put("flip_y", true)
                             })
+                            val bbox = AiVisualDebugEngine.getCachedSubjectBbox(c.id)
+                            if (bbox != null) {
+                                put("subject_bbox", buildJsonArray {
+                                    add(JsonPrimitive(round2(bbox.minX)))
+                                    add(JsonPrimitive(round2(bbox.minY)))
+                                    add(JsonPrimitive(round2(bbox.maxX)))
+                                    add(JsonPrimitive(round2(bbox.maxY)))
+                                })
+                                put("face_center", buildJsonArray {
+                                    add(JsonPrimitive(round2(bbox.faceCenterX)))
+                                    add(JsonPrimitive(round2(bbox.faceCenterY)))
+                                })
+                            }
                             if (c.chromaKeyEnabled) {
                                 put("chroma_key", buildJsonObject {
                                     put("enabled", true)

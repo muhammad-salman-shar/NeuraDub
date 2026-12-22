@@ -112,6 +112,8 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -1581,6 +1583,7 @@ fun EditorScreen(
                 )
             }
         ) {
+            val debugUiScope = rememberCoroutineScope()
             var liveBeatSummary by remember(project.id, project.editState.audioClips.size, project.editState.videoClips.size) {
                 mutableStateOf("")
             }
@@ -1700,6 +1703,24 @@ fun EditorScreen(
                         detectedBeatsMs = liveDetectedBeatsMs,
                         strongBeatsMs = liveStrongBeatsMs
                     )
+                },
+                onExportContactSheet = { onDone ->
+                    debugUiScope.launch {
+                        val res = com.neurasamu.build.neura_dub.media.AiVisualDebugEngine.exportContactSheetPng(
+                            context = context,
+                            project = project
+                        )
+                        onDone(res.message)
+                    }
+                },
+                onScanSubjectBboxes = { onDone ->
+                    debugUiScope.launch {
+                        val count = com.neurasamu.build.neura_dub.media.AiVisualDebugEngine.scanAndCacheProjectSubjects(
+                            context = context,
+                            project = project
+                        )
+                        onDone("Scanned subject_bbox & face_center for $count clip(s). Output JSON refreshed!")
+                    }
                 },
                 initialJsonCode = project.editState.activeEffectsJson,
                 savedPresets = savedEffectsPresets,

@@ -115,6 +115,7 @@ object StudioContractRegistry {
 - GPU Pro Shaders (Root or inside `canvas_ops`, opt-in & preserved across merges):
   * `"motion_tile": true`, `"motion_tile_mirror": true` -> Seamless mirror-edge UV wrapping (zero black corners during aggressive whip-pans, shakes, and tilts without forced zoom cropping!).
   * `"auto_motion_blur": true`, `"shutter_angle": 180` (`15..360`) -> Camera velocity-linked auto motion blur (fast pan = directional blur, fast zoom = radial blur, fast spin = rotational arc blur).
+- Visual Spatial Awareness: When user runs 'Scan Subject BBox', each clip in `inspect` includes `subject_bbox: [minX, minY, maxX, maxY]` and `face_center: [x, y]`. Users can also export a 1-tap `3x3 Grid PNG` Contact Sheet for fast visual verification.
 - Unknown top-level JSON keys trigger explicit warnings — use ONLY keys from this contract!
 """.trimIndent()
 }

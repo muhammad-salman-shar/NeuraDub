@@ -93,6 +93,8 @@ fun MakeEffectsBottomSheetContent(
     currentPlanJson: String = "",
     inspectorDefaultJson: String = "",
     onRunInspectQuery: (String) -> String? = { null },
+    onExportContactSheet: ((String) -> Unit) -> Unit = {},
+    onScanSubjectBboxes: ((String) -> Unit) -> Unit = {},
     initialJsonCode: String,
     savedPresets: List<SavedEffectsPreset>,
     applyState: MakeEffectsUiState,
@@ -113,6 +115,8 @@ fun MakeEffectsBottomSheetContent(
     var inspectorOutput by remember(inspectorDefaultJson) { mutableStateOf(inspectorDefaultJson) }
     var justCopiedOutput by remember { mutableStateOf(false) }
     var inspectorNotice by remember { mutableStateOf<String?>(null) }
+    var isExportingGrid by remember { mutableStateOf(false) }
+    var isScanningSubjects by remember { mutableStateOf(false) }
 
     LaunchedEffect(justCopiedOutput) {
         if (justCopiedOutput) {
@@ -901,6 +905,61 @@ fun MakeEffectsBottomSheetContent(
                                 fontWeight = FontWeight.ExtraBold
                             )
                         }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(Color(0xFF1A2232))
+                            .border(1.dp, StudioCyan.copy(alpha = 0.45f), RoundedCornerShape(7.dp))
+                            .clickable(enabled = !isScanningSubjects) {
+                                isScanningSubjects = true
+                                inspectorNotice = "Scanning ML subject_bbox & face_center..."
+                                onScanSubjectBboxes { statusMsg ->
+                                    isScanningSubjects = false
+                                    val fresh = onRunInspectQuery("{\"inspect\":[\"all\"]}") ?: inspectorDefaultJson
+                                    inspectorOutput = fresh
+                                    inspectorNotice = statusMsg
+                                }
+                            }
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (isScanningSubjects) "Scanning..." else "Scan Subject BBox",
+                            color = StudioCyan,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(Color(0xFF1D241E))
+                            .border(1.dp, StudioGreen.copy(alpha = 0.5f), RoundedCornerShape(7.dp))
+                            .clickable(enabled = !isExportingGrid) {
+                                isExportingGrid = true
+                                inspectorNotice = "Rendering 3x3 Contact Sheet PNG..."
+                                onExportContactSheet { msg ->
+                                    isExportingGrid = false
+                                    inspectorNotice = msg
+                                }
+                            }
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (isExportingGrid) "Exporting..." else "3x3 Grid PNG",
+                            color = StudioGreen,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
                 if (!inspectorNotice.isNullOrBlank()) {
