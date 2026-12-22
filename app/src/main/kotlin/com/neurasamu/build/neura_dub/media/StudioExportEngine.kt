@@ -1764,6 +1764,26 @@ object StudioExportEngine {
         private val texelW: Float = 1f / width.coerceAtLeast(1)
         private val texelH: Float = 1f / height.coerceAtLeast(1)
         private var vertexBuffer: FloatBuffer
+        private val fullScreenVertexBuffer: FloatBuffer = ByteBuffer.allocateDirect(16 * 4)
+            .order(ByteOrder.nativeOrder())
+            .asFloatBuffer()
+            .apply {
+                put(
+                    floatArrayOf(
+                        -1f, -1f, 0f, 0f,
+                         1f, -1f, 1f, 0f,
+                        -1f,  1f, 0f, 1f,
+                         1f,  1f, 1f, 1f
+                    )
+                )
+                position(0)
+            }
+        private var clipScaleX: Float = 1f
+        private var clipScaleY: Float = 1f
+        private var clipPanX: Float = 0f
+        private var clipPanY: Float = 0f
+        private var clipRotCos: Float = 1f
+        private var clipRotSin: Float = 0f
 
         private var overlayTextureId: Int = 0
         private var overlayProgramId: Int = 0
@@ -1856,6 +1876,14 @@ object StudioExportEngine {
                 }
             }
 
+            val initRotRad = Math.toRadians(rot.toDouble())
+            clipScaleX = flipX * sx
+            clipScaleY = sy
+            clipPanX = tx
+            clipPanY = ty
+            clipRotCos = kotlin.math.cos(initRotRad).toFloat()
+            clipRotSin = kotlin.math.sin(initRotRad).toFloat()
+
             val p0 = transformPos(-1f, -1f)
             val p1 = transformPos(1f, -1f)
             val p2 = transformPos(-1f, 1f)
@@ -1884,16 +1912,23 @@ object StudioExportEngine {
                 uniform float uFxRotCos;
                 uniform float uFxRotSin;
                 uniform float uAspect;
+                uniform float uMotionTileVs;
                 varying vec2 vTex;
                 varying vec2 vQuadUv;
                 void main() {
-                    vec2 p = aPos.xy * uFxScale;
-                    vec2 pa = vec2(p.x * uAspect, p.y);
-                    vec2 pr = vec2(pa.x * uFxRotCos - pa.y * uFxRotSin, pa.x * uFxRotSin + pa.y * uFxRotCos);
-                    vec2 pf = vec2(pr.x / max(uAspect, 0.01), pr.y) + uFxPan;
-                    gl_Position = vec4(pf, 0.0, 1.0);
-                    vTex = (uTexMatrix * aTex).xy;
-                    vQuadUv = aTex.xy;
+                    if (uMotionTileVs > 0.5) {
+                        gl_Position = vec4(aPos.xy, 0.0, 1.0);
+                        vTex = aTex.xy;
+                        vQuadUv = aTex.xy;
+                    } else {
+                        vec2 p = aPos.xy * uFxScale;
+                        vec2 pa = vec2(p.x * uAspect, p.y);
+                        vec2 pr = vec2(pa.x * uFxRotCos - pa.y * uFxRotSin, pa.x * uFxRotSin + pa.y * uFxRotCos);
+                        vec2 pf = vec2(pr.x / max(uAspect, 0.01), pr.y) + uFxPan;
+                        gl_Position = vec4(pf, 0.0, 1.0);
+                        vTex = (uTexMatrix * aTex).xy;
+                        vQuadUv = aTex.xy;
+                    }
                 }
             """.trimIndent()
 
@@ -1955,6 +1990,27 @@ object StudioExportEngine {
                 uniform float uChromaFeather;
                 uniform float uChromaShadow;
                 uniform float uChromaSpill;
+                uniform float uSpinBlur;
+                uniform float uMtEnabled;
+                uniform float uMtMirror;
+                uniform mat4 uMtTexMatrix;
+                uniform float uMtFxScale;
+                uniform vec2 uMtFxPan;
+                uniform float uMtFxRotCos;
+                uniform float uMtFxRotSin;
+                uniform float uMtAspect;
+                uniform vec2 uClipScale;
+                uniform vec2 uClipPan;
+                uniform float uClipRotCos;
+                uniform float uClipRotSin;
+
+                vec2 foldTileUv(vec2 p) {
+                    if (uMtMirror > 0.5) {
+                        vec2 m = p - 2.0 * floor(p * 0.5);
+                        return clamp(1.0 - abs(m - 1.0), vec2(0.001), vec2(0.999));
+                    }
+                    return clamp(fract(p), vec2(0.001), vec2(0.999));
+                }
 
                 float hash12(vec2 p) {
                     vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -1985,6 +2041,21 @@ object StudioExportEngine {
 
                 void main() {
                     vec2 uv = vTex;
+                    if (uMtEnabled > 0.5) {
+                        vec2 ndc = vQuadUv * 2.0 - 1.0;
+                        vec2 p0 = ndc - uMtFxPan;
+                        vec2 p0a = vec2(p0.x * uMtAspect, p0.y);
+                        vec2 p1a = vec2(p0a.x * uMtFxRotCos + p0a.y * uMtFxRotSin, -p0a.x * uMtFxRotSin + p0a.y * uMtFxRotCos);
+                        vec2 clipPos = vec2(p1a.x / max(uMtAspect, 0.01), p1a.y) / max(uMtFxScale, 0.001);
+                        vec2 c0 = clipPos - uClipPan;
+                        vec2 c0a = vec2(c0.x * uMtAspect, c0.y);
+                        vec2 lxy = vec2(c0a.x * uClipRotCos - c0a.y * uClipRotSin, c0a.x * uClipRotSin + c0a.y * uClipRotCos);
+                        float safeSx = (abs(uClipScale.x) < 0.001) ? 0.001 : uClipScale.x;
+                        float safeSy = (abs(uClipScale.y) < 0.001) ? 0.001 : uClipScale.y;
+                        vec2 raw = vec2(lxy.x / (max(uMtAspect, 0.01) * safeSx), lxy.y / safeSy);
+                        vec2 qUv = foldTileUv(raw * 0.5 + 0.5);
+                        uv = (uMtTexMatrix * vec4(qUv, 0.0, 1.0)).xy;
+                    }
 
                     if (uRipple > 0.005) {
                         vec2 d = vQuadUv - vec2(0.5, 0.5);
@@ -2108,11 +2179,27 @@ object StudioExportEngine {
                     if (uMotionBlur > 0.005) {
                         vec2 mDir = vec2(cos(uMotionBlurAngle), sin(uMotionBlurAngle)) * (uMotionBlur * 0.022);
                         vec3 mAcc = rgb * 0.28;
-                        mAcc += texture2D(sTex, clamp(uv + mDir, vec2(0.0), vec2(1.0))).rgb * 0.20;
-                        mAcc += texture2D(sTex, clamp(uv - mDir, vec2(0.0), vec2(1.0))).rgb * 0.20;
-                        mAcc += texture2D(sTex, clamp(uv + mDir * 2.0, vec2(0.0), vec2(1.0))).rgb * 0.16;
-                        mAcc += texture2D(sTex, clamp(uv - mDir * 2.0, vec2(0.0), vec2(1.0))).rgb * 0.16;
+                        mAcc += texture2D(sTex, clamp(uv + mDir, vec2(0.001), vec2(0.999))).rgb * 0.20;
+                        mAcc += texture2D(sTex, clamp(uv - mDir, vec2(0.001), vec2(0.999))).rgb * 0.20;
+                        mAcc += texture2D(sTex, clamp(uv + mDir * 2.0, vec2(0.001), vec2(0.999))).rgb * 0.16;
+                        mAcc += texture2D(sTex, clamp(uv - mDir * 2.0, vec2(0.001), vec2(0.999))).rgb * 0.16;
                         rgb = mAcc;
+                    }
+
+                    if (uSpinBlur > 0.005) {
+                        float ang = uSpinBlur * 0.12;
+                        vec2 rel = uv - vec2(0.5, 0.5);
+                        float c1 = cos(ang); float s1 = sin(ang);
+                        float c2 = cos(ang * 0.5); float s2 = sin(ang * 0.5);
+                        vec2 r1 = vec2(rel.x * c1 - rel.y * s1, rel.x * s1 + rel.y * c1) + vec2(0.5, 0.5);
+                        vec2 r2 = vec2(rel.x * c1 + rel.y * s1, -rel.x * s1 + rel.y * c1) + vec2(0.5, 0.5);
+                        vec2 r3 = vec2(rel.x * c2 - rel.y * s2, rel.x * s2 + rel.y * c2) + vec2(0.5, 0.5);
+                        vec2 r4 = vec2(rel.x * c2 + rel.y * s2, -rel.x * s2 + rel.y * c2) + vec2(0.5, 0.5);
+                        rgb = rgb * 0.28
+                            + texture2D(sTex, clamp(r3, vec2(0.001), vec2(0.999))).rgb * 0.20
+                            + texture2D(sTex, clamp(r4, vec2(0.001), vec2(0.999))).rgb * 0.20
+                            + texture2D(sTex, clamp(r1, vec2(0.001), vec2(0.999))).rgb * 0.16
+                            + texture2D(sTex, clamp(r2, vec2(0.001), vec2(0.999))).rgb * 0.16;
                     }
 
                     float centerDist = distance(vQuadUv, vec2(0.5, 0.46)) * 1.4142;
@@ -2568,6 +2655,13 @@ object StudioExportEngine {
                 val ry = (-lx * sinR + ly * cosR)
                 return Pair(rx + tx, ry + ty)
             }
+            clipScaleX = flipX * sx
+            clipScaleY = flipY * sy
+            clipPanX = tx
+            clipPanY = ty
+            clipRotCos = cosR
+            clipRotSin = sinR
+
             val bl = tPos(-1f, -1f)
             val br = tPos(1f, -1f)
             val tl = tPos(-1f, 1f)
@@ -2608,17 +2702,19 @@ object StudioExportEngine {
             val uMat = GLES20.glGetUniformLocation(activeProg, "uTexMatrix")
             val adj = cachedAdj
 
-            vertexBuffer.position(0)
-            GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 16, vertexBuffer)
+            val fxPre = if (hasEffectsPlan) EffectsMotionEngine.evaluate(state.activeEffectsPlan, globalTimeMs) else EffectsMotionEngine.NEUTRAL
+            val activeVBuf = if (fxPre.motionTile) fullScreenVertexBuffer else vertexBuffer
+
+            activeVBuf.position(0)
+            GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 16, activeVBuf)
             GLES20.glEnableVertexAttribArray(aPos)
 
-            vertexBuffer.position(2)
-            GLES20.glVertexAttribPointer(aTex, 2, GLES20.GL_FLOAT, false, 16, vertexBuffer)
+            activeVBuf.position(2)
+            GLES20.glVertexAttribPointer(aTex, 2, GLES20.GL_FLOAT, false, 16, activeVBuf)
             GLES20.glEnableVertexAttribArray(aTex)
 
             GLES20.glUniformMatrix4fv(uMat, 1, false, stMatrix, 0)
             GLES20.glUniform2f(uLoc(activeProg, "uTexelSize"), texelW, texelH)
-            val fxPre = if (hasEffectsPlan) EffectsMotionEngine.evaluate(state.activeEffectsPlan, globalTimeMs) else EffectsMotionEngine.NEUTRAL
             GLES20.glUniform1f(uLoc(activeProg, "uBrightness"), (adj.brightness + fxPre.adjBrightness).coerceIn(-0.8f, 0.8f))
             GLES20.glUniform1f(uLoc(activeProg, "uContrast"), (adj.contrast * fxPre.adjContrastMul).coerceIn(0.3f, 2.5f))
             GLES20.glUniform1f(uLoc(activeProg, "uWarmth"), (adj.warmth + fxPre.adjWarmth).coerceIn(-1f, 1f))
@@ -2669,8 +2765,28 @@ object StudioExportEngine {
             GLES20.glUniform1f(GLES20.glGetUniformLocation(activeProg, "uGlitch"), fx.glitch)
             // Smooth Slow-Mo now uses real GPU OpticalFlowGlPipeline frame synthesis (zero artificial blur!)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(activeProg, "uRadialBlur"), fx.radialBlur)
+            val fxAspect = (width.toFloat() / height.coerceAtLeast(1).toFloat()).coerceIn(0.2f, 4f)
+            val fxSc = fx.scale * stab.scale
+            val fxPx = (fx.panX + stab.panX) * 2f
+            val fxPy = -(fx.panY + stab.panY) * 2f
+            val fxCos = cos(fxRad).toFloat()
+            val fxSin = sin(fxRad).toFloat()
+            GLES20.glUniform1f(uLoc(activeProg, "uMotionTileVs"), if (fx.motionTile) 1f else 0f)
+            GLES20.glUniform1f(uLoc(activeProg, "uMtEnabled"), if (fx.motionTile) 1f else 0f)
+            GLES20.glUniform1f(uLoc(activeProg, "uMtMirror"), if (fx.motionTileMirror) 1f else 0f)
+            GLES20.glUniformMatrix4fv(uLoc(activeProg, "uMtTexMatrix"), 1, false, stMatrix, 0)
+            GLES20.glUniform1f(uLoc(activeProg, "uMtFxScale"), fxSc)
+            GLES20.glUniform2f(uLoc(activeProg, "uMtFxPan"), fxPx, fxPy)
+            GLES20.glUniform1f(uLoc(activeProg, "uMtFxRotCos"), fxCos)
+            GLES20.glUniform1f(uLoc(activeProg, "uMtFxRotSin"), fxSin)
+            GLES20.glUniform1f(uLoc(activeProg, "uMtAspect"), fxAspect)
+            GLES20.glUniform2f(uLoc(activeProg, "uClipScale"), clipScaleX, clipScaleY)
+            GLES20.glUniform2f(uLoc(activeProg, "uClipPan"), clipPanX, clipPanY)
+            GLES20.glUniform1f(uLoc(activeProg, "uClipRotCos"), clipRotCos)
+            GLES20.glUniform1f(uLoc(activeProg, "uClipRotSin"), clipRotSin)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(activeProg, "uMotionBlur"), fx.motionBlur)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(activeProg, "uMotionBlurAngle"), fx.motionBlurAngleRad)
+            GLES20.glUniform1f(uLoc(activeProg, "uSpinBlur"), fx.spinBlur)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(activeProg, "uGlitchSlice"), fx.glitchSliceScale)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(activeProg, "uRgbOffset"), fx.rgbOffsetMul)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(activeProg, "uDefocus"), fx.defocus)

@@ -917,11 +917,22 @@ fun StudioVideoSurfacePlayer(
                 val transX = basePanX + cropShiftPxX
                 val transY = basePanY + cropShiftPxY
 
-                scaleX = finalScaleX * (if (effFlipX) -1f else 1f)
-                scaleY = finalScaleY * (if (effFlipY) -1f else 1f)
-                translationX = transX
-                translationY = transY
-                rotationZ = editState.rotationDeg.toFloat() + (if (isCropToolActive) 0f else activeClip.canvasRotationDeg) + fxEval.rotationDeg + stabEval.rotDeg
+                val totalRotDeg = editState.rotationDeg.toFloat() + (if (isCropToolActive) 0f else activeClip.canvasRotationDeg) + fxEval.rotationDeg + stabEval.rotDeg
+                val useAgslMotionTile = !isCropToolActive && !bypassColorAdjust && fxEval.motionTile && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                if (useAgslMotionTile) {
+                    // Fullscreen AGSL Motion Tile handles transform + mirror edges with ZERO black corners!
+                    scaleX = 1f
+                    scaleY = 1f
+                    translationX = 0f
+                    translationY = 0f
+                    rotationZ = 0f
+                } else {
+                    scaleX = finalScaleX * (if (effFlipX) -1f else 1f)
+                    scaleY = finalScaleY * (if (effFlipY) -1f else 1f)
+                    translationX = transX
+                    translationY = transY
+                    rotationZ = totalRotDeg
+                }
                 rotationX = fxEval.tiltDeg
 
                 val adj = VideoAdjustEngine.resolve(editState)
@@ -984,6 +995,15 @@ fun StudioVideoSurfacePlayer(
                                 setFloatUniform("uRadialBlur", fxEval.radialBlur)
                                 setFloatUniform("uMotionBlur", fxEval.motionBlur)
                                 setFloatUniform("uMotionBlurAngle", fxEval.motionBlurAngleRad)
+                                setFloatUniform("uSpinBlur", fxEval.spinBlur)
+                                val mtRad = Math.toRadians(totalRotDeg.toDouble())
+                                setFloatUniform("uMotionTile", if (useAgslMotionTile) 1f else 0f)
+                                setFloatUniform("uMotionTileMirror", if (fxEval.motionTileMirror) 1f else 0f)
+                                setFloatUniform("uMtScale", finalScaleX.coerceAtLeast(0.01f), finalScaleY.coerceAtLeast(0.01f))
+                                setFloatUniform("uMtPanPx", transX, transY)
+                                setFloatUniform("uMtRotCos", kotlin.math.cos(mtRad).toFloat())
+                                setFloatUniform("uMtRotSin", kotlin.math.sin(mtRad).toFloat())
+                                setFloatUniform("uMtFlip", if (effFlipX) -1f else 1f, if (effFlipY) -1f else 1f)
                                 setFloatUniform("uGlitchSlice", fxEval.glitchSliceScale)
                                 setFloatUniform("uRgbOffset", fxEval.rgbOffsetMul)
                                 setFloatUniform("uDefocus", fxEval.defocus)

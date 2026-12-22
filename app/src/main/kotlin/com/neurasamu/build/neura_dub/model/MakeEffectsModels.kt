@@ -507,6 +507,10 @@ data class MakeEffectsSpec(
     val deleteIds: List<String> = emptyList(),
     val name: String = "Custom AI Effect",
     val smoothSlowMo: Boolean = false,
+    val motionTile: Boolean = false,
+    val motionTileMirror: Boolean = true,
+    val autoMotionBlur: Boolean = false,
+    val shutterAngle: Float = 180f,
     val canvasOps: EffectsCanvasOps = EffectsCanvasOps(),
     val timelineOps: List<EffectsTimelineOp> = emptyList(),
     val audioOps: List<EffectsAudioOp> = emptyList(),
@@ -544,6 +548,10 @@ data class CompiledEffectsPlan(
     val schemaVersion: Int = 2,
     val name: String = "AI Effect",
     val smoothSlowMo: Boolean = false,
+    val motionTile: Boolean = false,
+    val motionTileMirror: Boolean = true,
+    val autoMotionBlur: Boolean = false,
+    val shutterAngle: Float = 180f,
     val detectedBeatMs: List<Long> = emptyList(),
     val speedRamps: List<EffectsSpeedRampPoint> = emptyList(),
     val freezeFrames: List<EffectsFreezeFrame> = emptyList(),
@@ -565,6 +573,8 @@ data class CompiledEffectsPlan(
 ) {
     fun isEmpty(): Boolean =
         !smoothSlowMo &&
+            !motionTile &&
+            !autoMotionBlur &&
             speedRamps.isEmpty() &&
             freezeFrames.isEmpty() &&
             cameraKeyframes.isEmpty() &&

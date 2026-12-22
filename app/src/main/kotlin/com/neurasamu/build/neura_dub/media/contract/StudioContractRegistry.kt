@@ -16,6 +16,9 @@ object StudioContractRegistry {
         "delete_ids", "deleteids", "remove_ids", "removeids",
         "name", "title", "preset_name", "description", "notes", "comment",
         "smooth_slow_mo", "smoothslowmo", "optical_flow", "smooth_slowmo",
+        "motion_tile", "motiontile", "mirror_edges", "mirroredges",
+        "motion_tile_mirror", "motiontilemirror",
+        "auto_motion_blur", "automotionblur", "velocity_motion_blur", "shutter_angle", "shutterangle",
         "canvas_ops", "canvasops", "canvas",
         "timeline_ops", "timelineops", "timeline",
         "audio_ops", "audioops", "voiceover_ops",
@@ -109,6 +112,9 @@ object StudioContractRegistry {
 - STRICT NO-PRESET & STEP-BY-STEP POLICY:
   * NEVER rely on built-in app presets for animations, effects, color grading, or text styles — craft custom parameters, curves, and keyframes from scratch.
   * For multi-step edits, output ONE step JSON at a time, wait for the user to confirm via Output Box JSON, then continue.
+- GPU Pro Shaders (Root or inside `canvas_ops`, opt-in & preserved across merges):
+  * `"motion_tile": true`, `"motion_tile_mirror": true` -> Seamless mirror-edge UV wrapping (zero black corners during aggressive whip-pans, shakes, and tilts without forced zoom cropping!).
+  * `"auto_motion_blur": true`, `"shutter_angle": 180` (`15..360`) -> Camera velocity-linked auto motion blur (fast pan = directional blur, fast zoom = radial blur, fast spin = rotational arc blur).
 - Unknown top-level JSON keys trigger explicit warnings — use ONLY keys from this contract!
 """.trimIndent()
 }

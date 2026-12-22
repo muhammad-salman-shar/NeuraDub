@@ -114,6 +114,10 @@ object AiProjectInspector {
                     put("bg_mode", state.canvasBgMode)
                     put("rotation_deg", state.rotationDeg)
                     put("flip_horizontal", state.flipHorizontal)
+                    put("motion_tile", plan?.motionTile == true)
+                    put("motion_tile_mirror", plan?.motionTileMirror ?: true)
+                    put("auto_motion_blur", plan?.autoMotionBlur == true)
+                    put("shutter_angle", round1(plan?.shutterAngle ?: 180f))
                     if (state.hasActiveCrop()) {
                         put("crop", buildJsonObject {
                             put("left", round2(state.cropLeft))
@@ -329,6 +333,12 @@ object AiProjectInspector {
                     })
                     put("timeline_ops", buildJsonArray {
                         StudioContractRegistry.TIMELINE_OPS.forEach { add(JsonPrimitive(it)) }
+                    })
+                    put("gpu_shaders", buildJsonArray {
+                        add(JsonPrimitive("motion_tile"))
+                        add(JsonPrimitive("motion_tile_mirror"))
+                        add(JsonPrimitive("auto_motion_blur"))
+                        add(JsonPrimitive("shutter_angle"))
                     })
                     put("limits", buildJsonObject {
                         put("camera_keyframes", 250)

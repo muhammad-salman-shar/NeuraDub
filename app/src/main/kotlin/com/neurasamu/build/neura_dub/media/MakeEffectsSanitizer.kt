@@ -232,6 +232,14 @@ object MakeEffectsSanitizer {
 
         // 0A. Canvas Operations (Aspect Ratio, Background Fill / Green Screen, Fit/Fill/Crop)
         val canvasObj = root.objAny("canvas_ops", "canvasOps", "canvas")
+        val motionTile = (root.boolAny("motion_tile", "motionTile", "mirror_edges", "mirrorEdges")
+            ?: canvasObj?.boolAny("motion_tile", "motionTile", "mirror_edges", "mirrorEdges")) ?: false
+        val motionTileMirror = (root.boolAny("motion_tile_mirror", "motionTileMirror")
+            ?: canvasObj?.boolAny("motion_tile_mirror", "motionTileMirror")) ?: true
+        val autoMotionBlur = (root.boolAny("auto_motion_blur", "autoMotionBlur", "velocity_motion_blur")
+            ?: canvasObj?.boolAny("auto_motion_blur", "autoMotionBlur", "velocity_motion_blur")) ?: false
+        val shutterAngle = (root.floatAny("shutter_angle", "shutterAngle")
+            ?: canvasObj?.floatAny("shutter_angle", "shutterAngle") ?: 180f).coerceIn(15f, 360f)
         val canvasOps = if (canvasObj != null) {
             val rawAr = (canvasObj.strAny("aspect_ratio", "aspectRatio", "ratio") ?: "").trim().lowercase()
             val normAr = when (rawAr) {
@@ -1251,6 +1259,10 @@ object MakeEffectsSanitizer {
             deleteIds = deleteIds,
             name = name,
             smoothSlowMo = autoSmoothSlowMo,
+            motionTile = motionTile,
+            motionTileMirror = motionTileMirror,
+            autoMotionBlur = autoMotionBlur,
+            shutterAngle = shutterAngle,
             canvasOps = canvasOps,
             timelineOps = capWithWarning(timelineOps, 128, "timeline_ops"),
             audioOps = capWithWarning(audioOps, 128, "audio_ops"),
@@ -1280,7 +1292,7 @@ object MakeEffectsSanitizer {
         )
 
         var activeModules = 0
-        if (canvasOps.enabled || timelineOps.isNotEmpty() || audioOps.isNotEmpty() || cuts.isNotEmpty() || speedRamps.isNotEmpty() || freezeFrames.isNotEmpty() || smoothSlowMo) activeModules++
+        if (canvasOps.enabled || timelineOps.isNotEmpty() || audioOps.isNotEmpty() || cuts.isNotEmpty() || speedRamps.isNotEmpty() || freezeFrames.isNotEmpty() || smoothSlowMo || motionTile || autoMotionBlur) activeModules++
         if (keyframes.isNotEmpty() || comboAnims.isNotEmpty()) activeModules++
         if (visualFx.isNotEmpty()) activeModules++
         if (transitions.isNotEmpty()) activeModules++

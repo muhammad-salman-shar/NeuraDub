@@ -30,6 +30,9 @@ data class FrameEffectEval(
     val radialBlur: Float = 0f,
     val motionBlur: Float = 0f,
     val motionBlurAngleRad: Float = 0f,
+    val spinBlur: Float = 0f,
+    val motionTile: Boolean = false,
+    val motionTileMirror: Boolean = true,
     val glitchSliceScale: Float = 1.0f,
     val rgbOffsetMul: Float = 1.0f,
     val defocus: Float = 0f,
@@ -86,7 +89,7 @@ data class FrameEffectEval(
 ) {
     fun hasShaderFx(): Boolean =
         rgbSplit > 0.004f || glitch > 0.004f || radialBlur > 0.004f ||
-            motionBlur > 0.004f || defocus > 0.004f || invertFlash > 0.004f ||
+            motionBlur > 0.004f || spinBlur > 0.004f || motionTile || defocus > 0.004f || invertFlash > 0.004f ||
             ghostEcho > 0.004f || stretchReveal > 0.004f || crtBars > 0.004f ||
             toonShade > 0.004f || bloom > 0.004f || vhs > 0.004f ||
             ripple > 0.004f || fade > 0.004f || grain > 0.004f ||
@@ -274,6 +277,65 @@ object EffectsMotionEngine {
             }
         }
         return 1.0f
+    }
+
+    private fun evaluateCameraTransformOnly(plan: CompiledEffectsPlan, timeMs: Long): FloatArray {
+        var s = 1.0f
+        var px = 0f
+        var py = 0f
+        var r = 0f
+        val kfs = plan.cameraKeyframes
+        if (kfs.size == 1) {
+            val k = kfs[0]
+            s *= k.scale; px += k.panX; py += k.panY; r += k.rotationDeg
+        } else if (kfs.size >= 2) {
+            val first = kfs.first()
+            val last = kfs.last()
+            when {
+                timeMs <= first.timeMs -> { s *= first.scale; px += first.panX; py += first.panY; r += first.rotationDeg }
+                timeMs >= last.timeMs -> { s *= last.scale; px += last.panX; py += last.panY; r += last.rotationDeg }
+                else -> {
+                    for (i in 0 until kfs.size - 1) {
+                        val a = kfs[i]
+                        val b = kfs[i + 1]
+                        if (timeMs in a.timeMs..b.timeMs) {
+                            val span = (b.timeMs - a.timeMs).coerceAtLeast(1L).toFloat()
+                            val p = ease((timeMs - a.timeMs) / span, b.easing, b.cubicBezier)
+                            s *= (a.scale + (b.scale - a.scale) * p)
+                            px += (a.panX + (b.panX - a.panX) * p)
+                            py += (a.panY + (b.panY - a.panY) * p)
+                            r += (a.rotationDeg + (b.rotationDeg - a.rotationDeg) * p)
+                            break
+                        }
+                    }
+                }
+            }
+        }
+        for (anim in plan.comboAnimations) {
+            val end = anim.startMs + anim.durationMs
+            if (timeMs in anim.startMs..end) {
+                val u = ((timeMs - anim.startMs).toFloat() / anim.durationMs.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
+                val env = maxOf(sin(u * PI).toFloat(), if (u < 0.08f) 0.55f else 0f).coerceIn(0f, 1f)
+                val amp = (UniversalKeyframeEngine.resolveComboAnimIntensity(anim, timeMs) / 100f).coerceIn(0.05f, 1f)
+                when (anim.type) {
+                    "zoom_burst", "pop" -> s *= (1f + (1f - ease(u, "ease_out")) * 0.32f * amp)
+                    "slide", "slide_left" -> px -= (1f - ease(u, "ease_out")) * 0.28f * amp
+                    "slide_right" -> px += (1f - ease(u, "ease_out")) * 0.28f * amp
+                    "swing" -> r += sin(u * PI * 2.0).toFloat() * 14f * amp * (1f - u * 0.5f)
+                    "shake_in" -> {
+                        val decay = (1f - u) * amp
+                        px += sin(u * 42f) * 0.05f * decay
+                        py += cos(u * 37f) * 0.05f * decay
+                        r += sin(u * 31f) * 4.5f * decay
+                    }
+                    "spin" -> {
+                        r += (1f - ease(u, "ease_out")) * 180f * amp
+                        s *= (1f + env * 0.18f * amp)
+                    }
+                }
+            }
+        }
+        return floatArrayOf(s, px, py, r)
     }
 
     fun evaluate(plan: CompiledEffectsPlan?, timeMs: Long): FrameEffectEval {
@@ -699,6 +761,39 @@ object EffectsMotionEngine {
                 }
             }
         }
+        // Camera-Linked Auto Velocity Motion Blur (opt-in via plan.autoMotionBlur)
+        var spinBlur = 0f
+        if (plan.autoMotionBlur && (plan.cameraKeyframes.size >= 2 || plan.comboAnimations.isNotEmpty())) {
+            val dtMs = 16L
+            val tPrev = (timeMs - dtMs).coerceAtLeast(0L)
+            val tNext = timeMs + dtMs
+            val spanSec = ((tNext - tPrev).coerceAtLeast(1L) / 1000f)
+            val prevCam = evaluateCameraTransformOnly(plan, tPrev)
+            val nextCam = evaluateCameraTransformOnly(plan, tNext)
+            val shutterMul = (plan.shutterAngle / 180f).coerceIn(0.1f, 2.2f)
+
+            val vPanX = (nextCam[1] - prevCam[1]) / spanSec
+            val vPanY = (nextCam[2] - prevCam[2]) / spanSec
+            val panSpeed = kotlin.math.hypot(vPanX.toDouble(), vPanY.toDouble()).toFloat()
+            if (panSpeed > 0.14f) {
+                val autoDir = ((panSpeed - 0.10f) * 0.36f * shutterMul).coerceIn(0f, 1f)
+                if (autoDir > motionBlur) {
+                    motionBlur = autoDir
+                    motionBlurAngleRad = kotlin.math.atan2(vPanY.toDouble(), vPanX.toDouble()).toFloat()
+                }
+            }
+            val vScale = abs(nextCam[0] - prevCam[0]) / (spanSec * scale.coerceAtLeast(0.25f))
+            if (vScale > 0.18f) {
+                val autoRad = ((vScale - 0.14f) * 0.34f * shutterMul).coerceIn(0f, 1f)
+                radialBlur = maxOf(radialBlur, autoRad)
+            }
+            val vRot = abs(nextCam[3] - prevCam[3]) / spanSec
+            if (vRot > 18f) {
+                val autoSpin = ((vRot - 14f) / 380f * shutterMul).coerceIn(0f, 1f)
+                spinBlur = maxOf(spinBlur, autoSpin)
+            }
+        }
+
         val neonR = ((nc ushr 16) and 0xFF) / 255f
         val neonG = ((nc ushr 8) and 0xFF) / 255f
         val neonB = (nc and 0xFF) / 255f
@@ -715,6 +810,9 @@ object EffectsMotionEngine {
             radialBlur = radialBlur.coerceIn(0f, 1f),
             motionBlur = motionBlur.coerceIn(0f, 1f),
             motionBlurAngleRad = motionBlurAngleRad,
+            spinBlur = spinBlur.coerceIn(0f, 1f),
+            motionTile = plan.motionTile,
+            motionTileMirror = plan.motionTileMirror,
             glitchSliceScale = glitchSliceScale.coerceIn(0.25f, 4f),
             rgbOffsetMul = rgbOffsetMul.coerceIn(0.2f, 3f),
             defocus = defocus.coerceIn(0f, 1f),
@@ -1094,6 +1192,14 @@ object EffectsMotionEngine {
         uniform float uRadialBlur;
         uniform float uMotionBlur;
         uniform float uMotionBlurAngle;
+        uniform float uSpinBlur;
+        uniform float uMotionTile;
+        uniform float uMotionTileMirror;
+        uniform float2 uMtScale;
+        uniform float2 uMtPanPx;
+        uniform float uMtRotCos;
+        uniform float uMtRotSin;
+        uniform float2 uMtFlip;
         uniform float uGlitchSlice;
         uniform float uRgbOffset;
         uniform float uDefocus;
@@ -1123,10 +1229,32 @@ object EffectsMotionEngine {
             return fract((p3.x + p3.y) * p3.z);
         }
 
+        float2 foldTileCoord(float2 c, float2 res) {
+            if (uMotionTile > 0.5) {
+                float2 u = c / res;
+                if (uMotionTileMirror > 0.5) {
+                    float2 m = u - 2.0 * floor(u * 0.5);
+                    u = 1.0 - abs(m - 1.0);
+                } else {
+                    u = fract(u);
+                }
+                return clamp(u, float2(0.001), float2(0.999)) * res;
+            }
+            return clamp(c, float2(0.0), res);
+        }
+
         half4 main(float2 coord) {
             float2 res = max(uResolution, float2(1.0));
             float2 uv = coord / res;
             float2 sampleCoord = coord;
+            if (uMotionTile > 0.5) {
+                float2 p = coord - res * 0.5 - uMtPanPx;
+                float2 pr = float2(p.x * uMtRotCos + p.y * uMtRotSin, -p.x * uMtRotSin + p.y * uMtRotCos);
+                float sx = max(abs(uMtScale.x), 0.001) * ((uMtFlip.x < 0.0) ? -1.0 : 1.0);
+                float sy = max(abs(uMtScale.y), 0.001) * ((uMtFlip.y < 0.0) ? -1.0 : 1.0);
+                float2 unscaled = float2(pr.x / sx, pr.y / sy);
+                sampleCoord = unscaled + res * 0.5;
+            }
 
             // 1. Horizontal Stretch / Wave Reveal
             if (uStretch > 0.005) {
@@ -1160,7 +1288,7 @@ object EffectsMotionEngine {
                 }
             }
 
-            float4 base = content.eval(clamp(sampleCoord, float2(0.0), res));
+            float4 base = content.eval(foldTileCoord(sampleCoord, res));
             float3 rgb = base.rgb;
 
             // 5. Defocus / Gaussian Focus-Pull Blur (9-tap ring)
@@ -1203,15 +1331,32 @@ object EffectsMotionEngine {
                 rgb = acc * 0.25;
             }
 
-            // 8B. Directional Motion Blur (angle_deg parameterized)
+            // 8B. Directional Motion Blur (angle_deg or camera pan velocity)
             if (uMotionBlur > 0.005) {
                 float2 mDir = float2(cos(uMotionBlurAngle), sin(uMotionBlurAngle)) * (uMotionBlur * min(res.x, res.y) * 0.024);
                 float3 mAcc = rgb * 0.28;
-                mAcc += content.eval(clamp(sampleCoord + mDir, float2(0.0), res)).rgb * 0.20;
-                mAcc += content.eval(clamp(sampleCoord - mDir, float2(0.0), res)).rgb * 0.20;
-                mAcc += content.eval(clamp(sampleCoord + mDir * 2.0, float2(0.0), res)).rgb * 0.16;
-                mAcc += content.eval(clamp(sampleCoord - mDir * 2.0, float2(0.0), res)).rgb * 0.16;
+                mAcc += content.eval(foldTileCoord(sampleCoord + mDir, res)).rgb * 0.20;
+                mAcc += content.eval(foldTileCoord(sampleCoord - mDir, res)).rgb * 0.20;
+                mAcc += content.eval(foldTileCoord(sampleCoord + mDir * 2.0, res)).rgb * 0.16;
+                mAcc += content.eval(foldTileCoord(sampleCoord - mDir * 2.0, res)).rgb * 0.16;
                 rgb = mAcc;
+            }
+
+            // 8C. Rotational Spin Motion Blur (camera spin velocity)
+            if (uSpinBlur > 0.005) {
+                float ang = uSpinBlur * 0.12;
+                float2 rel = sampleCoord - res * 0.5;
+                float c1 = cos(ang); float s1 = sin(ang);
+                float c2 = cos(ang * 0.5); float s2 = sin(ang * 0.5);
+                float2 r1 = float2(rel.x * c1 - rel.y * s1, rel.x * s1 + rel.y * c1) + res * 0.5;
+                float2 r2 = float2(rel.x * c1 + rel.y * s1, -rel.x * s1 + rel.y * c1) + res * 0.5;
+                float2 r3 = float2(rel.x * c2 - rel.y * s2, rel.x * s2 + rel.y * c2) + res * 0.5;
+                float2 r4 = float2(rel.x * c2 + rel.y * s2, -rel.x * s2 + rel.y * c2) + res * 0.5;
+                rgb = rgb * 0.28
+                    + content.eval(foldTileCoord(r3, res)).rgb * 0.20
+                    + content.eval(foldTileCoord(r4, res)).rgb * 0.20
+                    + content.eval(foldTileCoord(r1, res)).rgb * 0.16
+                    + content.eval(foldTileCoord(r2, res)).rgb * 0.16;
             }
 
             // 9. Subject Focus Radial Background Blur
