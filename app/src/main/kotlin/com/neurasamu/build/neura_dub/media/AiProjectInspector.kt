@@ -209,7 +209,7 @@ object AiProjectInspector {
                     put("collage_layers_count", cols.size)
                     put("motion_graphics_count", mgs.size)
                     put("sfx_layers_count", plan?.sfxLayers?.size ?: 0)
-                    put("audio_automation_count", plan?.audioAutomation?.size ?: 0)
+                    put("audio_automation_count", plan?.audioAutomations?.size ?: 0)
 
                     if (vfx.isNotEmpty()) {
                         put("visual_effects", buildJsonArray {
@@ -248,7 +248,7 @@ object AiProjectInspector {
                         put("adjustment_ids", buildJsonArray { adjs.forEach { add(JsonPrimitive(it.id)) } })
                     }
                     if (masks.isNotEmpty()) {
-                        put("mask_ids", buildJsonArray { masks.forEach { add(JsonPrimitive("${it.id}:${it.shape}(kfs=${it.keyframes.size})")) } })
+                        put("mask_ids", buildJsonArray { masks.forEach { add(JsonPrimitive("${it.id}:${it.shape}(channels=${it.keyframeChannels.size})")) } })
                     }
                     if (combos.isNotEmpty()) {
                         put("combo_ids", buildJsonArray { combos.forEach { add(JsonPrimitive("${it.id}:${it.type}")) } })
@@ -262,10 +262,10 @@ object AiProjectInspector {
                         add(buildJsonObject {
                             put("id", tc.id)
                             put("text", tc.text.take(40))
-                            put("start_ms", tc.startTimeMs)
-                            put("end_ms", tc.endTimeMs)
-                            put("x", round2(tc.xRatio))
-                            put("y", round2(tc.yRatio))
+                            put("start_ms", tc.startMs)
+                            put("end_ms", tc.startMs + tc.durationMs)
+                            put("x", round2(tc.posX))
+                            put("y", round2(tc.posY))
                         })
                     }
                 })
