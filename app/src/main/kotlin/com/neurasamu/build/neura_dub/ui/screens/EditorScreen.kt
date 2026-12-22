@@ -209,6 +209,7 @@ fun EditorScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
 
     var showJoinVideoPicker by remember { mutableStateOf(false) }
+    var showExtractVideoPicker by remember { mutableStateOf(false) }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -225,6 +226,8 @@ fun EditorScreen(
     BackHandler {
         if (showJoinVideoPicker) {
             showJoinVideoPicker = false
+        } else if (showExtractVideoPicker) {
+            showExtractVideoPicker = false
         } else {
             onDockBackClick()
         }
@@ -245,6 +248,24 @@ fun EditorScreen(
             onMultiMediaSelected = { items ->
                 showJoinVideoPicker = false
                 onAppendMultiMediaClips(items)
+            },
+            onRecordVoiceClick = {}
+        )
+        return
+    }
+
+    if (showExtractVideoPicker) {
+        InAppMediaPickerWindow(
+            isVideoMode = true,
+            title = "Extract Audio from Video",
+            showRecordVoiceButton = false,
+            allowMultiSelect = false,
+            videosOnly = true,
+            confirmButtonLabel = "Extract",
+            onDismiss = { showExtractVideoPicker = false },
+            onMediaSelected = { item ->
+                showExtractVideoPicker = false
+                onExtractAudioFromExternalVideo(item.uri)
             },
             onRecordVoiceClick = {}
         )
@@ -1745,6 +1766,10 @@ fun EditorScreen(
             libraryItems = musicLibrary,
             onBrowseAudioPicked = onBrowseMusicPicked,
             onExtractAudioFromVideo = onExtractAudioFromExternalVideo,
+            onOpenInAppExtractVideoPicker = {
+                onCloseAddMusicSheet()
+                showExtractVideoPicker = true
+            },
             onUseMusicItem = onUseMusicLibraryItem,
             onDismiss = onCloseAddMusicSheet
         )

@@ -93,6 +93,7 @@ fun AddMusicBottomSheet(
     libraryItems: List<MusicLibraryItem>,
     onBrowseAudioPicked: (Uri) -> Unit,
     onExtractAudioFromVideo: (Uri) -> Unit = {},
+    onOpenInAppExtractVideoPicker: (() -> Unit)? = null,
     onUseMusicItem: (MusicLibraryItem) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -329,7 +330,14 @@ fun AddMusicBottomSheet(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Button(
-                        onClick = { videoExtractLauncher.launch(arrayOf("video/*")) },
+                        onClick = {
+                            stopAndReleasePreview()
+                            if (onOpenInAppExtractVideoPicker != null) {
+                                onOpenInAppExtractVideoPicker()
+                            } else {
+                                videoExtractLauncher.launch(arrayOf("video/*"))
+                            }
+                        },
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7C3AED)),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp)

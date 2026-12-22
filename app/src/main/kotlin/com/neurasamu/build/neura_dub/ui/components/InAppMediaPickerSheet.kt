@@ -404,21 +404,23 @@ fun InAppMediaPickerWindow(
                                     key = { it.id },
                                     contentType = { if (it.isPhoto) "photo" else "video" }
                                 ) { item ->
-                                    val selIndex = selectedList.indexOfFirst { it.id == item.id }
+                                    val copyCount = selectedList.count { it.id == item.id }
                                     VisualMediaGridTile(
                                         item = item,
-                                        selectionOrder = if (selIndex >= 0) selIndex + 1 else 0,
+                                        copyCount = copyCount,
+                                        showMultiControls = allowMultiSelect && onMultiMediaSelected != null,
                                         compactMode = gridColumns >= 5,
-                                        onClick = {
+                                        onAddCopyClick = {
                                             if (allowMultiSelect && onMultiMediaSelected != null) {
-                                                if (selIndex >= 0) {
-                                                    selectedList.removeAt(selIndex)
-                                                } else if (selectedList.size < 30) {
+                                                if (selectedList.size < 50) {
                                                     selectedList.add(item)
                                                 }
                                             } else {
                                                 onMediaSelected(item)
                                             }
+                                        },
+                                        onUnselectAllCopies = {
+                                            selectedList.removeAll { it.id == item.id }
                                         },
                                         onLongPressPreview = {
                                             previewItem = item
@@ -609,13 +611,15 @@ private fun FullscreenMediaPreviewOverlay(
 @Composable
 private fun VisualMediaGridTile(
     item: DeviceMediaItem,
-    selectionOrder: Int,
+    copyCount: Int,
+    showMultiControls: Boolean,
     compactMode: Boolean,
-    onClick: () -> Unit,
+    onAddCopyClick: () -> Unit,
+    onUnselectAllCopies: () -> Unit,
     onLongPressPreview: () -> Unit
 ) {
     val context = LocalContext.current
-    val latestOnClick by rememberUpdatedState(onClick)
+    val latestOnAddCopy by rememberUpdatedState(onAddCopyClick)
     val latestOnLongPress by rememberUpdatedState(onLongPressPreview)
 
     var thumb by remember(item.uri) {
@@ -628,107 +632,141 @@ private fun VisualMediaGridTile(
         }
     }
 
-    val isSelected = selectionOrder > 0
+    val isSelected = copyCount > 0
+    val cornerRadius = if (compactMode) 6.dp else 9.dp
 
     Box(
         modifier = Modifier
             .aspectRatio(0.85f)
-            .clip(RoundedCornerShape(if (compactMode) 6.dp else 9.dp))
+            .clip(RoundedCornerShape(cornerRadius))
             .background(StudioSurface)
             .border(
                 width = if (isSelected) 2.dp else 1.dp,
                 color = if (isSelected) StudioCyan else StudioBorder,
-                shape = RoundedCornerShape(if (compactMode) 6.dp else 9.dp)
+                shape = RoundedCornerShape(cornerRadius)
             )
-            .pointerInput(item.id) {
-                val touchSlop = viewConfiguration.touchSlop
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    val downPos = down.position
-                    var moved = false
-                    var released = false
-                    val startMs = System.currentTimeMillis()
-                    while (!released && !moved) {
-                        val remaining = 1500L - (System.currentTimeMillis() - startMs)
-                        if (remaining <= 0L) break
-                        val event = withTimeoutOrNull(remaining) {
-                            awaitPointerEvent()
-                        }
-                        if (event == null) break
-                        val ch = event.changes.firstOrNull { it.id == down.id }
-                        if (ch == null || !ch.pressed) {
-                            released = true
-                        } else if ((ch.position - downPos).getDistance() > touchSlop || event.changes.count { it.pressed } > 1) {
-                            moved = true
-                        }
-                    }
-                    if (!released && !moved) {
-                        latestOnLongPress()
-                    } else if (released && !moved) {
-                        latestOnClick()
-                    }
-                }
-            }
     ) {
-        if (thumb != null) {
-            Image(
-                bitmap = thumb!!.asImageBitmap(),
-                contentDescription = item.title,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-        } else {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(StudioSurfaceElevated),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = if (item.isPhoto) StudioIcons.SparklesMagic else StudioIcons.Play,
-                    contentDescription = item.title,
-                    tint = TextMuted,
-                    modifier = Modifier.size(if (compactMode) 15.dp else 22.dp)
-                )
-            }
-        }
-
-        // Top-right selection badge (1, 2, 3...)
+        // Inner gesture surface (separated from top-left X button so tapping X never adds a copy!)
         Box(
             modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(if (compactMode) 3.dp else 5.dp)
-                .size(if (compactMode) 17.dp else 22.dp)
-                .clip(CircleShape)
-                .background(if (isSelected) StudioCyan else Color(0x88000000))
-                .border(1.2.dp, if (isSelected) Color.White else Color(0xAAFFFFFF), CircleShape),
-            contentAlignment = Alignment.Center
+                .fillMaxSize()
+                .pointerInput(item.id) {
+                    val touchSlop = viewConfiguration.touchSlop
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = true)
+                        val downPos = down.position
+                        var moved = false
+                        var released = false
+                        val startMs = System.currentTimeMillis()
+                        while (!released && !moved) {
+                            val remaining = 1500L - (System.currentTimeMillis() - startMs)
+                            if (remaining <= 0L) break
+                            val event = withTimeoutOrNull(remaining) {
+                                awaitPointerEvent()
+                            }
+                            if (event == null) break
+                            val ch = event.changes.firstOrNull { it.id == down.id }
+                            if (ch == null || !ch.pressed) {
+                                released = true
+                            } else if ((ch.position - downPos).getDistance() > touchSlop || event.changes.count { it.pressed } > 1) {
+                                moved = true
+                            }
+                        }
+                        if (!released && !moved) {
+                            latestOnLongPress()
+                        } else if (released && !moved) {
+                            latestOnAddCopy()
+                        }
+                    }
+                }
         ) {
-            if (isSelected) {
-                Text(
-                    text = "$selectionOrder",
-                    color = StudioBg,
-                    fontSize = if (compactMode) 8.5.sp else 10.5.sp,
-                    fontWeight = FontWeight.ExtraBold
+            if (thumb != null) {
+                Image(
+                    bitmap = thumb!!.asImageBitmap(),
+                    contentDescription = item.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
                 )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(StudioSurfaceElevated),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (item.isPhoto) StudioIcons.SparklesMagic else StudioIcons.Play,
+                        contentDescription = item.title,
+                        tint = TextMuted,
+                        modifier = Modifier.size(if (compactMode) 15.dp else 22.dp)
+                    )
+                }
+            }
+
+            if (!compactMode) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(5.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(Color(0xB8000000))
+                        .padding(horizontal = 5.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = if (item.isPhoto) "PHOTO" else formatPickerDur(item.durationMs),
+                        color = if (item.isPhoto) StudioAmber else Color.White,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
         }
 
-        if (!compactMode) {
+        if (showMultiControls) {
+            // Top-left Cross (×) button: unselects all copies of this media item
+            if (isSelected) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(if (compactMode) 3.dp else 5.dp)
+                        .size(if (compactMode) 19.dp else 24.dp)
+                        .clip(CircleShape)
+                        .background(StudioRose.copy(alpha = 0.92f))
+                        .border(1.2.dp, Color.White, CircleShape)
+                        .clickable { onUnselectAllCopies() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = StudioIcons.CloseCross,
+                        contentDescription = "Unselect",
+                        tint = Color.White,
+                        modifier = Modifier.size(if (compactMode) 10.dp else 13.dp)
+                    )
+                }
+            }
+
+            // Top-right Copy Count badge (1×, 2×, 3×...)
             Box(
                 modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(5.dp)
-                    .clip(RoundedCornerShape(5.dp))
-                    .background(Color(0xB8000000))
-                    .padding(horizontal = 5.dp, vertical = 2.dp)
+                    .align(Alignment.TopEnd)
+                    .padding(if (compactMode) 3.dp else 5.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(if (isSelected) StudioCyan else Color(0x88000000))
+                    .border(1.2.dp, if (isSelected) Color.White else Color(0xAAFFFFFF), RoundedCornerShape(999.dp))
+                    .padding(
+                        horizontal = if (isSelected) (if (compactMode) 4.dp else 6.dp) else (if (compactMode) 7.dp else 9.dp),
+                        vertical = if (compactMode) 2.dp else 3.dp
+                    ),
+                contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = if (item.isPhoto) "PHOTO 2s" else formatPickerDur(item.durationMs),
-                    color = if (item.isPhoto) StudioAmber else Color.White,
-                    fontSize = 9.5.sp,
-                    fontWeight = FontWeight.Bold
-                )
+                if (isSelected) {
+                    Text(
+                        text = "${copyCount}×",
+                        color = StudioBg,
+                        fontSize = if (compactMode) 8.5.sp else 10.5.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
             }
         }
     }
