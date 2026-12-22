@@ -255,19 +255,21 @@ fun EditorScreen(
     val effectiveClips = project.effectiveVideoClips()
     val activeVideoClip = effectiveClips.find { it.id == selectedVideoClipId } ?: effectiveClips.firstOrNull()
 
-    // Lazy background thumbnail extraction ONLY when idle (paused during play, record, or proxy build)
+    // Per-clip LRU-cached thumbnail extraction (each clip owns its own frames — Clip 2 never clones Clip 1!)
+    var clipFilmstrips by remember { mutableStateOf>>(emptyMap()) }
     var filmstripThumbs by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
     var lastFilmstripKey by remember { mutableStateOf("") }
     val uniqueSourceKey = effectiveClips.joinToString("|") {
-        "${it.id}:${it.uriString}:${it.isPhoto}:${(it.trimStartRatio * 100).toInt()}:${(it.trimEndRatio * 100).toInt()}"
+        "${it.id}:${it.playbackSourceString() ?: it.uriString}:${it.isPhoto}:${it.durationMs}:${(it.trimStartRatio * 100).toInt()}:${(it.trimEndRatio * 100).toInt()}"
     }
-    LaunchedEffect(uniqueSourceKey, isPlaying, isRecordingDub) {
-        if (!isPlaying && !isRecordingDub && uniqueSourceKey.isNotBlank() && uniqueSourceKey != lastFilmstripKey) {
-            val extracted = withContext(Dispatchers.IO) {
-                MediaMetadataHelper.extractFilmstripThumbnails(context, effectiveClips, totalFrames = 18)
+    LaunchedEffect(uniqueSourceKey, isRecordingDub) {
+        if (!isRecordingDub && uniqueSourceKey.isNotBlank() && uniqueSourceKey != lastFilmstripKey) {
+            val extractedMap = withContext(Dispatchers.IO) {
+                MediaMetadataHelper.extractPerClipFilmstrips(context, effectiveClips)
             }
-            if (extracted.isNotEmpty()) {
-                filmstripThumbs = extracted
+            if (extractedMap.isNotEmpty()) {
+                clipFilmstrips = extractedMap
+                filmstripThumbs = effectiveClips.flatMap { c -> extractedMap[c.id].orEmpty() }
                 lastFilmstripKey = uniqueSourceKey
             }
         }
@@ -1261,6 +1263,7 @@ fun EditorScreen(
                 currentTimeMsState = currentTimeMsState,
                 isPlaying = isPlaying,
                 filmstripThumbs = filmstripThumbs,
+                clipFilmstrips = clipFilmstrips,
                 showAudioLanes = isAudioSection,
                 selectedVideoClipId = activeVideoClip?.id,
                 isVideoClipSelected = isVideoClipSelected,

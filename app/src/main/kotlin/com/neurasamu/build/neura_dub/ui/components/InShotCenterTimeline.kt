@@ -139,6 +139,7 @@ fun InShotCenterTimeline(
     currentTimeMsState: StateFlow<Long>,
     isPlaying: Boolean,
     filmstripThumbs: List<Bitmap>,
+    clipFilmstrips: Map<String, List<Bitmap>> = emptyMap(),
     showAudioLanes: Boolean,
     selectedVideoClipId: String?,
     isVideoClipSelected: Boolean,
@@ -1194,10 +1195,10 @@ fun InShotCenterTimeline(
                                             animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
                                             label = "slotShift"
                                         )
-                                        val srcStartMs = (vClip.trimStartRatio * vClip.durationMs).toLong()
-                                        val thumbBmp = TimelineCoordinateEngine.resolveThumbnailForSourceTime(
+                                        val clipOwnFrames = clipFilmstrips[vClip.id].orEmpty()
+                                        val thumbBmp = clipOwnFrames.firstOrNull() ?: TimelineCoordinateEngine.resolveThumbnailForSourceTime(
                                             sourceKey = vClip.uriString ?: vClip.id,
-                                            sourceTimeMs = srcStartMs,
+                                            sourceTimeMs = (vClip.trimStartRatio * vClip.durationMs).toLong(),
                                             totalSourceDurationMs = vClip.durationMs,
                                             thumbs = filmstripThumbs
                                         )
@@ -1279,7 +1280,7 @@ fun InShotCenterTimeline(
                                             hasSplitDivider = clips.size > 1 && clipIdx > 0,
                                             showAudioModeLabels = showAudioLanes && !isRecordMode,
                                             showOriginalIndigoTint = showAudioLanes && !isRecordMode,
-                                            filmstripThumbs = filmstripThumbs,
+                                            filmstripThumbs = clipFilmstrips[clip.id].orEmpty().ifEmpty { filmstripThumbs },
                                             pxPerSec = pxPerSec,
                                             onHandleGrabbed = {
                                                 isDraggingTrimHandle = true
@@ -1565,20 +1566,19 @@ private fun CurtainTrimFilmstripClipBox(
                 shape = RoundedCornerShape(8.dp)
             )
     ) {
-        // 1. Source-time keyed filmstrip thumbnails filling the exact visible clip width
+        // 1. Per-clip real filmstrip thumbnails filling the exact visible clip width
         Row(modifier = Modifier.fillMaxSize()) {
             val tileCount = ceil((visibleWindowWidthDp.value / 56f).toDouble()).toInt().coerceIn(1, 28)
-            val visStartSourceMs = (clip.trimStartRatio * clip.durationMs).toLong()
-            val visSourceSpanMs = ((clip.trimEndRatio - clip.trimStartRatio).coerceAtLeast(0.01f) * clip.durationMs).toLong()
             for (t in 0 until tileCount) {
-                val frac = if (tileCount <= 1) 0f else t.toFloat() / tileCount.toFloat()
-                val slotSourceMs = if (clip.isPhoto) 0L else visStartSourceMs + (visSourceSpanMs * frac).toLong()
-                val bmp = TimelineCoordinateEngine.resolveThumbnailForSourceTime(
-                    sourceKey = clip.uriString ?: clip.id,
-                    sourceTimeMs = slotSourceMs,
-                    totalSourceDurationMs = clip.durationMs,
-                    thumbs = filmstripThumbs
-                )
+                val bmp = if (filmstripThumbs.isEmpty()) {
+                    null
+                } else if (clip.isPhoto || filmstripThumbs.size == 1) {
+                    filmstripThumbs.first()
+                } else {
+                    val frac = if (tileCount <= 1) 0f else t.toFloat() / (tileCount - 1).toFloat()
+                    val frameIdx = (frac * (filmstripThumbs.size - 1)).roundToInt().coerceIn(0, filmstripThumbs.lastIndex)
+                    filmstripThumbs[frameIdx]
+                }
                 if (bmp != null) {
                     Image(
                         bitmap = cachedTimelineImageBitmap(bmp),
