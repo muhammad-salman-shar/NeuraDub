@@ -502,6 +502,33 @@ data class EffectsAudioOp(
 )
 
 @Serializable
+data class EffectsBakeAndReloadSpec(
+    val enabled: Boolean = false,
+    val scope: String = "full_timeline",
+    val startClipIndex: Int = 0,
+    val endClipIndex: Int = -1,
+    val resolutionHeight: Int = 1080,
+    val fps: Int = 60,
+    val clearAppliedFx: Boolean = true,
+    val preserveAudioTracks: Boolean = true,
+    val saveToGallery: Boolean = false,
+    val keepUndoSnapshot: Boolean = true
+)
+
+@Serializable
+data class BakedPrecompInfo(
+    val filePath: String = "",
+    val scope: String = "full_timeline",
+    val width: Int = 1080,
+    val height: Int = 1920,
+    val fps: Int = 60,
+    val durationMs: Long = 0L,
+    val sourceClipCount: Int = 0,
+    val galleryUri: String? = null,
+    val bakedAtMs: Long = 0L
+)
+
+@Serializable
 data class MakeEffectsSpec(
     val schemaVersion: Int = 4,
     val mode: String = "replace",
@@ -539,7 +566,8 @@ data class MakeEffectsSpec(
     val audioAutomations: List<EffectsAudioAutomation> = emptyList(),
     val kineticTexts: List<EffectsKineticTextSpec> = emptyList(),
     val pipKeyframes: List<EffectsPipKeyframeSpec> = emptyList(),
-    val audioFx: EffectsAudioFxSpec = EffectsAudioFxSpec()
+    val audioFx: EffectsAudioFxSpec = EffectsAudioFxSpec(),
+    val bakeAndReload: EffectsBakeAndReloadSpec = EffectsBakeAndReloadSpec()
 )
 
 /**

@@ -208,12 +208,14 @@ class EditorUiState(
     val showExitDialog: Boolean,
     val showExportSheet: Boolean,
     val exportSettings: ExportSettings,
-    val statusBanner: String?
+    val statusBanner: String?,
+    val canRevertBake: Boolean = false
 )
 
 class EditorCoreCallbacks(
     val onApplyMakeEffects: (String) -> Unit = {},
     val onResetMakeEffects: () -> Unit = {},
+    val onRevertLastBake: () -> Unit = {},
     val onSaveEffectsPreset: (String, String) -> Unit = { _, _ -> },
     val onDeleteEffectsPreset: (String) -> Unit = {},
     val onClearEffectsApplyState: () -> Unit = {},

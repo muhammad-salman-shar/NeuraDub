@@ -122,6 +122,9 @@ class StudioViewModel @Inject constructor(
     private val _effectsApplyState = MutableStateFlow(MakeEffectsUiState())
     val effectsApplyState: StateFlow<MakeEffectsUiState> = _effectsApplyState.asStateFlow()
     private var preMakeEffectsSnapshot: EditSnapshot? = null
+    private var preBakeSnapshot: EditSnapshot? = null
+    private val _canRevertBake = MutableStateFlow(false)
+    val canRevertBake: StateFlow<Boolean> = _canRevertBake.asStateFlow()
     private var makeEffectsJob: Job? = null
     private var reverseClipJob: Job? = null
     private var stabilizeClipJob: Job? = null
@@ -3027,8 +3030,155 @@ class StudioViewModel @Inject constructor(
             _activeProject.value = updatedProject
             scheduleDebouncedDraftSave(updatedProject)
 
-            if (reverseIndices.isNotEmpty() || spec.audioFx.enabled || summary.appliedCuts > 0 || summary.appliedTimelineOps > 0 || summary.appliedAudioOps > 0 || spec.audioOps.isNotEmpty() || spec.speedRamps.isNotEmpty() || summary.addedSfxCount > 0 || spec.sfxLayers.isNotEmpty() || spec.audioAutomations.isNotEmpty()) {
-                scheduleAudioCacheRebuild(updatedProject)
+            var finalProjectAfterBake = updatedProject
+            var bakeSummaryTag: String? = null
+            val runtimeWarnings = ok.warnings.toMutableList()
+
+            val bakeSpec = spec.bakeAndReload
+            if (bakeSpec.enabled) {
+                if (bakeSpec.keepUndoSnapshot) {
+                    preBakeSnapshot = updatedProject.editState
+                    _canRevertBake.value = true
+                }
+                val allClips = updatedProject.effectiveVideoClips()
+                val isClipRange = bakeSpec.scope == "clip_range" && allClips.isNotEmpty()
+                val sliceStart = if (isClipRange) bakeSpec.startClipIndex.coerceIn(0, allClips.lastIndex) else 0
+                val sliceEnd = if (isClipRange) {
+                    (if (bakeSpec.endClipIndex < 0) allClips.lastIndex else bakeSpec.endClipIndex)
+                        .coerceIn(sliceStart, allClips.lastIndex)
+                } else {
+                    (allClips.lastIndex).coerceAtLeast(0)
+                }
+                val isFullTimeline = !isClipRange || (sliceStart == 0 && sliceEnd == allClips.lastIndex)
+                val targetClips = if (isClipRange) allClips.subList(sliceStart, sliceEnd + 1) else allClips
+                val bakeProject = if (isFullTimeline) {
+                    updatedProject
+                } else {
+                    val sliceDur = targetClips.sumOf { it.visibleDurationMs() }.coerceAtLeast(500L)
+                    updatedProject.copy(
+                        durationMs = sliceDur,
+                        editState = updatedProject.editState.copy(
+                            videoClips = targetClips,
+                            audioClips = if (bakeSpec.preserveAudioTracks && !bakeSpec.saveToGallery) emptyList() else updatedProject.editState.audioClips
+                        )
+                    )
+                }
+
+                _effectsApplyState.value = MakeEffectsUiState(
+                    stage = EffectsApplyStage.LOADING,
+                    progress = 0.94f,
+                    statusLine = "Baking pre-comp MP4 (${bakeSpec.resolutionHeight}p ${bakeSpec.fps}fps)..."
+                )
+
+                val bakeOutcome = runCatching {
+                    StudioExportEngine.bakeProjectToInternalMp4(
+                        context = appContext,
+                        project = bakeProject,
+                        settings = ExportSettings(
+                            format = ExportFormat.MP4_VIDEO,
+                            resolutionHeight = bakeSpec.resolutionHeight,
+                            fps = bakeSpec.fps
+                        ),
+                        saveToGallery = bakeSpec.saveToGallery,
+                        onProgress = { p, msg ->
+                            _effectsApplyState.value = MakeEffectsUiState(
+                                stage = EffectsApplyStage.LOADING,
+                                progress = (0.94f + p * 0.05f).coerceIn(0.94f, 0.99f),
+                                statusLine = msg
+                            )
+                        }
+                    )
+                }
+
+                val bakeRes = bakeOutcome.getOrNull()
+                if (bakeRes != null) {
+                    val bakedUriStr = Uri.fromFile(java.io.File(bakeRes.filePath)).toString()
+                    val bakedClip = com.neurasamu.build.neura_dub.model.VideoClipItem(
+                        id = "baked_${UUID.randomUUID().toString().take(8)}",
+                        uriString = bakedUriStr,
+                        proxyFilePath = bakeRes.filePath,
+                        label = if (isFullTimeline) "Baked_${bakeRes.height}p" else "Baked_${sliceStart + 1}-${sliceEnd + 1}",
+                        durationMs = bakeRes.durationMs.coerceAtLeast(500L),
+                        width = bakeRes.width,
+                        height = bakeRes.height,
+                        isPhoto = false,
+                        isMuted = bakeSpec.preserveAudioTracks
+                    )
+                    val replacedClips = if (isFullTimeline || allClips.isEmpty()) {
+                        listOf(bakedClip)
+                    } else {
+                        allClips.subList(0, sliceStart) + bakedClip + allClips.subList(sliceEnd + 1, allClips.size)
+                    }
+                    val bakeInfo = com.neurasamu.build.neura_dub.model.BakedPrecompInfo(
+                        filePath = bakeRes.filePath,
+                        scope = if (isFullTimeline) "full_timeline" else "clip_range",
+                        width = bakeRes.width,
+                        height = bakeRes.height,
+                        fps = bakeRes.fps,
+                        durationMs = bakeRes.durationMs,
+                        sourceClipCount = targetClips.size.coerceAtLeast(1),
+                        galleryUri = bakeRes.galleryUriString,
+                        bakedAtMs = System.currentTimeMillis()
+                    )
+                    var postBakeSnap = updatedProject.editState.copy(
+                        videoClips = replacedClips,
+                        audioClips = if (bakeSpec.preserveAudioTracks) updatedProject.editState.audioClips else emptyList(),
+                        lastBakeInfo = bakeInfo
+                    )
+                    if (bakeSpec.clearAppliedFx) {
+                        postBakeSnap = postBakeSnap.copy(
+                            activeEffectsPlan = null,
+                            activeEffectsName = null,
+                            activeEffectsJson = "",
+                            filterPresetId = "original",
+                            brightness = 0f,
+                            contrast = 1f,
+                            warmth = 0f,
+                            saturation = 1f,
+                            highlight = 0f,
+                            shadow = 0f,
+                            vignette = 0f,
+                            sharpness = 0f,
+                            clarity = 0f,
+                            hslHue = listOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f),
+                            hslSat = listOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f),
+                            hslLum = listOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f),
+                            rotationDeg = 0,
+                            flipHorizontal = false,
+                            canvasZoom = 1f,
+                            canvasPanX = 0f,
+                            canvasPanY = 0f,
+                            cropLeft = 0f,
+                            cropTop = 0f,
+                            cropRight = 1f,
+                            cropBottom = 1f,
+                            textClips = if (isFullTimeline) emptyList() else postBakeSnap.textClips,
+                            pipClips = if (isFullTimeline) emptyList() else postBakeSnap.pipClips,
+                            captionText = if (isFullTimeline) "" else postBakeSnap.captionText
+                        )
+                    }
+                    _undoStack.value = (_undoStack.value + updatedProject.editState).takeLast(40)
+                    val bakedVideoDur = replacedClips.sumOf { it.visibleDurationMs() }
+                    val bakedAudioDur = postBakeSnap.audioClips.maxOfOrNull { it.endMs() } ?: 0L
+                    val postBakeDur = maxOf(bakedVideoDur, bakedAudioDur, 500L)
+                    finalProjectAfterBake = updatedProject.copy(
+                        mediaUri = if (isFullTimeline) bakedUriStr else updatedProject.mediaUri,
+                        durationMs = postBakeDur,
+                        editState = postBakeSnap,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                    _activeProject.value = finalProjectAfterBake
+                    scheduleDebouncedDraftSave(finalProjectAfterBake)
+                    scheduleAudioCacheRebuild(finalProjectAfterBake)
+                    bakeSummaryTag = "baked ${bakeRes.width}x${bakeRes.height}@${bakeRes.fps}fps"
+                } else {
+                    val errMsg = bakeOutcome.exceptionOrNull()?.message ?: "Unknown render error"
+                    runtimeWarnings += "bake_and_reload failed (Stage 1 edits kept intact): $errMsg"
+                }
+            }
+
+            if (bakeSummaryTag == null && (reverseIndices.isNotEmpty() || spec.audioFx.enabled || summary.appliedCuts > 0 || summary.appliedTimelineOps > 0 || summary.appliedAudioOps > 0 || spec.audioOps.isNotEmpty() || spec.speedRamps.isNotEmpty() || summary.addedSfxCount > 0 || spec.sfxLayers.isNotEmpty() || spec.audioAutomations.isNotEmpty())) {
+                scheduleAudioCacheRebuild(finalProjectAfterBake)
             }
 
             val parts = mutableListOf<String>()
@@ -3040,17 +3190,39 @@ class StudioViewModel @Inject constructor(
             if (summary.totalFxCount > 0) parts += "${summary.totalFxCount} FX"
             if (summary.addedSfxCount > 0) parts += "${summary.addedSfxCount} SFX"
             if (summary.addedTextCount > 0) parts += "${summary.addedTextCount} texts"
+            if (bakeSummaryTag != null) parts += bakeSummaryTag
             val detail = if (parts.isNotEmpty()) " (${parts.joinToString(", ")})" else ""
 
             _effectsApplyState.value = MakeEffectsUiState(
                 stage = EffectsApplyStage.APPLIED,
                 progress = 1f,
                 statusLine = "Applied: ${spec.name}$detail",
-                warnings = ok.warnings,
+                warnings = runtimeWarnings.distinct(),
                 appliedPresetName = spec.name
             )
-            showBanner("Applied ${spec.name}")
+            showBanner(if (bakeSummaryTag != null) "Baked & Reloaded (${bakeSummaryTag})" else "Applied ${spec.name}")
         }
+    }
+
+    fun revertLastBake() {
+        val current = _activeProject.value ?: return
+        val snap = preBakeSnapshot ?: return
+        _undoStack.value = (_undoStack.value + current.editState).takeLast(40)
+        _redoStack.value = emptyList()
+        val videoDur = snap.videoClips.sumOf { it.visibleDurationMs() }
+        val audioDur = snap.audioClips.maxOfOrNull { it.endMs() } ?: 0L
+        val restoredDur = maxOf(videoDur, audioDur, if (videoDur > 0L) 100L else current.durationMs)
+        val restored = current.copy(
+            durationMs = restoredDur,
+            editState = snap,
+            updatedAt = System.currentTimeMillis()
+        )
+        _activeProject.value = restored
+        preBakeSnapshot = null
+        _canRevertBake.value = false
+        scheduleDebouncedDraftSave(restored)
+        scheduleAudioCacheRebuild(restored)
+        showBanner("Reverted baked pre-comp to pre-bake timeline")
     }
 
     fun resetMakeEffects() {

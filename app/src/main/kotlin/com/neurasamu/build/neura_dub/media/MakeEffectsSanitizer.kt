@@ -1295,11 +1295,48 @@ object MakeEffectsSanitizer {
             audioAutomations = capWithWarning(audioAutomations, 32, "audio_automation"),
             kineticTexts = capWithWarning(kineticTexts, 160, "kinetic_texts"),
             pipKeyframes = capWithWarning(pipKeyframes, 32, "pip_keyframes"),
-            audioFx = audioFx
+            audioFx = audioFx,
+            bakeAndReload = run {
+                val directBake = root.objAny("bake_and_reload", "bakeAndReload", "precomp")
+                val pipelineBake = root.arrAny("pipeline_ops", "pipelineOps")
+                    ?.mapNotNull { it as? JsonObject }
+                    ?.firstOrNull { o ->
+                        val op = normalizeToken(o.strAny("op", "type", "action") ?: "")
+                        op in setOf("bake_and_reload", "bake", "precomp", "pre_comp", "auto_export_reload")
+                    }
+                val bObj = directBake ?: pipelineBake
+                if (bObj == null) {
+                    com.neurasamu.build.neura_dub.model.EffectsBakeAndReloadSpec()
+                } else {
+                    val enabled = bObj.boolAny("enabled") ?: true
+                    val rawScope = normalizeToken(bObj.strAny("scope", "mode", "range") ?: "full_timeline")
+                    val scope = if (rawScope in setOf("clip_range", "range", "clips", "slice")) "clip_range" else "full_timeline"
+                    val startIdx = (bObj.intAny("start_clip_index", "startClipIndex", "from_clip_index") ?: 0).coerceIn(0, 128)
+                    val endIdx = (bObj.intAny("end_clip_index", "endClipIndex", "to_clip_index") ?: -1).coerceIn(-1, 128)
+                    val resH = (bObj.intAny("resolution_height", "resolutionHeight", "height", "resolution") ?: 1080).coerceIn(480, 2160)
+                    val fps = (bObj.intAny("fps", "frame_rate", "frameRate") ?: 60).coerceIn(24, 60)
+                    val clearFx = bObj.boolAny("clear_applied_fx", "clearAppliedFx", "clear_fx") ?: true
+                    val keepAudio = bObj.boolAny("preserve_audio_tracks", "preserveAudioTracks", "keep_audio") ?: true
+                    val saveGal = bObj.boolAny("save_to_gallery", "saveToGallery") ?: false
+                    val keepUndo = bObj.boolAny("keep_undo_snapshot", "keepUndoSnapshot") ?: true
+                    com.neurasamu.build.neura_dub.model.EffectsBakeAndReloadSpec(
+                        enabled = enabled,
+                        scope = scope,
+                        startClipIndex = startIdx,
+                        endClipIndex = endIdx,
+                        resolutionHeight = resH,
+                        fps = fps,
+                        clearAppliedFx = clearFx,
+                        preserveAudioTracks = keepAudio,
+                        saveToGallery = saveGal,
+                        keepUndoSnapshot = keepUndo
+                    )
+                }
+            }
         )
 
         var activeModules = 0
-        if (canvasOps.enabled || timelineOps.isNotEmpty() || audioOps.isNotEmpty() || cuts.isNotEmpty() || speedRamps.isNotEmpty() || freezeFrames.isNotEmpty() || smoothSlowMo || motionTile || autoMotionBlur) activeModules++
+        if (canvasOps.enabled || timelineOps.isNotEmpty() || audioOps.isNotEmpty() || cuts.isNotEmpty() || speedRamps.isNotEmpty() || freezeFrames.isNotEmpty() || smoothSlowMo || motionTile || autoMotionBlur || spec.bakeAndReload.enabled) activeModules++
         if (keyframes.isNotEmpty() || comboAnims.isNotEmpty()) activeModules++
         if (visualFx.isNotEmpty()) activeModules++
         if (transitions.isNotEmpty()) activeModules++
@@ -1456,7 +1493,8 @@ object MakeEffectsSanitizer {
             "timeline_ops", "timelineOps", "audio_ops", "audioOps", "visual_effects", "effects",
             "kinetic_texts", "texts", "captions", "sfx_layers", "sfx", "camera_keyframes",
             "speed_ramps", "transitions", "adjustment_layers", "overlay_layers", "mask_layers",
-            "audio_automation", "color_grade", "audio_fx", "beat_sync", "cuts"
+            "audio_automation", "color_grade", "audio_fx", "beat_sync", "cuts",
+            "bake_and_reload", "bakeAndReload", "pipeline_ops", "pipelineOps", "precomp"
         )
         if (raw.keys.any { it in knownTopKeys }) return raw
         for (wrapper in listOf("preset", "edit", "plan", "effects_plan", "data", "config", "project")) {

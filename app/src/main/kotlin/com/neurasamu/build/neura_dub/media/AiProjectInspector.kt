@@ -106,6 +106,21 @@ object AiProjectInspector {
             if (lastWarnings.isNotEmpty()) {
                 put("last_warnings", buildJsonArray { lastWarnings.forEach { add(JsonPrimitive(it)) } })
             }
+            state.lastBakeInfo?.let { bake ->
+                if (bake.filePath.isNotBlank()) {
+                    put("last_bake", buildJsonObject {
+                        put("file_path", bake.filePath)
+                        put("scope", bake.scope)
+                        put("width", bake.width)
+                        put("height", bake.height)
+                        put("fps", bake.fps)
+                        put("duration_ms", bake.durationMs)
+                        put("source_clip_count", bake.sourceClipCount)
+                        if (!bake.galleryUri.isNullOrBlank()) put("gallery_uri", bake.galleryUri)
+                        put("baked_at_ms", bake.bakedAtMs)
+                    })
+                }
+            }
 
             if (all || "canvas" in scopes || "camera" in scopes || "timeline" in scopes) {
                 put("canvas", buildJsonObject {
@@ -355,6 +370,9 @@ object AiProjectInspector {
                         add(JsonPrimitive("auto_motion_blur"))
                         add(JsonPrimitive("shutter_angle"))
                         add(JsonPrimitive("true_3d_perspective_rotate_x_rotate_y_fov"))
+                    })
+                    put("pipeline_ops", buildJsonArray {
+                        add(JsonPrimitive("bake_and_reload"))
                     })
                     put("limits", buildJsonObject {
                         put("camera_keyframes", 250)

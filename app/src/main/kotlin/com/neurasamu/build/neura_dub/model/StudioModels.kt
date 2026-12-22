@@ -362,7 +362,8 @@ data class EditSnapshot(
     val dubTakeCount: Int = 0,
     val activeEffectsPlan: CompiledEffectsPlan? = null,
     val activeEffectsName: String? = null,
-    val activeEffectsJson: String = ""
+    val activeEffectsJson: String = "",
+    val lastBakeInfo: BakedPrecompInfo? = null
 ) {
     fun hasActiveCrop(): Boolean =
         cropLeft > 0.002f || cropTop > 0.002f || cropRight < 0.998f || cropBottom < 0.998f

@@ -98,6 +98,8 @@ fun MakeEffectsBottomSheetContent(
     initialJsonCode: String,
     savedPresets: List<SavedEffectsPreset>,
     applyState: MakeEffectsUiState,
+    canRevertBake: Boolean = false,
+    onRevertLastBake: () -> Unit = {},
     onApplyJson: (String) -> Unit,
     onResetEffects: () -> Unit,
     onSavePreset: (String, String) -> Unit,
@@ -200,8 +202,33 @@ fun MakeEffectsBottomSheetContent(
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                if (canRevertBake) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(StudioAmber.copy(alpha = 0.16f))
+                            .border(1.dp, StudioAmber.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                            .clickable(enabled = !isBusy) { onRevertLastBake() }
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = StudioIcons.ResetArrow,
+                            contentDescription = "Revert Bake",
+                            tint = StudioAmber,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = "Revert Bake",
+                            color = StudioAmber,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
                 if (activeEffectsName != null) {
                     Row(
                         modifier = Modifier

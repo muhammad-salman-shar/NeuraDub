@@ -242,6 +242,142 @@ object StudioExportEngine {
         }
     }
 
+    data class InternalBakeResult(
+        val filePath: String,
+        val width: Int,
+        val height: Int,
+        val fps: Int,
+        val durationMs: Long,
+        val galleryUriString: String? = null
+    )
+
+    suspend fun bakeProjectToInternalMp4(
+        context: Context,
+        project: StudioProject,
+        settings: ExportSettings = ExportSettings(ExportFormat.MP4_VIDEO, 1080, 60),
+        saveToGallery: Boolean = false,
+        onProgress: (Float, String) -> Unit = { _, _ -> }
+    ): InternalBakeResult = withContext(Dispatchers.IO) {
+        val state = project.editState
+        val safeBaseName = project.title
+            .replace(Regex("[^a-zA-Z0-9_\-]"), "_")
+            .trim('_')
+            .ifBlank { "NeuraDub_Precomp" }
+        val timestamp = System.currentTimeMillis()
+        val finalFileName = "baked_${safeBaseName}_${timestamp}.mp4"
+
+        val bakeDir = File(context.filesDir, "baked_precomps").apply { mkdirs() }
+        val outFile = File(bakeDir, finalFileName)
+        if (outFile.exists()) outFile.delete()
+
+        onProgress(0.05f, "Mixing pre-comp audio (48kHz)...")
+        currentCoroutineContext().ensureActive()
+
+        val interleavedStereoPcm = buildMixedStereo48kPcm(
+            context = context,
+            project = project,
+            state = state,
+            onSubProgress = { p -> onProgress(0.05f + p * 0.22f, "Mixing audio (${(p * 100).roundToInt()}%)...") }
+        )
+        currentCoroutineContext().ensureActive()
+
+        val (outWidth, outHeight) = computeAlignedDimensions(
+            canvasRatio = project.resolvedCanvasAspectRatio(),
+            targetHeight = settings.resolutionHeight.coerceIn(480, 2160)
+        )
+        val targetFps = settings.fps.coerceIn(24, 60)
+
+        val primaryVideoUri = project.effectiveVideoClips().firstOrNull { !it.uriString.isNullOrBlank() }?.uriString
+            ?: project.mediaUri
+
+        if (!primaryVideoUri.isNullOrBlank()) {
+            transcodeGalleryVideoWithAudio(
+                context = context,
+                sourceUri = Uri.parse(primaryVideoUri),
+                project = project,
+                state = state,
+                interleavedPcm = interleavedStereoPcm,
+                outFile = outFile,
+                outWidth = outWidth,
+                outHeight = outHeight,
+                targetFps = targetFps,
+                onProgress = { p ->
+                    onProgress(0.28f + p * 0.64f, "Baking pre-comp MP4 (${(p * 100).roundToInt()}%)...")
+                }
+            )
+        } else {
+            renderStudioStageToMp4(
+                project = project,
+                state = state,
+                interleavedPcm = interleavedStereoPcm,
+                outFile = outFile,
+                outWidth = outWidth,
+                outHeight = outHeight,
+                targetFps = targetFps,
+                onProgress = { p ->
+                    onProgress(0.28f + p * 0.64f, "Baking studio stage (${(p * 100).roundToInt()}%)...")
+                }
+            )
+        }
+
+        if (!outFile.exists() || outFile.length() <= 0L) {
+            throw IllegalStateException("Baked pre-comp MP4 was empty or not written.")
+        }
+
+        var probedW = outWidth
+        var probedH = outHeight
+        var probedDurMs = (project.effectiveTotalDurationMs() / state.playbackSpeed.coerceAtLeast(0.1f))
+            .toLong().coerceAtLeast(500L)
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(outFile.absolutePath)
+            val rw = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull()
+            val rh = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull()
+            val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+            val dur = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+            if (rw != null && rh != null && rw > 0 && rh > 0) {
+                if (rot == 90 || rot == 270) {
+                    probedW = rh
+                    probedH = rw
+                } else {
+                    probedW = rw
+                    probedH = rh
+                }
+            }
+            if (dur != null && dur >= 100L) {
+                probedDurMs = dur
+            }
+        } catch (_: Exception) {
+            // Keep computed dimensions/duration as safe fallback
+        } finally {
+            try { retriever.release() } catch (_: Exception) {}
+        }
+
+        var galleryUriStr: String? = null
+        if (saveToGallery) {
+            onProgress(0.95f, "Publishing pre-comp to Gallery...")
+            galleryUriStr = runCatching {
+                publishToMediaStore(
+                    context = context,
+                    sourceFile = outFile,
+                    fileName = finalFileName,
+                    mimeType = "video/mp4",
+                    isVideo = true
+                ).toString()
+            }.getOrNull()
+        }
+
+        onProgress(1.0f, "Pre-comp baked!")
+        InternalBakeResult(
+            filePath = outFile.absolutePath,
+            width = probedW,
+            height = probedH,
+            fps = targetFps,
+            durationMs = probedDurMs,
+            galleryUriString = galleryUriStr
+        )
+    }
+
     fun extractMiniThumbnail(context: Context, result: ExportResult): Bitmap? {
         if (result.format.isAudioOutput) return null
         val retriever = MediaMetadataRetriever()

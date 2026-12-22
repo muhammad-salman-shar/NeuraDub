@@ -203,7 +203,8 @@ ROOT OBJECT:
   "color_grade": { ... },
   "beat_sync": { ... },
   "subject_fx": { ... },
-  "audio_fx": { ... }
+  "audio_fx": { ... },
+  "bake_and_reload": { "enabled": false, "scope": "full_timeline", "start_clip_index": 0, "end_clip_index": -1, "resolution_height": 1080, "fps": 60, "clear_applied_fx": true, "preserve_audio_tracks": true, "save_to_gallery": false, "keep_undo_snapshot": true }
 }
 
 SHARED EASING TOKENS:

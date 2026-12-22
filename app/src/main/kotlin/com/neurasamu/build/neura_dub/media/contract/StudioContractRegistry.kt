@@ -42,7 +42,8 @@ object StudioContractRegistry {
         "mask_layers", "masks", "masklayers",
         "audio_automations", "audioautomations", "audio_automation", "audio_sweeps", "sweeps",
         "kinetic_texts", "kinetictexts", "texts", "captions", "subtitles",
-        "audio_fx", "audiofx", "audio"
+        "audio_fx", "audiofx", "audio",
+        "bake_and_reload", "bakeandreload", "precomp", "pipeline_ops", "pipelineops"
     )
 
     val TIMELINE_OPS = listOf(
@@ -117,6 +118,8 @@ object StudioContractRegistry {
   * `"motion_tile": true`, `"motion_tile_mirror": true` -> Seamless mirror-edge UV wrapping (zero black corners during aggressive whip-pans, shakes, and tilts without forced zoom cropping!).
   * `"auto_motion_blur": true`, `"shutter_angle": 180` (`15..360`) -> Camera velocity-linked auto motion blur (fast pan = directional blur, fast zoom = radial blur, fast spin = rotational arc blur).
 - Visual Spatial Awareness: When user runs 'Scan Subject BBox', each clip in `inspect` includes `subject_bbox: [minX, minY, maxX, maxY]` and `face_center: [x, y]`. Users can also export a 1-tap `3x3 Grid PNG` Contact Sheet for fast visual verification.
+- Auto-Export & Pre-Comping (`bake_and_reload` or `pipeline_ops: [{"op":"bake_and_reload",...}]`):
+  * Applies Stage 1 JSON first, saves a 1-tap `Revert Bake` snapshot, renders timeline (`scope: "full_timeline"` or `"clip_range"` with `start_clip_index`/`end_clip_index`) to persistent internal MP4 (`resolution_height: 1080`, `fps: 60`), reloads it as a single clean clip, optionally clears baked FX (`clear_applied_fx: true`), preserves external audio (`preserve_audio_tracks: true`), and reports `last_bake` in `inspect` for immediate Stage 2 editing.
 - Unknown top-level JSON keys trigger explicit warnings — use ONLY keys from this contract!
 """.trimIndent()
 }

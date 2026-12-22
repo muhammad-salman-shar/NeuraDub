@@ -19,6 +19,7 @@ fun SaMuDubAppRoot(
     val musicLibrary by viewModel.musicLibrary.collectAsState()
     val savedEffectsPresets by viewModel.savedEffectsPresets.collectAsState()
     val effectsApplyState by viewModel.effectsApplyState.collectAsState()
+    val canRevertBake by viewModel.canRevertBake.collectAsState()
     val activeProject by viewModel.activeProject.collectAsState()
     val dockLevel by viewModel.dockLevel.collectAsState()
     val activeVideoTool by viewModel.activeVideoTool.collectAsState()
@@ -128,11 +129,13 @@ fun SaMuDubAppRoot(
                     showExitDialog = showExitDialog,
                     showExportSheet = showExportSheet,
                     exportSettings = exportSettings,
-                    statusBanner = statusBanner
+                    statusBanner = statusBanner,
+                    canRevertBake = canRevertBake
                 ),
                 coreCallbacks = EditorCoreCallbacks(
                     onApplyMakeEffects = viewModel::applyMakeEffectsJson,
                     onResetMakeEffects = viewModel::resetMakeEffects,
+                    onRevertLastBake = viewModel::revertLastBake,
                     onSaveEffectsPreset = viewModel::saveEffectsPreset,
                     onDeleteEffectsPreset = viewModel::deleteEffectsPreset,
                     onClearEffectsApplyState = viewModel::clearEffectsApplyState,

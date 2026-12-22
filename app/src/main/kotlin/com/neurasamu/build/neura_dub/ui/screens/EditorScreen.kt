@@ -1725,6 +1725,8 @@ fun EditorScreen(
                 initialJsonCode = project.editState.activeEffectsJson,
                 savedPresets = savedEffectsPresets,
                 applyState = effectsApplyState,
+                canRevertBake = canRevertBake,
+                onRevertLastBake = onRevertLastBake,
                 onApplyJson = onApplyMakeEffects,
                 onResetEffects = onResetMakeEffects,
                 onSavePreset = onSaveEffectsPreset,
