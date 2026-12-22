@@ -380,33 +380,6 @@ object EffectsMotionEngine {
                             evalSingleCombo(step.type, su, sEnv, (sBase * amp / 0.75f).coerceIn(0.05f, 1.2f))
                         }
                     }
-                } else if (false) {
-                    "zoom_burst", "pop" -> {
-                        val punch = (1f - ease(u, "ease_out")) * 0.32f * amp
-                        scale *= (1f + punch)
-                        radialBlur = maxOf(radialBlur, punch * 1.4f)
-                    }
-                    "slide", "slide_left" -> {
-                        panX -= (1f - ease(u, "ease_out")) * 0.28f * amp
-                        motionBlur = maxOf(motionBlur, env * amp * 0.55f)
-                    }
-                    "slide_right" -> {
-                        panX += (1f - ease(u, "ease_out")) * 0.28f * amp
-                        motionBlur = maxOf(motionBlur, env * amp * 0.55f)
-                    }
-                    "swing" -> {
-                        rotDeg += sin(u * PI * 2.0).toFloat() * 14f * amp * (1f - u * 0.5f)
-                    }
-                    "shake_in" -> {
-                        val decay = (1f - u) * amp
-                        panX += sin(u * 42f) * 0.05f * decay
-                        panY += cos(u * 37f) * 0.05f * decay
-                        rotDeg += sin(u * 31f) * 4.5f * decay
-                    }
-                    "spin" -> {
-                        rotDeg += (1f - ease(u, "ease_out")) * 180f * amp
-                        scale *= (1f + env * 0.18f * amp)
-                    }
                 } else {
                     evalSingleCombo(anim.type, u, env, amp)
                 }
