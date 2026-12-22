@@ -32,6 +32,7 @@ fun EffectsStageOverlay(
             effectsPlan.overlayLayers.isNotEmpty() ||
             effectsPlan.maskLayers.isNotEmpty() ||
             effectsPlan.visualEffects.isNotEmpty() ||
+            effectsPlan.subjectFxLayers.isNotEmpty() ||
             effectsPlan.transitions.isNotEmpty() ||
             effectsPlan.comboAnimations.isNotEmpty() ||
             behindTextClips.isNotEmpty()
@@ -50,6 +51,8 @@ fun EffectsStageOverlay(
             effectsPlan.motionGraphics.isNotEmpty() ||
             effectsPlan.overlayLayers.isNotEmpty() ||
             effectsPlan.maskLayers.isNotEmpty() ||
+            effectsPlan.subjectFxLayers.isNotEmpty() ||
+            effectsPlan.visualEffects.any { it.scope == "subject" || it.compoundOverlays.isNotEmpty() } ||
             behindTextClips.isNotEmpty()
     }
 

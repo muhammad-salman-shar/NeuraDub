@@ -67,7 +67,9 @@ object MakeEffectsSanitizer {
         "embers", "dust", "rain", "snow", "particles",
         "defocus", "blur_in", "blur_out", "invert_flash", "solarize",
         "ghost_echo", "stretch_reveal", "crt_bars", "toon_shade", "cartoon",
-        "halftone", "dot_grid", "starfield", "speed_lines", "red_light_leak"
+        "halftone", "dot_grid", "starfield", "speed_lines", "red_light_leak",
+        "subject_neon_outline", "subject_aura_glow", "subject_clone_echo",
+        "subject_electric_rim", "subject_spotlight_pop", "subject_holo_scan"
     )
 
     private val VALID_MODES = setOf("replace", "merge", "patch")
@@ -1402,6 +1404,12 @@ object MakeEffectsSanitizer {
             raw in setOf("dots", "manga_dots", "comic_dots") -> "halftone"
             raw in setOf("stars", "galaxy", "anime_lines") -> "starfield"
             raw in setOf("red_leak", "crimson_leak", "red_flash") -> "red_light_leak"
+            raw in setOf("neon_outline", "character_outline", "body_outline", "person_outline") -> "subject_neon_outline"
+            raw in setOf("aura", "character_aura", "body_glow", "energy_aura") -> "subject_aura_glow"
+            raw in setOf("clone", "body_clone", "character_clone", "subject_echo") -> "subject_clone_echo"
+            raw in setOf("electric_outline", "lightning_rim", "body_electric") -> "subject_electric_rim"
+            raw in setOf("spotlight_subject", "character_spotlight", "subject_focus") -> "subject_spotlight_pop"
+            raw in setOf("hologram", "holo_body", "character_scan") -> "subject_holo_scan"
             "shake" in raw -> "shake"
             "blur" in raw -> if ("radial" in raw || "zoom" in raw) "radial_blur" else "motion_blur"
             "glitch" in raw -> "glitch"

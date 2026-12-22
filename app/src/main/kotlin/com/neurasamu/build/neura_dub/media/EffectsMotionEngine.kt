@@ -332,6 +332,36 @@ object EffectsMotionEngine {
         var motionBlurAngleRad = 0f
         var glitchSliceScale = 1.0f
         var rgbOffsetMul = 1.0f
+        fun evalSingleCombo(animType: String, u: Float, env: Float, amp: Float) {
+            when (animType) {
+                "zoom_burst", "pop" -> {
+                    val punch = (1f - ease(u, "ease_out")) * 0.32f * amp
+                    scale *= (1f + punch)
+                    radialBlur = maxOf(radialBlur, punch * 1.4f)
+                }
+                "slide", "slide_left" -> {
+                    panX -= (1f - ease(u, "ease_out")) * 0.28f * amp
+                    motionBlur = maxOf(motionBlur, env * amp * 0.55f)
+                }
+                "slide_right" -> {
+                    panX += (1f - ease(u, "ease_out")) * 0.28f * amp
+                    motionBlur = maxOf(motionBlur, env * amp * 0.55f)
+                }
+                "swing" -> {
+                    rotDeg += sin(u * PI * 2.0).toFloat() * 14f * amp * (1f - u * 0.5f)
+                }
+                "shake_in" -> {
+                    val decay = (1f - u) * amp
+                    panX += sin(u * 42f) * 0.05f * decay
+                    panY += cos(u * 37f) * 0.05f * decay
+                    rotDeg += sin(u * 31f) * 4.5f * decay
+                }
+                "spin" -> {
+                    rotDeg += (1f - ease(u, "ease_out")) * 180f * amp
+                    scale *= (1f + env * 0.18f * amp)
+                }
+            }
+        }
         for (anim in plan.comboAnimations) {
             val end = anim.startMs + anim.durationMs
             if (timeMs in anim.startMs..end) {
@@ -339,7 +369,18 @@ object EffectsMotionEngine {
                 val env = maxOf(sin(u * PI).toFloat(), if (u < 0.08f) 0.55f else 0f).coerceIn(0f, 1f)
                 val rawAnimInt = UniversalKeyframeEngine.resolveComboAnimIntensity(anim, timeMs)
                 val amp = (if (rawAnimInt > 1.0f) rawAnimInt / 100f else rawAnimInt).coerceIn(0.05f, 1.0f)
-                when (anim.type) {
+                if (anim.compoundSteps.isNotEmpty()) {
+                    for (step in anim.compoundSteps) {
+                        val sStart = anim.startMs + step.offsetMs.coerceAtLeast(0L)
+                        val sDur = if (step.durationMs > 0L) step.durationMs else anim.durationMs
+                        if (timeMs in sStart..(sStart + sDur)) {
+                            val su = ((timeMs - sStart).toFloat() / sDur.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
+                            val sEnv = maxOf(sin(su * PI).toFloat(), if (su < 0.08f) 0.55f else 0f).coerceIn(0f, 1f)
+                            val sBase = if (step.intensity > 1f) step.intensity / 100f else step.intensity
+                            evalSingleCombo(step.type, su, sEnv, (sBase * amp / 0.75f).coerceIn(0.05f, 1.2f))
+                        }
+                    }
+                } else if (false) {
                     "zoom_burst", "pop" -> {
                         val punch = (1f - ease(u, "ease_out")) * 0.32f * amp
                         scale *= (1f + punch)
@@ -366,6 +407,8 @@ object EffectsMotionEngine {
                         rotDeg += (1f - ease(u, "ease_out")) * 180f * amp
                         scale *= (1f + env * 0.18f * amp)
                     }
+                } else {
+                    evalSingleCombo(anim.type, u, env, amp)
                 }
             }
         }
@@ -395,7 +438,34 @@ object EffectsMotionEngine {
         var filmstripRoll = 0f
         var filmstripProgress = 0f
 
+        val expandedVisuals = ArrayList<com.neurasamu.build.neura_dub.model.EffectsVisualItem>(plan.visualEffects.size + 4)
         for (fx in plan.visualEffects) {
+            if (fx.compoundLayers.isNotEmpty()) {
+                val parentScale = (fx.intensity / 65f).coerceIn(0.25f, 1.8f)
+                for (sub in fx.compoundLayers) {
+                    val sStart = fx.startMs + sub.offsetMs.coerceAtLeast(0L)
+                    val sDur = if (sub.durationMs > 0L) sub.durationMs.coerceAtMost((fx.durationMs - sub.offsetMs).coerceAtLeast(150L)) else fx.durationMs
+                    expandedVisuals += fx.copy(
+                        type = sub.type,
+                        startMs = sStart,
+                        durationMs = sDur,
+                        intensity = (sub.intensity * parentScale).coerceIn(5f, 100f),
+                        speed = sub.speed,
+                        colorHex = sub.colorHex,
+                        angleDeg = sub.angleDeg,
+                        xAmp = sub.xAmp,
+                        yAmp = sub.yAmp,
+                        sliceSize = sub.sliceSize,
+                        rgbOffset = sub.rgbOffset,
+                        compoundLayers = emptyList()
+                    )
+                }
+            } else {
+                expandedVisuals += fx
+            }
+        }
+
+        for (fx in expandedVisuals) {
             val end = fx.startMs + fx.durationMs
             if (timeMs in fx.startMs..end) {
                 val u = ((timeMs - fx.startMs).toFloat() / fx.durationMs.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
@@ -621,6 +691,39 @@ object EffectsMotionEngine {
                     nc = sl.neonColorHex.toInt()
                 }
                 subjectGlow = maxOf(subjectGlow, sl.subjectGlow)
+            }
+        }
+        // Also evaluate Subject FX embedded inside Single-Clip Compound Effects!
+        for (fx in plan.visualEffects) {
+            if (timeMs in fx.startMs..(fx.startMs + fx.durationMs)) {
+                val pMul = (fx.intensity / 65f).coerceIn(0.25f, 1.5f)
+                for (sl in fx.compoundSubjectFx) {
+                    bgBlur = maxOf(bgBlur, (sl.bgBlur * pMul).coerceIn(0f, 1f))
+                    darkSpotlight = maxOf(darkSpotlight, (sl.darkSpotlight * pMul).coerceIn(0f, 1f))
+                    val no = (sl.neonOutline * pMul).coerceIn(0f, 1f)
+                    if (no > neonOutline) {
+                        neonOutline = no
+                        nc = sl.neonColorHex.toInt()
+                    }
+                    subjectGlow = maxOf(subjectGlow, (sl.subjectGlow * pMul).coerceIn(0f, 1f))
+                }
+                // Mild GPU shader assist for Subject FX types even before mask finishes
+                if (fx.scope == "subject" || OfflineCharacterFxEngine.isSubjectFxType(fx.type)) {
+                    val a = (fx.intensity / 100f).coerceIn(0.1f, 1f)
+                    when (fx.type) {
+                        "subject_spotlight_pop" -> {
+                            bgBlur = maxOf(bgBlur, a * 0.45f)
+                            darkSpotlight = maxOf(darkSpotlight, a * 0.55f)
+                        }
+                        "subject_aura_glow" -> subjectGlow = maxOf(subjectGlow, a * 0.50f)
+                        "subject_neon_outline" -> {
+                            if (fx.subjectMaskPath.isNullOrBlank()) {
+                                neonOutline = maxOf(neonOutline, a * 0.42f)
+                                nc = fx.colorHex.toInt()
+                            }
+                        }
+                    }
+                }
             }
         }
         val neonR = ((nc ushr 16) and 0xFF) / 255f
@@ -849,10 +952,38 @@ object EffectsMotionEngine {
             }
         }
 
-        // 5. Procedural Motion Graphics (Dashed Ring, Light Ribbon, Shockwave, Viewfinder, Glow Rays)
+        // 5. Procedural Motion Graphics, Offline Character Subject FX & Single-Clip Compound Overlays
         if (plan != null) {
             CapCutLayerRenderer.drawMotionGraphics(canvas, plan, globalTimeMs, w, h)
             ProceduralOverlayRenderer.drawOverlayLayers(canvas, plan, globalTimeMs, w, h)
+            // Draw any overlays & Subject FX embedded inside Single-Clip Compound visualEffects
+            val embeddedOverlays = ArrayList<com.neurasamu.build.neura_dub.model.EffectsOverlayLayer>()
+            for (fx in plan.visualEffects) {
+                if (globalTimeMs in fx.startMs..(fx.startMs + fx.durationMs)) {
+                    if (fx.scope == "subject" || OfflineCharacterFxEngine.isSubjectFxType(fx.type)) {
+                        OfflineCharacterFxEngine.drawSubjectFxOverlay(canvas, fx, globalTimeMs, w, h)
+                    }
+                    if (fx.compoundOverlays.isNotEmpty()) {
+                        val pScale = (fx.intensity / 65f).coerceIn(0.25f, 1.5f)
+                        for (ov in fx.compoundOverlays) {
+                            embeddedOverlays += ov.copy(
+                                startMs = fx.startMs,
+                                durationMs = fx.durationMs,
+                                opacity = (ov.opacity * pScale).coerceIn(0.05f, 1f)
+                            )
+                        }
+                    }
+                }
+            }
+            if (embeddedOverlays.isNotEmpty()) {
+                ProceduralOverlayRenderer.drawOverlayLayers(
+                    canvas = canvas,
+                    plan = plan.copy(overlayLayers = embeddedOverlays),
+                    globalTimeMs = globalTimeMs,
+                    w = w,
+                    h = h
+                )
+            }
             ParametricMaskRenderer.drawMaskLayers(canvas, plan, globalTimeMs, w, h)
         }
 

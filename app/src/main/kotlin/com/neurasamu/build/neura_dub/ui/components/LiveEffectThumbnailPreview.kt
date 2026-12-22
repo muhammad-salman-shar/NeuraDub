@@ -37,6 +37,18 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Icon
+import com.neurasamu.build.neura_dub.media.EffectsMotionEngine
+import com.neurasamu.build.neura_dub.media.MakeEffectsSanitizer
+import com.neurasamu.build.neura_dub.media.ProceduralOverlayRenderer
+import com.neurasamu.build.neura_dub.media.SanitizeResult
+import com.neurasamu.build.neura_dub.model.CompiledEffectsPlan
+import com.neurasamu.build.neura_dub.model.EffectsOverlayLayer
+import com.neurasamu.build.neura_dub.ui.theme.StudioRose
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -535,6 +547,388 @@ fun LiveVfxPreviewTile(
             color = if (selected) accent else Color(0xFFD0D0DC),
             fontSize = 10.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center
+        )
+    }
+}
+
+
+/**
+ * True 1:1 Animated Preview Tile for Offline Character Subject FX (Neon Outline, Aura, Clone, Rim, Spotlight, Holo).
+ */
+@Composable
+fun LiveSubjectFxPreviewTile(
+    label: String,
+    fxType: String,
+    accentHex: Long,
+    thumbBitmap: Bitmap?,
+    selected: Boolean,
+    accent: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val transition = rememberInfiniteTransition(label = "subjTile_$fxType")
+    val t by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1600, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "subjPhase"
+    )
+    val imageBmp = remember(thumbBitmap) {
+        if (thumbBitmap != null && !thumbBitmap.isRecycled) thumbBitmap.asImageBitmap() else null
+    }
+    val fxCol = Color(accentHex.toInt())
+    val pulse = 0.65f + 0.35f * sin(t * 2f * PI.toFloat())
+
+    Column(
+        modifier = modifier.clickable(onClick = onClick),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color(0xFF151722))
+                .border(
+                    width = if (selected) 2.dp else 1.dp,
+                    color = if (selected) accent else Color(0xFF313548),
+                    shape = RoundedCornerShape(10.dp)
+                )
+        ) {
+            if (imageBmp != null) {
+                Image(
+                    bitmap = imageBmp,
+                    contentDescription = label,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val cx = size.width * 0.5f
+                val headY = size.height * 0.30f
+                val headR = size.minDimension * 0.14f
+                val bodyTop = headY + headR * 1.15f
+                val bodyW = size.width * 0.44f
+                val bodyH = size.height * 0.52f
+
+                when (fxType) {
+                    "subject_spotlight_pop" -> {
+                        drawRect(Color.Black.copy(alpha = 0.56f))
+                        drawCircle(Color.White.copy(alpha = 0.25f * pulse), radius = headR * 1.15f, center = Offset(cx, headY))
+                        drawOval(
+                            color = fxCol.copy(alpha = 0.85f),
+                            topLeft = Offset(cx - bodyW * 0.5f, bodyTop),
+                            size = Size(bodyW, bodyH),
+                            style = Stroke(width = 2.dp.toPx())
+                        )
+                    }
+                    "subject_clone_echo" -> {
+                        val shift = size.width * 0.14f * pulse
+                        for (dir in listOf(-1f, 1f)) {
+                            val col = if (dir < 0f) Color(0xAAFF3278) else Color(0xAA00E5FF)
+                            drawCircle(col, radius = headR, center = Offset(cx + dir * shift, headY), style = Stroke(width = 2.2.dp.toPx()))
+                            drawOval(col, topLeft = Offset(cx + dir * shift - bodyW * 0.5f, bodyTop), size = Size(bodyW, bodyH), style = Stroke(width = 2.2.dp.toPx()))
+                        }
+                    }
+                    "subject_aura_glow" -> {
+                        for (k in 3 downTo 1) {
+                            val grow = 1f + k * 0.14f * pulse
+                            drawCircle(fxCol.copy(alpha = (0.55f / k)), radius = headR * grow, center = Offset(cx, headY), style = Stroke(width = 2.5.dp.toPx()))
+                            drawOval(
+                                color = fxCol.copy(alpha = (0.55f / k)),
+                                topLeft = Offset(cx - bodyW * 0.5f * grow, bodyTop - (bodyH * (grow - 1f) * 0.3f)),
+                                size = Size(bodyW * grow, bodyH * grow),
+                                style = Stroke(width = 2.5.dp.toPx())
+                            )
+                        }
+                    }
+                    "subject_electric_rim" -> {
+                        val jx = sin(t * 36f) * 3.dp.toPx()
+                        drawCircle(Color(0xFF38BDF8), radius = headR, center = Offset(cx + jx, headY), style = Stroke(width = 2.4.dp.toPx()))
+                        drawCircle(Color(0xFFFACC15), radius = headR, center = Offset(cx - jx, headY), style = Stroke(width = 1.6.dp.toPx()))
+                        drawOval(Color(0xFF38BDF8), topLeft = Offset(cx + jx - bodyW * 0.5f, bodyTop), size = Size(bodyW, bodyH), style = Stroke(width = 2.4.dp.toPx()))
+                        drawOval(Color(0xFFFACC15), topLeft = Offset(cx - jx - bodyW * 0.5f, bodyTop), size = Size(bodyW, bodyH), style = Stroke(width = 1.5.dp.toPx()))
+                    }
+                    "subject_holo_scan" -> {
+                        val scanY = t * size.height
+                        drawLine(fxCol.copy(alpha = 0.9f), Offset(size.width * 0.18f, scanY), Offset(size.width * 0.82f, scanY), strokeWidth = 2.5.dp.toPx())
+                        drawCircle(fxCol.copy(alpha = 0.85f * pulse), radius = headR, center = Offset(cx, headY), style = Stroke(width = 2.dp.toPx()))
+                        drawOval(fxCol.copy(alpha = 0.75f), topLeft = Offset(cx - bodyW * 0.5f, bodyTop), size = Size(bodyW, bodyH), style = Stroke(width = 2.dp.toPx()))
+                    }
+                    else -> { // subject_neon_outline
+                        drawCircle(fxCol.copy(alpha = 0.50f * pulse), radius = headR + 2.dp.toPx(), center = Offset(cx, headY), style = Stroke(width = 4.dp.toPx()))
+                        drawCircle(Color.White, radius = headR, center = Offset(cx, headY), style = Stroke(width = 1.8.dp.toPx()))
+                        drawOval(fxCol.copy(alpha = 0.50f * pulse), topLeft = Offset(cx - bodyW * 0.5f, bodyTop), size = Size(bodyW, bodyH), style = Stroke(width = 4.dp.toPx()))
+                        drawOval(Color.White, topLeft = Offset(cx - bodyW * 0.5f, bodyTop), size = Size(bodyW, bodyH), style = Stroke(width = 1.8.dp.toPx()))
+                    }
+                }
+            }
+        }
+        Text(
+            text = label,
+            color = if (selected) accent else Color(0xFFD0D0DC),
+            fontSize = 10.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center
+        )
+    }
+}
+
+/**
+ * True 1:1 Live Overlay Preview Tile using the exact ProceduralOverlayRenderer used in Preview & Export!
+ */
+@Composable
+fun LiveOverlayPreviewTile(
+    label: String,
+    overlayType: String,
+    blendMode: String,
+    thumbBitmap: Bitmap?,
+    selected: Boolean,
+    accent: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val transition = rememberInfiniteTransition(label = "ovTile_$overlayType")
+    val t by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1900, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "ovPhase"
+    )
+    val imageBmp = remember(thumbBitmap) {
+        if (thumbBitmap != null && !thumbBitmap.isRecycled) thumbBitmap.asImageBitmap() else null
+    }
+    val mockPlan = remember(overlayType, blendMode) {
+        CompiledEffectsPlan(
+            overlayLayers = listOf(
+                EffectsOverlayLayer(
+                    id = "prev_ov",
+                    type = overlayType,
+                    blendMode = blendMode,
+                    startMs = 0L,
+                    durationMs = 2000L,
+                    opacity = 0.88f,
+                    fadeInMs = 80L,
+                    fadeOutMs = 80L
+                )
+            )
+        )
+    }
+
+    Column(
+        modifier = modifier.clickable(onClick = onClick),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color(0xFF14151C))
+                .border(
+                    width = if (selected) 2.dp else 1.dp,
+                    color = if (selected) accent else Color(0xFF2E303A),
+                    shape = RoundedCornerShape(10.dp)
+                )
+        ) {
+            if (imageBmp != null) {
+                Image(
+                    bitmap = imageBmp,
+                    contentDescription = label,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                drawIntoCanvas { canvas ->
+                    try {
+                        ProceduralOverlayRenderer.drawOverlayLayers(
+                            canvas = canvas.nativeCanvas,
+                            plan = mockPlan,
+                            globalTimeMs = (t * 1900f).toLong(),
+                            w = size.width,
+                            h = size.height
+                        )
+                    } catch (_: Throwable) {}
+                }
+            }
+        }
+        Text(
+            text = label,
+            color = if (selected) accent else Color(0xFFD0D0DC),
+            fontSize = 10.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center
+        )
+    }
+}
+
+/**
+ * True 1:1 Animated Square Preview Tile for User-Created ("My Creates") AI Animations & Effects!
+ * Parses the actual saved JSON and evaluates the REAL EffectsMotionEngine live on the user's video frame!
+ */
+@Composable
+fun LiveCustomPresetSquareTile(
+    title: String,
+    jsonCode: String,
+    thumbBitmap: Bitmap?,
+    accent: Color,
+    modifier: Modifier = Modifier,
+    onApply: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val parsedPlan = remember(jsonCode) {
+        val res = MakeEffectsSanitizer.parseAndSanitize(jsonCode)
+        if (res is SanitizeResult.Success) {
+            val sp = res.spec
+            val baseStart = listOfNotNull(
+                sp.visualEffects.minOfOrNull { it.startMs },
+                sp.comboAnimations.minOfOrNull { it.startMs },
+                sp.overlayLayers.minOfOrNull { it.startMs },
+                sp.cameraKeyframes.minOfOrNull { it.timeMs }
+            ).minOrNull() ?: 0L
+            CompiledEffectsPlan(
+                name = sp.name,
+                comboAnimations = sp.comboAnimations.map { it.copy(startMs = (it.startMs - baseStart).coerceAtLeast(0L), durationMs = it.durationMs.coerceIn(400L, 1800L)) },
+                visualEffects = sp.visualEffects.map { it.copy(startMs = (it.startMs - baseStart).coerceAtLeast(0L), durationMs = it.durationMs.coerceIn(400L, 1800L)) },
+                overlayLayers = sp.overlayLayers.map { it.copy(startMs = (it.startMs - baseStart).coerceAtLeast(0L), durationMs = it.durationMs.coerceIn(400L, 1800L)) },
+                subjectFx = sp.subjectFx,
+                subjectFxLayers = sp.subjectFxLayers.map { it.copy(startMs = (it.startMs - baseStart).coerceAtLeast(0L), durationMs = it.durationMs.coerceIn(400L, 1800L)) },
+                cameraKeyframes = sp.cameraKeyframes.map { it.copy(timeMs = (it.timeMs - baseStart).coerceAtLeast(0L)) }
+            )
+        } else null
+    }
+
+    val transition = rememberInfiniteTransition(label = "customTile_$title")
+    val t by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1600, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "customPhase"
+    )
+    val imageBmp = remember(thumbBitmap) {
+        if (thumbBitmap != null && !thumbBitmap.isRecycled) thumbBitmap.asImageBitmap() else null
+    }
+    val simTimeMs = (t * 1500f).toLong()
+    val eval = remember(parsedPlan, simTimeMs) {
+        if (parsedPlan != null) EffectsMotionEngine.evaluate(parsedPlan, simTimeMs) else EffectsMotionEngine.NEUTRAL
+    }
+
+    Column(
+        modifier = modifier.clickable(onClick = onApply),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color(0xFF191A24))
+                .border(1.2.dp, accent.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
+        ) {
+            if (imageBmp != null) {
+                if (eval.rgbSplit > 0.05f || eval.glitch > 0.05f || eval.ghostEcho > 0.05f) {
+                    val shift = (eval.rgbSplit * 10f + eval.glitch * 8f + eval.ghostEcho * 12f).coerceIn(2f, 12f)
+                    Image(
+                        bitmap = imageBmp,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        colorFilter = ColorFilter.tint(Color(0x88FF2E63), BlendMode.Screen),
+                        modifier = Modifier.fillMaxSize().graphicsLayer { translationX = -shift; alpha = 0.6f }
+                    )
+                    Image(
+                        bitmap = imageBmp,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        colorFilter = ColorFilter.tint(Color(0x8800E5FF), BlendMode.Screen),
+                        modifier = Modifier.fillMaxSize().graphicsLayer { translationX = shift; alpha = 0.6f }
+                    )
+                }
+                Image(
+                    bitmap = imageBmp,
+                    contentDescription = title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = eval.scale.coerceIn(0.65f, 1.85f)
+                            scaleY = eval.scale.coerceIn(0.65f, 1.85f)
+                            translationX = eval.panX * 42f
+                            translationY = eval.panY * 42f
+                            rotationZ = eval.rotationDeg
+                        }
+                )
+            }
+            if (parsedPlan != null) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    drawIntoCanvas { canvas ->
+                        try {
+                            EffectsMotionEngine.drawEffectsCanvasOverlay(
+                                canvas = canvas.nativeCanvas,
+                                eval = eval,
+                                w = size.width,
+                                h = size.height,
+                                plan = parsedPlan,
+                                globalTimeMs = simTimeMs
+                            )
+                        } catch (_: Throwable) {}
+                    }
+                }
+            }
+            // Top micro action pills (Edit pencil & Delete cross)
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(18.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xCC12131A))
+                        .clickable(onClick = onEdit),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(StudioIcons.EditPencil, "Edit", tint = Color.White, modifier = Modifier.size(10.dp))
+                }
+                Box(
+                    modifier = Modifier
+                        .size(18.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xCC12131A))
+                        .clickable(onClick = onDelete),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("×", color = StudioRose, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                }
+            }
+        }
+        Text(
+            text = title,
+            color = Color.White,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center

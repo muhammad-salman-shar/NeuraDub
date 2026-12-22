@@ -44,6 +44,30 @@ data class EffectsCameraKeyframe(
 )
 
 @Serializable
+data class CompoundAnimSubStep(
+    val type: String = "zoom_burst",
+    val phase: String = "combo",
+    val intensity: Float = 65f,
+    val offsetMs: Long = 0L,
+    val durationMs: Long = 0L
+)
+
+@Serializable
+data class CompoundVisualSubLayer(
+    val type: String = "bloom",
+    val intensity: Float = 50f,
+    val speed: Float = 1.0f,
+    val colorHex: Long = 0xFFFFFFFF,
+    val angleDeg: Float = 0f,
+    val xAmp: Float = 1.0f,
+    val yAmp: Float = 1.0f,
+    val sliceSize: Float = 1.0f,
+    val rgbOffset: Float = 1.0f,
+    val offsetMs: Long = 0L,
+    val durationMs: Long = 0L
+)
+
+@Serializable
 data class EffectsComboAnim(
     val id: String = "",
     val type: String = "zoom_burst",
@@ -52,6 +76,8 @@ data class EffectsComboAnim(
     val durationMs: Long = 500L,
     val intensity: Float = 0.65f,
     val clipIndex: Int = -1,
+    val displayName: String = "",
+    val compoundSteps: List<CompoundAnimSubStep> = emptyList(),
     val keyframeChannels: Map<AnimatableProperty, KeyframeChannel> = emptyMap()
 )
 
@@ -71,6 +97,13 @@ data class EffectsVisualItem(
     val sliceSize: Float = 1.0f,
     val rgbOffset: Float = 1.0f,
     val clipIndex: Int = -1,
+    val laneIndex: Int = 0,
+    val displayName: String = "",
+    val scope: String = "scene", // "scene" (full frame) | "subject" (offline character mask)
+    val subjectMaskPath: String? = null,
+    val compoundLayers: List<CompoundVisualSubLayer> = emptyList(),
+    val compoundOverlays: List<EffectsOverlayLayer> = emptyList(),
+    val compoundSubjectFx: List<EffectsSubjectFxLayer> = emptyList(),
     val keyframeChannels: Map<AnimatableProperty, KeyframeChannel> = emptyMap()
 )
 

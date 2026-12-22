@@ -183,7 +183,7 @@ fun InShotCenterTimeline(
     onEditEffect: (String) -> Unit = {},
     onLiveTrimEffectLeft: (String, Long) -> Unit = { _, _ -> },
     onLiveTrimEffectRight: (String, Long) -> Unit = { _, _ -> },
-    onMoveEffect: (String, Long) -> Unit = { _, _ -> },
+    onMoveEffect: (String, Long, Int) -> Unit = { _, _, _ -> },
     showPipLanes: Boolean = false,
     selectedPipId: String? = null,
     onSelectPip: (String?) -> Unit = {},
@@ -906,29 +906,59 @@ fun InShotCenterTimeline(
                         }
                     } else if (showEffectLanes && !isRecordMode) {
                         val fxClips = project.editState.activeEffectsPlan?.visualEffects.orEmpty()
+                        val fxLaneCount = ((fxClips.maxOfOrNull { it.laneIndex.coerceIn(0, 4) } ?: 0) + 1).coerceIn(1, 5)
+                        val visibleFxRows = fxLaneCount.coerceAtMost(4)
                         val fxTrackH = TextTimelineConstants.TEXT_TRACK_HEIGHT_DP.dp
+                        val fxTrackGap = TextTimelineConstants.TEXT_TRACK_SPACING_DP.dp
+                        val fxTrackRowPx = with(density) { (fxTrackH + fxTrackGap).toPx() }.coerceAtLeast(1f)
+                        val fxViewportH = (
+                            TextTimelineConstants.TEXT_TRACK_HEIGHT_DP * visibleFxRows +
+                                TextTimelineConstants.TEXT_TRACK_SPACING_DP * (visibleFxRows - 1).coerceAtLeast(0)
+                            ).dp
+                        val fxVScroll = rememberScrollState()
+                        var draggingFxId by remember { mutableStateOf<String?>(null) }
+
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(fxTrackH)
+                                .height(fxViewportH)
+                                .verticalScroll(state = fxVScroll, enabled = fxLaneCount > 4 && draggingFxId == null)
                         ) {
-                            fxClips.forEach { fx ->
-                                key(fx.id) {
-                                    EffectTimelineClipBox(
-                                        clip = fx,
-                                        isSelected = fx.id == selectedEffectId,
-                                        pxPerSec = pxPerSec,
-                                        onSelect = { onSelectEffect(fx.id) },
-                                        onEdit = { onEditEffect(fx.id) },
-                                        onTrimStart = {
-                                            isDraggingTrimHandle = true
-                                            onCommitTrimSnapshot()
-                                        },
-                                        onTrimEnd = { isDraggingTrimHandle = false },
-                                        onLiveTrimLeft = { dMs -> onLiveTrimEffectLeft(fx.id, dMs) },
-                                        onLiveTrimRight = { dMs -> onLiveTrimEffectRight(fx.id, dMs) },
-                                        onCommitMove = { newStartMs -> onMoveEffect(fx.id, newStartMs) }
-                                    )
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(fxTrackGap)
+                            ) {
+                                for (laneIdx in 0 until fxLaneCount) {
+                                    val laneClips = fxClips.filter { it.laneIndex.coerceIn(0, 4) == laneIdx }
+                                    val laneHasDrag = laneClips.any { it.id == draggingFxId }
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(fxTrackH)
+                                            .zIndex(if (laneHasDrag) 25f else 0f)
+                                    ) {
+                                        laneClips.forEach { fx ->
+                                            key(fx.id) {
+                                                EffectTimelineClipBox(
+                                                    clip = fx,
+                                                    isSelected = fx.id == selectedEffectId,
+                                                    pxPerSec = pxPerSec,
+                                                    trackRowHeightPx = fxTrackRowPx,
+                                                    onSelect = { onSelectEffect(fx.id) },
+                                                    onEdit = { onEditEffect(fx.id) },
+                                                    onTrimStart = {
+                                                        isDraggingTrimHandle = true
+                                                        onCommitTrimSnapshot()
+                                                    },
+                                                    onTrimEnd = { isDraggingTrimHandle = false },
+                                                    onLiveTrimLeft = { dMs -> onLiveTrimEffectLeft(fx.id, dMs) },
+                                                    onLiveTrimRight = { dMs -> onLiveTrimEffectRight(fx.id, dMs) },
+                                                    onDragActiveChanged = { active -> draggingFxId = if (active) fx.id else null },
+                                                    onCommitMove = { newStartMs, newLane -> onMoveEffect(fx.id, newStartMs, newLane) }
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -2546,13 +2576,15 @@ private fun EffectTimelineClipBox(
     clip: com.neurasamu.build.neura_dub.model.EffectsVisualItem,
     isSelected: Boolean,
     pxPerSec: Float,
+    trackRowHeightPx: Float = 96f,
     onSelect: () -> Unit,
     onEdit: () -> Unit,
     onTrimStart: () -> Unit,
     onTrimEnd: () -> Unit,
     onLiveTrimLeft: (Long) -> Unit,
     onLiveTrimRight: (Long) -> Unit,
-    onCommitMove: (Long) -> Unit
+    onDragActiveChanged: (Boolean) -> Unit = {},
+    onCommitMove: (Long, Int) -> Unit
 ) {
     val haptics = LocalHapticFeedback.current
     val latestClip by rememberUpdatedState(clip)
@@ -2562,17 +2594,25 @@ private fun EffectTimelineClipBox(
     val latestOnTrimEnd by rememberUpdatedState(onTrimEnd)
     val latestOnTrimLeft by rememberUpdatedState(onLiveTrimLeft)
     val latestOnTrimRight by rememberUpdatedState(onLiveTrimRight)
+    val latestOnDragActive by rememberUpdatedState(onDragActiveChanged)
     val latestOnCommitMove by rememberUpdatedState(onCommitMove)
 
     var isDragging by remember(clip.id) { mutableStateOf(false) }
     var dragTx by remember(clip.id) { mutableFloatStateOf(0f) }
+    var dragTy by remember(clip.id) { mutableFloatStateOf(0f) }
 
     val clipPxPerSecDp = (pxPerSec / LocalDensity.current.density.coerceAtLeast(1f)).coerceAtLeast(1f)
     val startDp = ((clip.startMs / 1000f) * clipPxPerSecDp).dp
     val widthDp = ((clip.durationMs / 1000f) * clipPxPerSecDp).coerceAtLeast(36f).dp
     val handleWidthDp = 12.dp
 
-    val bgColor = if (isSelected) Color(0xFFA855F7) else Color(0xFF7E22CE)
+    val isSubj = clip.scope == "subject"
+    val bgColor = when {
+        isSubj && isSelected -> Color(0xFF0284C7)
+        isSubj -> Color(0xFF0369A1)
+        isSelected -> Color(0xFFA855F7)
+        else -> Color(0xFF7E22CE)
+    }
 
     Box(
         modifier = Modifier
@@ -2580,6 +2620,7 @@ private fun EffectTimelineClipBox(
             .offset(x = startDp)
             .graphicsLayer {
                 translationX = dragTx
+                translationY = dragTy
                 scaleX = if (isDragging) 1.03f else 1.0f
                 scaleY = if (isDragging) 1.03f else 1.0f
             }
@@ -2589,7 +2630,7 @@ private fun EffectTimelineClipBox(
             .background(bgColor)
             .border(
                 width = if (isSelected || isDragging) 2.dp else 1.dp,
-                color = if (isSelected || isDragging) Color.White else Color(0xFFD8B4FE),
+                color = if (isSelected || isDragging) Color.White else if (isSubj) Color(0xFF7DD3FC) else Color(0xFFD8B4FE),
                 shape = RoundedCornerShape(6.dp)
             )
             .pointerInput(clip.id, isSelected) {
@@ -2597,39 +2638,54 @@ private fun EffectTimelineClipBox(
                     onTap = { if (isSelected) latestOnEdit() else latestOnSelect() }
                 )
             }
-            .pointerInput(clip.id, pxPerSec) {
+            .pointerInput(clip.id, pxPerSec, trackRowHeightPx) {
                 var accumDx = 0f
+                var accumDy = 0f
                 detectDragGesturesAfterLongPress(
                     onDragStart = {
                         latestOnSelect()
                         latestOnTrimStart()
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         accumDx = 0f
+                        accumDy = 0f
                         dragTx = 0f
+                        dragTy = 0f
                         isDragging = true
+                        latestOnDragActive(true)
                     },
                     onDragEnd = {
                         val dMs = ((accumDx / pxPerSec) * 1000.0).toLong()
                         val targetStart = (latestClip.startMs + dMs).coerceAtLeast(0L)
-                        latestOnCommitMove(targetStart)
+                        val laneDelta = (accumDy / trackRowHeightPx.coerceAtLeast(1f)).roundToInt()
+                        val targetLane = (latestClip.laneIndex + laneDelta).coerceIn(0, 4)
+                        latestOnCommitMove(targetStart, targetLane)
                         isDragging = false
                         dragTx = 0f
+                        dragTy = 0f
+                        latestOnDragActive(false)
                         latestOnTrimEnd()
                     },
                     onDragCancel = {
                         isDragging = false
                         dragTx = 0f
+                        dragTy = 0f
+                        latestOnDragActive(false)
                         latestOnTrimEnd()
                     },
                     onDrag = { change, dragAmount ->
                         change.consume()
                         accumDx += dragAmount.x
+                        accumDy += dragAmount.y
                         dragTx = accumDx
+                        dragTy = accumDy
                     }
                 )
             }
     ) {
         val padH = if (isSelected) handleWidthDp + 4.dp else 6.dp
+        val isCompound = clip.compoundLayers.isNotEmpty() || clip.compoundOverlays.isNotEmpty() || clip.compoundSubjectFx.isNotEmpty()
+        val labelTxt = (if (isCompound) "✦ " else if (isSubj) "● " else "") +
+            clip.displayName.ifBlank { clip.type.replace('_', ' ') }
         Row(
             modifier = Modifier
                 .fillMaxSize()
@@ -2637,7 +2693,7 @@ private fun EffectTimelineClipBox(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = clip.type.replace('_', ' '),
+                text = labelTxt,
                 color = Color.White,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Bold,

@@ -1,5 +1,8 @@
 package com.neurasamu.build.neura_dub.ui.components
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.graphics.Bitmap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -16,6 +19,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -35,26 +39,44 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.neurasamu.build.neura_dub.media.MakeEffectsSanitizer
 import com.neurasamu.build.neura_dub.media.SanitizeResult
 import com.neurasamu.build.neura_dub.model.CompiledEffectsPlan
+import com.neurasamu.build.neura_dub.model.CompoundAnimSubStep
 import com.neurasamu.build.neura_dub.model.EditSnapshot
 import com.neurasamu.build.neura_dub.model.EffectsComboAnim
 import com.neurasamu.build.neura_dub.model.SavedEffectsPreset
 import com.neurasamu.build.neura_dub.model.StudioProject
+import com.neurasamu.build.neura_dub.ui.theme.StudioBg
 import com.neurasamu.build.neura_dub.ui.theme.StudioBorder
 import com.neurasamu.build.neura_dub.ui.theme.StudioCyan
-import com.neurasamu.build.neura_dub.ui.theme.StudioRose
 import java.util.Locale
 import java.util.UUID
 
 private const val ANIM_TAG_PREFIX = "[ANIM] "
+
+private const val ANIM_AI_PROMPT = """You are creating a custom motion animation JSON for the SaMuDub Android Video Engine (schema_version 4).
+Return ONLY valid JSON combining combo_animations (zoom_burst, pop, slide_left, slide_right, swing, shake_in, spin) so they pack into ONE single movable animation clip.
+
+Sample JSON:
+{
+  "schema_version": 4,
+  "mode": "merge",
+  "name": "Whip Zoom Slam",
+  "combo_animations": [
+    { "id": "a1", "type": "zoom_burst", "phase": "combo", "start_ms": 0, "duration_ms": 550, "intensity": 80 },
+    { "id": "a2", "type": "shake_in", "phase": "combo", "start_ms": 120, "duration_ms": 430, "intensity": 65 }
+  ]
+}
+
+Now create the animation I describe below:
+[USER REQUEST HERE]"""
 
 private data class AnimPresetOption(
     val id: String,
@@ -92,7 +114,7 @@ private val COMBO_ANIM_PRESETS = listOf(
 )
 
 private fun EditSnapshot.ensureAnimPlan(): CompiledEffectsPlan =
-    activeEffectsPlan ?: CompiledEffectsPlan(schemaVersion = 3, name = "Manual Studio Edit")
+    activeEffectsPlan ?: CompiledEffectsPlan(schemaVersion = 4, name = "Manual Studio Edit")
 
 private fun applyBuiltInComboAnim(
     opt: AnimPresetOption,
@@ -110,7 +132,8 @@ private fun applyBuiltInComboAnim(
             phase = opt.phase,
             startMs = start,
             durationMs = dur,
-            intensity = opt.defaultIntensity
+            intensity = opt.defaultIntensity,
+            displayName = opt.label
         )
         onUpdateEdit { snap ->
             val plan = snap.ensureAnimPlan()
@@ -140,33 +163,55 @@ private fun applyCustomAnimJson(
         if (check is SanitizeResult.Failure) return check.reason
         val spec = (check as SanitizeResult.Success).spec
         val start = currentTimeMs.coerceIn(0L, (totalDurMs - 150L).coerceAtLeast(0L))
-        val createdClips = if (spec.comboAnimations.isNotEmpty()) {
+        val resolvedTitle = title.ifBlank { spec.name.ifBlank { "Custom Anim" } }
+
+        // Pack multi-step custom animation JSON into ONE single movable clip!
+        val singleClip = if (spec.comboAnimations.size > 1) {
             val baseStart = spec.comboAnimations.minOf { it.startMs }
-            spec.comboAnimations.map { ca ->
-                val rel = (ca.startMs - baseStart).coerceAtLeast(0L)
-                val sMs = (start + rel).coerceIn(0L, (totalDurMs - 150L).coerceAtLeast(0L))
-                val dMs = ca.durationMs.coerceIn(150L, (totalDurMs - sMs).coerceAtLeast(150L))
-                ca.copy(
-                    id = "anim_${UUID.randomUUID().toString().take(8)}",
-                    startMs = sMs,
-                    durationMs = dMs
+            val totalSpan = spec.comboAnimations.maxOf { (it.startMs - baseStart) + it.durationMs }
+                .coerceIn(250L, (totalDurMs - start).coerceAtLeast(250L))
+            val steps = spec.comboAnimations.map { ca ->
+                CompoundAnimSubStep(
+                    type = ca.type,
+                    phase = ca.phase,
+                    intensity = ca.intensity,
+                    offsetMs = (ca.startMs - baseStart).coerceAtLeast(0L),
+                    durationMs = ca.durationMs
                 )
             }
+            EffectsComboAnim(
+                id = "anim_${UUID.randomUUID().toString().take(8)}",
+                type = spec.comboAnimations.first().type,
+                phase = "combo",
+                startMs = start,
+                durationMs = totalSpan,
+                intensity = 75f,
+                displayName = resolvedTitle,
+                compoundSteps = steps
+            )
+        } else if (spec.comboAnimations.size == 1) {
+            val ca = spec.comboAnimations.first()
+            val dMs = ca.durationMs.coerceIn(150L, (totalDurMs - start).coerceAtLeast(150L))
+            ca.copy(
+                id = "anim_${UUID.randomUUID().toString().take(8)}",
+                startMs = start,
+                durationMs = dMs,
+                displayName = resolvedTitle
+            )
         } else {
             val spanDur = (
                 spec.cameraKeyframes.maxOfOrNull { it.timeMs }
                     ?: spec.visualEffects.maxOfOrNull { it.startMs + it.durationMs }
                     ?: 900L
                 ).coerceIn(300L, (totalDurMs - start).coerceAtLeast(300L))
-            listOf(
-                EffectsComboAnim(
-                    id = "anim_${UUID.randomUUID().toString().take(8)}",
-                    type = title.ifBlank { spec.name.ifBlank { "Custom Anim" } },
-                    phase = "custom",
-                    startMs = start,
-                    durationMs = spanDur,
-                    intensity = 75f
-                )
+            EffectsComboAnim(
+                id = "anim_${UUID.randomUUID().toString().take(8)}",
+                type = "zoom_burst",
+                phase = "custom",
+                startMs = start,
+                durationMs = spanDur,
+                intensity = 75f,
+                displayName = resolvedTitle
             )
         }
         if (spec.cameraKeyframes.isNotEmpty() || spec.visualEffects.isNotEmpty() || spec.overlayLayers.isNotEmpty() || spec.transitions.isNotEmpty()) {
@@ -175,12 +220,12 @@ private fun applyCustomAnimJson(
         onUpdateEdit { snap ->
             val plan = snap.ensureAnimPlan()
             snap.copy(
-                activeEffectsPlan = plan.copy(comboAnimations = plan.comboAnimations + createdClips),
-                activeEffectsName = "Animation: $title"
+                activeEffectsPlan = plan.copy(comboAnimations = plan.comboAnimations + singleClip),
+                activeEffectsName = "Animation: $resolvedTitle"
             )
         }
-        onSelectClipId(createdClips.lastOrNull()?.id)
-        "Added '$title' to timeline"
+        onSelectClipId(singleClip.id)
+        "Added '$resolvedTitle' as single clip"
     } catch (e: Throwable) {
         "Invalid animation JSON: ${e.message ?: "error"}"
     }
@@ -190,21 +235,22 @@ private fun applyCustomAnimJson(
 private fun AnimTabPill(
     label: String,
     selected: Boolean,
+    accent: Color = StudioCyan,
     onClick: () -> Unit
 ) {
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(10.dp))
-            .background(if (selected) StudioCyan.copy(alpha = 0.20f) else Color(0xFF1B1B1F))
-            .border(1.dp, if (selected) StudioCyan else Color(0xFF2D2D34), RoundedCornerShape(10.dp))
+            .background(if (selected) accent.copy(alpha = 0.22f) else Color(0xFF1B1B1F))
+            .border(1.dp, if (selected) accent else Color(0xFF2D2D34), RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 7.dp)
     ) {
         Text(
             text = label,
-            color = if (selected) StudioCyan else Color(0xFFBDBDC4),
+            color = if (selected) accent else Color(0xFFBDBDC4),
             fontSize = 12.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
         )
     }
 }
@@ -219,15 +265,24 @@ fun ManualAnimationStudioSheet(
     onApplyJsonEffects: (String) -> Unit,
     onUpdateEdit: ((EditSnapshot) -> EditSnapshot) -> Unit,
     onDone: () -> Unit,
+    onCancel: () -> Unit = onDone,
     previewThumb: Bitmap? = null,
     selectedClipId: String? = null,
     startInDirectEdit: Boolean = false,
     onSelectClipId: (String?) -> Unit = {}
 ) {
+    val context = LocalContext.current
     val totalDurMs = project.effectiveTotalDurationMs().coerceAtLeast(1000L)
     val activeAnims = project.editState.activeEffectsPlan?.comboAnimations.orEmpty()
     val myCreatedAnims = remember(savedPresets) {
         savedPresets.filter { it.name.startsWith(ANIM_TAG_PREFIX) }
+    }
+
+    // Snapshot before opening sheet so left × cancels & reverts cleanly
+    val initialSnapshot = remember { project.editState }
+    fun revertAndClose() {
+        onUpdateEdit { initialSnapshot }
+        onCancel()
     }
 
     val directClip = activeAnims.find { it.id == selectedClipId } ?: activeAnims.lastOrNull()
@@ -235,19 +290,19 @@ fun ManualAnimationStudioSheet(
         AnimDirectEditPanel(
             directClip = directClip,
             onUpdateEdit = onUpdateEdit,
-            onDone = onDone
+            onCancel = { revertAndClose() },
+            onConfirm = onDone
         )
         return
     }
 
     var selectedTab by remember { mutableStateOf("In") }
-    var showCreateJson by remember { mutableStateOf(false) }
     var editingPresetId by remember { mutableStateOf<String?>(null) }
     var customName by remember { mutableStateOf("") }
     var customJson by remember {
         mutableStateOf(
             """{
-  "schema_version": 3,
+  "schema_version": 4,
   "mode": "merge",
   "name": "My Custom Anim",
   "combo_animations": [
@@ -261,154 +316,199 @@ fun ManualAnimationStudioSheet(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(max = 275.dp)
+            .heightIn(max = 290.dp)
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        AnimHeaderRow(
-            currentTimeMs = currentTimeMs,
-            activeCount = activeAnims.size,
-            showCreateJson = showCreateJson,
-            onToggleCreate = {
-                if (showCreateJson) {
-                    showCreateJson = false
-                    editingPresetId = null
-                } else {
-                    editingPresetId = null
-                    customName = ""
-                    showCreateJson = true
-                }
-            },
-            onDone = onDone
-        )
+        // Persistent CapCut-style Top Bar: Left × (Cancel/Revert) · Title · Right ✓ (Confirm)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFF25252E))
+                    .clickable { revertAndClose() },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(StudioIcons.CloseCross, "Cancel", tint = Color.White, modifier = Modifier.size(15.dp))
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("Animations", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    "Playhead ${String.format(Locale.US, "%.2fs", currentTimeMs / 1000f)} · ${activeAnims.size} clips",
+                    color = Color(0xFF8E8E96),
+                    fontSize = 10.5.sp
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .background(StudioCyan)
+                    .clickable(onClick = onDone),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(StudioIcons.CheckMark, "Apply", tint = StudioBg, modifier = Modifier.size(16.dp))
+            }
+        }
 
         val msg = statusMsg
         if (!msg.isNullOrBlank()) {
             Text(msg, color = StudioCyan, fontSize = 11.sp)
         }
 
-        if (showCreateJson) {
-            AnimJsonCreatorCard(
-                isEditing = editingPresetId != null,
-                customName = customName,
-                customJson = customJson,
-                onNameChange = { customName = it },
-                onJsonChange = { customJson = it },
-                onApplyAndSave = {
-                    val check = MakeEffectsSanitizer.parseAndSanitize(customJson)
-                    if (check is SanitizeResult.Failure) {
-                        statusMsg = check.reason
-                    } else {
-                        val title = customName.trim().ifBlank {
-                            (check as SanitizeResult.Success).spec.name.ifBlank { "Custom Anim" }
-                        }
-                        editingPresetId?.let { onDeletePreset(it) }
-                        onSavePreset("$ANIM_TAG_PREFIX$title", customJson)
-                        statusMsg = applyCustomAnimJson(
-                            title, customJson, currentTimeMs, totalDurMs,
-                            onApplyJsonEffects, onUpdateEdit, onSelectClipId
-                        )
-                        selectedTab = "My Creates"
-                        showCreateJson = false
-                        editingPresetId = null
-                    }
-                },
-                onSaveOnly = {
-                    val check = MakeEffectsSanitizer.parseAndSanitize(customJson)
-                    if (check is SanitizeResult.Failure) {
-                        statusMsg = check.reason
-                    } else {
-                        val title = customName.trim().ifBlank {
-                            (check as SanitizeResult.Success).spec.name.ifBlank { "Custom Anim" }
-                        }
-                        editingPresetId?.let { onDeletePreset(it) }
-                        onSavePreset("$ANIM_TAG_PREFIX$title", customJson)
-                        selectedTab = "My Creates"
-                        showCreateJson = false
-                        editingPresetId = null
-                        statusMsg = "Saved '$title' to My Creates"
-                    }
-                },
-                onApplyOnly = {
-                    val title = customName.trim().ifBlank { "Custom Anim" }
-                    statusMsg = applyCustomAnimJson(
-                        title, customJson, currentTimeMs, totalDurMs,
-                        onApplyJsonEffects, onUpdateEdit, onSelectClipId
-                    )
-                }
-            )
-        }
-
+        // Tabs: In · Out · Combo · ✦ Create · My Creates (Create directly after Combo!)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            listOf("My Creates", "In", "Out", "Combo").forEach { tab ->
+            listOf("In", "Out", "Combo").forEach { tab ->
                 AnimTabPill(
-                    label = if (tab == "My Creates") "My Creates (${myCreatedAnims.size})" else tab,
+                    label = tab,
                     selected = selectedTab == tab,
                     onClick = { selectedTab = tab }
                 )
             }
+            AnimTabPill(
+                label = "✦ Create",
+                selected = selectedTab == "Create",
+                accent = Color(0xFFFFD54F),
+                onClick = {
+                    editingPresetId = null
+                    selectedTab = "Create"
+                }
+            )
+            AnimTabPill(
+                label = "My Creates (${myCreatedAnims.size})",
+                selected = selectedTab == "My Creates",
+                onClick = { selectedTab = "My Creates" }
+            )
         }
 
-        if (selectedTab == "My Creates") {
-            AnimMyCreatesList(
-                presets = myCreatedAnims,
-                onApply = { cleanTitle, json ->
-                    statusMsg = applyCustomAnimJson(
-                        cleanTitle, json, currentTimeMs, totalDurMs,
-                        onApplyJsonEffects, onUpdateEdit, onSelectClipId
-                    )
-                },
-                onEdit = { preset, cleanTitle ->
-                    editingPresetId = preset.id
-                    customName = cleanTitle
-                    customJson = preset.jsonCode
-                    showCreateJson = true
-                },
-                onDelete = { preset, cleanTitle ->
-                    onDeletePreset(preset.id)
-                    statusMsg = "Deleted '$cleanTitle'"
-                }
-            )
-        } else {
-            val options = when (selectedTab) {
-                "In" -> IN_ANIM_PRESETS
-                "Out" -> OUT_ANIM_PRESETS
-                else -> COMBO_ANIM_PRESETS
-            }
-            AnimPresetPreviewGrid(
-                options = options,
-                activeAnims = activeAnims,
-                selectedClipId = selectedClipId,
-                previewThumb = previewThumb,
-                onClearSelected = {
-                    val delId = selectedClipId ?: activeAnims.lastOrNull()?.id
-                    if (delId != null) {
-                        onUpdateEdit { snap ->
-                            val plan = snap.ensureAnimPlan()
-                            snap.copy(
-                                activeEffectsPlan = plan.copy(
-                                    comboAnimations = plan.comboAnimations.filterNot { it.id == delId }
-                                )
-                            )
+        when (selectedTab) {
+            "Create" -> {
+                AnimJsonCreatorCard(
+                    isEditing = editingPresetId != null,
+                    customName = customName,
+                    customJson = customJson,
+                    onNameChange = { customName = it },
+                    onJsonChange = { customJson = it },
+                    onCopyPrompt = {
+                        statusMsg = try {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            cm?.setPrimaryClip(ClipData.newPlainText("SaMuDub Anim Prompt", ANIM_AI_PROMPT))
+                            "Animation AI Prompt copied!"
+                        } catch (_: Throwable) {
+                            "Could not copy prompt"
                         }
-                        onSelectClipId(null)
-                        statusMsg = "Cleared animation"
+                    },
+                    onApplyAndSave = {
+                        val check = MakeEffectsSanitizer.parseAndSanitize(customJson)
+                        if (check is SanitizeResult.Failure) {
+                            statusMsg = check.reason
+                        } else {
+                            val title = customName.trim().ifBlank {
+                                (check as SanitizeResult.Success).spec.name.ifBlank { "Custom Anim" }
+                            }
+                            editingPresetId?.let { onDeletePreset(it) }
+                            onSavePreset("$ANIM_TAG_PREFIX$title", customJson)
+                            statusMsg = applyCustomAnimJson(
+                                title, customJson, currentTimeMs, totalDurMs,
+                                onApplyJsonEffects, onUpdateEdit, onSelectClipId
+                            )
+                            selectedTab = "My Creates"
+                            editingPresetId = null
+                        }
+                    },
+                    onSaveOnly = {
+                        val check = MakeEffectsSanitizer.parseAndSanitize(customJson)
+                        if (check is SanitizeResult.Failure) {
+                            statusMsg = check.reason
+                        } else {
+                            val title = customName.trim().ifBlank {
+                                (check as SanitizeResult.Success).spec.name.ifBlank { "Custom Anim" }
+                            }
+                            editingPresetId?.let { onDeletePreset(it) }
+                            onSavePreset("$ANIM_TAG_PREFIX$title", customJson)
+                            selectedTab = "My Creates"
+                            editingPresetId = null
+                            statusMsg = "Saved '$title' to My Creates"
+                        }
+                    },
+                    onApplyOnly = {
+                        val title = customName.trim().ifBlank { "Custom Anim" }
+                        statusMsg = applyCustomAnimJson(
+                            title, customJson, currentTimeMs, totalDurMs,
+                            onApplyJsonEffects, onUpdateEdit, onSelectClipId
+                        )
                     }
-                },
-                onSelectOption = { opt ->
-                    statusMsg = applyBuiltInComboAnim(
-                        opt, currentTimeMs, totalDurMs, onUpdateEdit, onSelectClipId
-                    )
+                )
+            }
+            "My Creates" -> {
+                AnimMyCreatesGrid(
+                    presets = myCreatedAnims,
+                    previewThumb = previewThumb,
+                    onApply = { cleanTitle, json ->
+                        statusMsg = applyCustomAnimJson(
+                            cleanTitle, json, currentTimeMs, totalDurMs,
+                            onApplyJsonEffects, onUpdateEdit, onSelectClipId
+                        )
+                    },
+                    onEdit = { preset, cleanTitle ->
+                        editingPresetId = preset.id
+                        customName = cleanTitle
+                        customJson = preset.jsonCode
+                        selectedTab = "Create"
+                    },
+                    onDelete = { preset, cleanTitle ->
+                        onDeletePreset(preset.id)
+                        statusMsg = "Deleted '$cleanTitle'"
+                    }
+                )
+            }
+            else -> {
+                val options = when (selectedTab) {
+                    "In" -> IN_ANIM_PRESETS
+                    "Out" -> OUT_ANIM_PRESETS
+                    else -> COMBO_ANIM_PRESETS
                 }
-            )
+                AnimPresetPreviewGrid(
+                    options = options,
+                    activeAnims = activeAnims,
+                    selectedClipId = selectedClipId,
+                    previewThumb = previewThumb,
+                    onClearSelected = {
+                        val delId = selectedClipId ?: activeAnims.lastOrNull()?.id
+                        if (delId != null) {
+                            onUpdateEdit { snap ->
+                                val plan = snap.ensureAnimPlan()
+                                snap.copy(
+                                    activeEffectsPlan = plan.copy(
+                                        comboAnimations = plan.comboAnimations.filterNot { it.id == delId }
+                                    )
+                                )
+                            }
+                            onSelectClipId(null)
+                            statusMsg = "Cleared animation"
+                        }
+                    },
+                    onSelectOption = { opt ->
+                        statusMsg = applyBuiltInComboAnim(
+                            opt, currentTimeMs, totalDurMs, onUpdateEdit, onSelectClipId
+                        )
+                    }
+                )
+            }
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(10.dp))
     }
 }
 
@@ -416,7 +516,8 @@ fun ManualAnimationStudioSheet(
 private fun AnimDirectEditPanel(
     directClip: EffectsComboAnim,
     onUpdateEdit: ((EditSnapshot) -> EditSnapshot) -> Unit,
-    onDone: () -> Unit
+    onCancel: () -> Unit,
+    onConfirm: () -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -429,11 +530,21 @@ private fun AnimDirectEditPanel(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFF25252E))
+                    .clickable(onClick = onCancel),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(StudioIcons.CloseCross, "Cancel", tint = Color.White, modifier = Modifier.size(15.dp))
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
-                    text = "Edit: ${directClip.type.replace('_', ' ')}",
+                    text = directClip.displayName.ifBlank { directClip.type.replace('_', ' ') },
                     color = Color.White,
-                    fontSize = 15.sp,
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
@@ -444,12 +555,13 @@ private fun AnimDirectEditPanel(
             }
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
+                    .size(30.dp)
+                    .clip(CircleShape)
                     .background(StudioCyan)
-                    .clickable(onClick = onDone)
-                    .padding(horizontal = 14.dp, vertical = 7.dp)
+                    .clickable(onClick = onConfirm),
+                contentAlignment = Alignment.Center
             ) {
-                Text("Done", color = Color.Black, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Icon(StudioIcons.CheckMark, "Confirm", tint = StudioBg, modifier = Modifier.size(16.dp))
             }
         }
 
@@ -500,57 +612,7 @@ private fun AnimDirectEditPanel(
                 colors = SliderDefaults.colors(thumbColor = StudioCyan, activeTrackColor = StudioCyan)
             )
         }
-        Spacer(Modifier.height(10.dp))
-    }
-}
-
-@Composable
-private fun AnimHeaderRow(
-    currentTimeMs: Long,
-    activeCount: Int,
-    showCreateJson: Boolean,
-    onToggleCreate: () -> Unit,
-    onDone: () -> Unit
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column {
-            Text("Animations", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-            Text(
-                "Playhead: ${String.format(Locale.US, "%.2fs", currentTimeMs / 1000f)} | $activeCount clips",
-                color = Color(0xFF8E8E96),
-                fontSize = 11.sp
-            )
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(if (showCreateJson) StudioCyan else StudioCyan.copy(alpha = 0.18f))
-                    .border(1.dp, StudioCyan, RoundedCornerShape(10.dp))
-                    .clickable(onClick = onToggleCreate)
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
-            ) {
-                Text(
-                    text = if (showCreateJson) "Close Creator" else "+ Create",
-                    color = if (showCreateJson) Color.Black else StudioCyan,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color(0xFF26262C))
-                    .clickable(onClick = onDone)
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
-            ) {
-                Text("Done", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-            }
-        }
+        Spacer(Modifier.height(8.dp))
     }
 }
 
@@ -561,6 +623,7 @@ private fun AnimJsonCreatorCard(
     customJson: String,
     onNameChange: (String) -> Unit,
     onJsonChange: (String) -> Unit,
+    onCopyPrompt: () -> Unit,
     onApplyAndSave: () -> Unit,
     onSaveOnly: () -> Unit,
     onApplyOnly: () -> Unit
@@ -574,12 +637,28 @@ private fun AnimJsonCreatorCard(
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Text(
-            if (isEditing) "Edit Saved Animation (JSON)" else "Create Custom Animation (JSON)",
-            color = StudioCyan,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Bold
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                if (isEditing) "Edit Saved Animation (JSON)" else "Create Custom Animation (JSON)",
+                color = StudioCyan,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0xFF22222C))
+                    .border(1.dp, Color(0xFFFFD54F).copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                    .clickable(onClick = onCopyPrompt)
+                    .padding(horizontal = 9.dp, vertical = 5.dp)
+            ) {
+                Text("Copy AI Prompt", color = Color(0xFFFFD54F), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            }
+        }
         OutlinedTextField(
             value = customName,
             onValueChange = onNameChange,
@@ -598,7 +677,7 @@ private fun AnimJsonCreatorCard(
             onValueChange = onJsonChange,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(140.dp),
+                .height(125.dp),
             textStyle = TextStyle(
                 fontFamily = FontFamily.Monospace,
                 fontSize = 11.sp,
@@ -639,8 +718,9 @@ private fun AnimJsonCreatorCard(
 }
 
 @Composable
-private fun AnimMyCreatesList(
+private fun AnimMyCreatesGrid(
     presets: List<SavedEffectsPreset>,
+    previewThumb: Bitmap?,
     onApply: (String, String) -> Unit,
     onEdit: (SavedEffectsPreset, String) -> Unit,
     onDelete: (SavedEffectsPreset, String) -> Unit
@@ -654,72 +734,38 @@ private fun AnimMyCreatesList(
                 .padding(14.dp)
         ) {
             Text(
-                "No saved custom animations yet. Tap '+ Create' above to build & save JSON animations here.",
+                "No saved custom animations yet. Tap '✦ Create' next to Combo to build & save JSON animations.",
                 color = Color(0xFF9A9AA4),
                 fontSize = 12.sp
             )
         }
         return
     }
+    val rows = presets.chunked(4)
     Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        presets.forEach { preset ->
-            val cleanTitle = preset.name.removePrefix(ANIM_TAG_PREFIX)
+        rows.forEach { rowItems ->
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color(0xFF1A1A20))
-                    .border(1.dp, StudioBorder, RoundedCornerShape(10.dp))
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(
-                    text = cleanTitle,
-                    color = Color.White,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Box(
-                        modifier = Modifier
-                            .size(32.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(StudioCyan.copy(alpha = 0.16f))
-                            .border(1.dp, StudioCyan.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
-                            .clickable { onApply(cleanTitle, preset.jsonCode) },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(StudioIcons.CheckMark, "Apply", tint = StudioCyan, modifier = Modifier.size(16.dp))
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(32.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Color(0xFF25252E))
-                            .border(1.dp, StudioBorder, RoundedCornerShape(8.dp))
-                            .clickable { onEdit(preset, cleanTitle) },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(StudioIcons.EditPencil, "Edit", tint = Color.White, modifier = Modifier.size(15.dp))
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(32.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(StudioRose.copy(alpha = 0.14f))
-                            .border(1.dp, StudioRose.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
-                            .clickable { onDelete(preset, cleanTitle) },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(StudioIcons.Trash, "Delete", tint = StudioRose, modifier = Modifier.size(15.dp))
-                    }
+                rowItems.forEach { preset ->
+                    val cleanTitle = preset.name.removePrefix(ANIM_TAG_PREFIX)
+                    LiveCustomPresetSquareTile(
+                        title = cleanTitle,
+                        jsonCode = preset.jsonCode,
+                        thumbBitmap = previewThumb,
+                        accent = StudioCyan,
+                        modifier = Modifier.weight(1f),
+                        onApply = { onApply(cleanTitle, preset.jsonCode) },
+                        onEdit = { onEdit(preset, cleanTitle) },
+                        onDelete = { onDelete(preset, cleanTitle) }
+                    )
+                }
+                repeat(4 - rowItems.size) {
+                    Spacer(modifier = Modifier.weight(1f))
                 }
             }
         }

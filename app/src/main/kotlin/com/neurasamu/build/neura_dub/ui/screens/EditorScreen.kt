@@ -1329,14 +1329,26 @@ fun EditorScreen(
                         s.copy(activeEffectsPlan = plan.copy(visualEffects = updated))
                     }
                 },
-                onMoveEffect = { id, reqStartMs ->
+                onMoveEffect = { id, reqStartMs, reqLane ->
                     onUpdateEdit { s ->
                         val plan = s.activeEffectsPlan ?: return@onUpdateEdit s
+                        val moving = plan.visualEffects.find { it.id == id } ?: return@onUpdateEdit s
+                        val clamped = reqStartMs.coerceIn(0L, (totalProjectDurMs - moving.durationMs).coerceAtLeast(0L))
+                        val desiredLane = reqLane.coerceIn(0, 4)
+                        val overlapsDesired = plan.visualEffects.any { o ->
+                            o.id != id && o.laneIndex.coerceIn(0, 4) == desiredLane &&
+                                clamped < (o.startMs + o.durationMs) && (clamped + moving.durationMs) > o.startMs
+                        }
+                        val finalLane = if (!overlapsDesired) desiredLane else {
+                            com.neurasamu.build.neura_dub.ui.components.findFreeEffectLane(
+                                clips = plan.visualEffects,
+                                startMs = clamped,
+                                durationMs = moving.durationMs,
+                                excludeId = id
+                            )
+                        }
                         val updated = plan.visualEffects.map { fx ->
-                            if (fx.id == id) {
-                                val clamped = reqStartMs.coerceIn(0L, (totalProjectDurMs - fx.durationMs).coerceAtLeast(0L))
-                                fx.copy(startMs = clamped)
-                            } else fx
+                            if (fx.id == id) fx.copy(startMs = clamped, laneIndex = finalLane) else fx
                         }
                         s.copy(activeEffectsPlan = plan.copy(visualEffects = updated))
                     }
