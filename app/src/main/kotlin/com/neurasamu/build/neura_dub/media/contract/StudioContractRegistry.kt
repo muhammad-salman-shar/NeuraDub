@@ -90,6 +90,7 @@ object StudioContractRegistry {
 - Overlay Types: ${OVERLAY_TYPES.joinToString(", ")}.
 - On-Device HD Reverse Clip: Set root `"reverse": true` (reverses all video clips + audio) OR add `{ "op": "reverse_clip", "clip_index": 0 }` inside `timeline_ops` (reverses a specific clip + its audio in HD).
 - GPU Optical Flow Smooth Slow-Mo: Set root `"smooth_slow_mo": true` together with `set_clip_speed` (< 0.95x) or `speed_ramps` to synthesize crisp motion-compensated intermediate frames on GPU during export (zero blur, full HD).
+- Pro AI Text Styles & Custom Text Animations inside `kinetic_texts`: Supports 13 fonts (bold|sans|serif|condensed|mono|display|thin|light|medium|slab|casual|cursive|wide), is_bold, is_italic, is_all_caps, letter_spacing, skew_x (-0.45..0.45), gradient_enabled + gradient_start/gradient_mid/gradient_end/gradient_angle_deg, glow_enabled + glow_color/glow_radius, shadow_color/shadow_radius/shadow_offset_x/shadow_offset_y, label_corner_dp, style_name, AND inline custom JSON text motion via `custom_anim_in` / `custom_anim_out` { "easing": "elastic|bounce|overshoot|ease_out", "scale_from", "scale_to", "offset_x_from", "offset_y_from", "rotation_from", "alpha_from", "shake_amp", "pulse_amp", "typewriter" }.
 - Unknown top-level JSON keys trigger explicit warnings — use ONLY keys from this contract!
 """.trimIndent()
 }

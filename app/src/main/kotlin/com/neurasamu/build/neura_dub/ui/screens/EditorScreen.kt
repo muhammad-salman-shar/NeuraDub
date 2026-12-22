@@ -20,7 +20,9 @@ import com.neurasamu.build.neura_dub.ui.components.StabilizerToolPanel
 import com.neurasamu.build.neura_dub.ui.components.MultiTrackStageBridge
 import com.neurasamu.build.neura_dub.ui.components.MultiTrackStageOverlay
 import com.neurasamu.build.neura_dub.ui.components.WatermarkEditorPanel
+import com.neurasamu.build.neura_dub.ui.components.TextAiCreateAnimSheet
 import com.neurasamu.build.neura_dub.ui.components.TextAiCreateStyleSheet
+import com.neurasamu.build.neura_dub.ui.components.VideoStageColorEyedropperOverlay
 import com.neurasamu.build.neura_dub.ui.components.TextStyleEditorSheet
 import com.neurasamu.build.neura_dub.ui.components.MakeEffectsUiState
 import com.neurasamu.build.neura_dub.ui.components.MakeEffectsBottomSheetContent
@@ -291,6 +293,8 @@ fun EditorScreen(
     var selectedTextClipId by remember { mutableStateOf<String?>(null) }
     var isTextStyleEditorOpen by remember { mutableStateOf(false) }
     var isTextCreateStyleOpen by remember { mutableStateOf(false) }
+    var isTextCreateAnimOpen by remember { mutableStateOf(false) }
+    var textColorPickerTarget by remember { mutableStateOf<String?>(null) } // "text" | "border" | "label" 
     val isAnimToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.ANIMATION
     var selectedAnimClipId by remember { mutableStateOf<String?>(null) }
     var isAnimPickerOpen by remember { mutableStateOf(false) }
@@ -307,6 +311,8 @@ fun EditorScreen(
         if (!isTextToolMode) {
             isTextStyleEditorOpen = false
             isTextCreateStyleOpen = false
+            isTextCreateAnimOpen = false
+            textColorPickerTarget = null
             selectedTextClipId = null
         } else if (selectedTextClipId == null) {
             selectedTextClipId = project.editState.textClips.firstOrNull()?.id
@@ -478,6 +484,32 @@ fun EditorScreen(
                         })
                     }
                 },
+                colorPickerTargetLabel = textColorPickerTarget?.replaceFirstChar { it.uppercase() },
+                colorPickerInitialHex = project.editState.textClips.find { it.id == selectedTextClipId }?.let { tc ->
+                    when (textColorPickerTarget) {
+                        "border" -> tc.borderColorHex
+                        "label" -> tc.labelBgColorHex
+                        else -> tc.textColorHex
+                    }
+                } ?: 0xFFFFFFFFL,
+                onColorPickerSampled = { pickedArgb ->
+                    val selId = selectedTextClipId
+                    val target = textColorPickerTarget
+                    if (selId != null && target != null) {
+                        onUpdateEdit { s ->
+                            s.copy(textClips = s.textClips.map { tc ->
+                                if (tc.id == selId) {
+                                    when (target) {
+                                        "border" -> tc.copy(borderColorHex = pickedArgb, borderWidthDp = tc.borderWidthDp.coerceAtLeast(2.2f))
+                                        "label" -> tc.copy(labelBgColorHex = (0xE6000000L or (pickedArgb and 0x00FFFFFFL)))
+                                        else -> tc.copy(textColorHex = pickedArgb, gradientEnabled = false)
+                                    }
+                                } else tc
+                            })
+                        }
+                    }
+                },
+                onColorPickerDismiss = { textColorPickerTarget = null },
                 liveMicAmplitude = liveMicAmplitude,
                 onPlayerReadyChanged = onPlayerReadyChanged,
                 onPerfTelemetryTick = onPerfTelemetryTick,
@@ -787,6 +819,27 @@ fun EditorScreen(
                         },
                         onClose = { isTextCreateStyleOpen = false }
                     )
+                } else if (isTextCreateAnimOpen && selTextClip != null) {
+                    TextAiCreateAnimSheet(
+                        clip = selTextClip,
+                        onApplyCustomAnim = { phase, animJson, name, durMs ->
+                            onUpdateEdit { s ->
+                                s.copy(textClips = s.textClips.map { tc ->
+                                    if (tc.id == selTextClip.id) {
+                                        if (phase == "out") {
+                                            tc.copy(animOut = "custom_json", customAnimOutJson = animJson, animOutDurationMs = durMs, customAnimName = name)
+                                        } else {
+                                            tc.copy(animIn = "custom_json", customAnimInJson = animJson, animInDurationMs = durMs, customAnimName = name)
+                                        }
+                                    } else tc
+                                })
+                            }
+                        },
+                        onClose = {
+                            isTextCreateAnimOpen = false
+                            isTextStyleEditorOpen = true
+                        }
+                    )
                 } else if (isTextStyleEditorOpen && selTextClip != null) {
                     TextStyleEditorSheet(
                         clip = selTextClip,
@@ -798,10 +851,22 @@ fun EditorScreen(
                             }
                         },
                         onOpenCreateStyle = {
+                            textColorPickerTarget = null
                             isTextStyleEditorOpen = false
                             isTextCreateStyleOpen = true
                         },
-                        onDone = { isTextStyleEditorOpen = false }
+                        onOpenCreateAnim = {
+                            textColorPickerTarget = null
+                            isTextStyleEditorOpen = false
+                            isTextCreateAnimOpen = true
+                        },
+                        onStartColorPicker = { target ->
+                            textColorPickerTarget = target
+                        },
+                        onDone = {
+                            textColorPickerTarget = null
+                            isTextStyleEditorOpen = false
+                        }
                     )
                 } else {
                     val canSplitText = TextTimelineEngine.splitAtPlayhead(
@@ -1796,6 +1861,10 @@ private fun StudioStagePreview(
     onEditTextClip: (String) -> Unit = {},
     onDeleteTextClip: (String) -> Unit = {},
     onUpdateTextClip: (String, (TextClipItem) -> TextClipItem) -> Unit = { _, _ -> },
+    colorPickerTargetLabel: String? = null,
+    colorPickerInitialHex: Long = 0xFFFFFFFFL,
+    onColorPickerSampled: (Long) -> Unit = {},
+    onColorPickerDismiss: () -> Unit = {},
     liveMicAmplitude: Float,
     onPlayerReadyChanged: (Boolean) -> Unit,
     onPerfTelemetryTick: (Long?, Long?, Int, Int, Float, Long) -> Unit,
@@ -1946,6 +2015,18 @@ private fun StudioStagePreview(
                     keyframes = state.activeEffectsPlan?.cameraKeyframes.orEmpty(),
                     currentTimeMsState = currentTimeMsState,
                     onUpsertTransformAtTime = onUpsertKeyframeTransform,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            if (colorPickerTargetLabel != null) {
+                VideoStageColorEyedropperOverlay(
+                    clips = clips,
+                    activeClipIndex = activeClipIndex,
+                    currentTimeMsState = currentTimeMsState,
+                    targetLabel = colorPickerTargetLabel,
+                    initialColorHex = colorPickerInitialHex,
+                    onColorPicked = onColorPickerSampled,
+                    onDismiss = onColorPickerDismiss,
                     modifier = Modifier.fillMaxSize()
                 )
             }

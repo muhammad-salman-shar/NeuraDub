@@ -232,6 +232,9 @@ data class TextClipItem(
     val shadowOffsetY: Float = 0.45f,
     val skewX: Float = 0f,
     val customStyleName: String = "",
+    val customAnimInJson: String = "",
+    val customAnimOutJson: String = "",
+    val customAnimName: String = "",
     val keyframeChannels: Map<AnimatableProperty, KeyframeChannel> = emptyMap()
 ) {
     fun endMs(): Long = startMs + durationMs.coerceAtLeast(300L)

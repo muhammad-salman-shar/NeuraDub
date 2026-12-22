@@ -179,9 +179,12 @@ object MakeEffectsSanitizer {
         "linear", "ease_in", "ease_out", "ease_in_out", "bounce", "elastic",
         "expo_out", "expo_in", "snappy", "whip", "overshoot", "ease_in_1", "ease_in_2", "ease_out_1", "ease_out_2", "bounce_1", "bounce_2", "bounce_3")
 
-    private val VALID_FONTS = setOf("bold", "sans", "serif", "condensed", "mono", "display")
+    private val VALID_FONTS = setOf(
+        "bold", "sans", "serif", "condensed", "mono", "display",
+        "thin", "light", "medium", "slab", "casual", "cursive", "wide"
+    )
     private val VALID_TEXT_ANIMS = setOf(
-        "none", "fade", "pop", "slide_left", "slide_right", "slide_up", "slide_down", "typewriter"
+        "none", "fade", "pop", "slide_left", "slide_right", "slide_up", "slide_down", "typewriter", "custom_json"
     )
 
     fun parseAndSanitize(rawInput: String): SanitizeResult {
@@ -793,6 +796,34 @@ object MakeEffectsSanitizer {
                 scale = (o.floatAny("scale", "zoom") ?: 1.0f).coerceIn(0.25f, 4.0f),
                 rotationDeg = (o.floatAny("rotation", "rotation_deg", "rotationDeg") ?: 0f).coerceIn(-360f, 360f),
                 opacity = (o.floatAny("opacity", "alpha") ?: 1.0f).let { if (it > 1.5f) it / 100f else it }.coerceIn(0f, 1f),
+                isBold = o.boolAny("is_bold", "isBold", "bold") ?: true,
+                isItalic = o.boolAny("is_italic", "isItalic", "italic") ?: false,
+                isUnderline = o.boolAny("is_underline", "isUnderline", "underline") ?: false,
+                isAllCaps = o.boolAny("is_all_caps", "isAllCaps", "all_caps", "uppercase") ?: false,
+                letterSpacing = (o.floatAny("letter_spacing", "letterSpacing", "tracking") ?: 0f).coerceIn(-2f, 12f),
+                lineHeightMult = (o.floatAny("line_height_mult", "lineHeightMult", "line_height") ?: 1.15f).coerceIn(0.8f, 2.2f),
+                shadowColorHex = parseColorHex(o.strAny("shadow_color", "shadowColor")) ?: 0xB3000000,
+                shadowRadius = (o.floatAny("shadow_radius", "shadowRadius") ?: 4f).coerceIn(0f, 16f),
+                shadowOffsetX = (o.floatAny("shadow_offset_x", "shadowOffsetX") ?: 0.35f).coerceIn(-2.5f, 2.5f),
+                shadowOffsetY = (o.floatAny("shadow_offset_y", "shadowOffsetY") ?: 0.45f).coerceIn(-2.5f, 2.5f),
+                labelCornerDp = (o.floatAny("label_corner_dp", "labelCornerDp", "bg_radius") ?: 8f).coerceIn(0f, 24f),
+                gradientEnabled = o.boolAny("gradient_enabled", "gradientEnabled")
+                    ?: (parseColorHex(o.strAny("gradient_start", "gradientStart")) != null && parseColorHex(o.strAny("gradient_end", "gradientEnd")) != null),
+                gradientStartHex = parseColorHex(o.strAny("gradient_start", "gradientStart")) ?: 0xFFFFD54F,
+                gradientMidHex = parseColorHex(o.strAny("gradient_mid", "gradientMid")) ?: 0x00000000,
+                gradientEndHex = parseColorHex(o.strAny("gradient_end", "gradientEnd")) ?: 0xFFFF4081,
+                gradientAngleDeg = (o.floatAny("gradient_angle_deg", "gradientAngleDeg", "gradient_angle") ?: 90f).coerceIn(0f, 360f),
+                glowEnabled = o.boolAny("glow_enabled", "glowEnabled")
+                    ?: (parseColorHex(o.strAny("glow_color", "glowColor")) != null),
+                glowColorHex = parseColorHex(o.strAny("glow_color", "glowColor")) ?: 0xFF00E5FF,
+                glowRadius = (o.floatAny("glow_radius", "glowRadius") ?: 10f).coerceIn(0f, 24f),
+                skewX = (o.floatAny("skew_x", "skewX", "slant") ?: 0f).coerceIn(-0.45f, 0.45f),
+                customStyleName = o.strAny("style_name", "styleName", "preset_name").orEmpty().take(40),
+                animInDurationMs = (o.timeMsAny("anim_in_duration_ms", "animInDurationMs") ?: 400L).coerceIn(100L, 2500L),
+                animOutDurationMs = (o.timeMsAny("anim_out_duration_ms", "animOutDurationMs") ?: 400L).coerceIn(100L, 2500L),
+                customAnimInJson = ((o["custom_anim_in"] as? JsonObject)?.toString() ?: o.strAny("custom_anim_in", "customAnimIn")).orEmpty(),
+                customAnimOutJson = ((o["custom_anim_out"] as? JsonObject)?.toString() ?: o.strAny("custom_anim_out", "customAnimOut")).orEmpty(),
+                customAnimName = o.strAny("anim_name", "customAnimName").orEmpty().take(40),
                 keyframeChannels = parseKeyframeChannels(
                     arr = o.arrAny("keyframes", "keyframe_channels", "kf"),
                     allowedProps = setOf(

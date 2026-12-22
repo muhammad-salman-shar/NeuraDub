@@ -276,3 +276,217 @@ Rules:
         } catch (_: Throwable) {}
     }
 }
+
+
+@Serializable
+data class SavedTextAnimPreset(
+    val id: String,
+    val name: String,
+    val phase: String = "in", // "in" | "out"
+    val json: String
+)
+
+data class CustomTextAnimSpec(
+    val name: String = "AI Motion",
+    val phase: String = "in", // "in" | "out"
+    val durationMs: Long = 450L,
+    val easing: String = "ease_out",
+    val alphaFrom: Float = 0f,
+    val alphaTo: Float = 1f,
+    val scaleFrom: Float = 0.6f,
+    val scaleTo: Float = 1f,
+    val offsetXFrom: Float = 0f,
+    val offsetXTo: Float = 0f,
+    val offsetYFrom: Float = 0.08f,
+    val offsetYTo: Float = 0f,
+    val rotationFrom: Float = 0f,
+    val rotationTo: Float = 0f,
+    val typewriter: Boolean = false,
+    val shakeAmp: Float = 0f,
+    val pulseAmp: Float = 0f,
+    val waveFreq: Float = 0f
+)
+
+object TextAnimAiJsonEngine {
+
+    private const val PREFS_NAME = "samudub_text_anim_presets_v1"
+    private const val KEY_PRESETS = "saved_anim_presets_json"
+    private val jsonCodec = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val specCache = java.util.concurrent.ConcurrentHashMap<String, CustomTextAnimSpec>()
+
+    val SAMPLE_AI_TEXT_ANIM_PROMPT: String = """
+You are a professional kinetic typography motion designer for the SaMuDub video editor.
+Convert the text animation idea or reference I provide at the bottom into ONLY a valid JSON object matching this exact schema (no extra prose, only JSON):
+
+{
+  "anim_name": "Elastic Slam",
+  "phase": "in | out",
+  "duration_ms": 480,
+  "easing": "linear | ease_in | ease_out | ease_in_out | bounce | elastic | overshoot",
+  "alpha_from": 0.0,
+  "alpha_to": 1.0,
+  "scale_from": 2.1,
+  "scale_to": 1.0,
+  "offset_x_from": 0.0,
+  "offset_x_to": 0.0,
+  "offset_y_from": -0.14,
+  "offset_y_to": 0.0,
+  "rotation_from": -14.0,
+  "rotation_to": 0.0,
+  "typewriter": false,
+  "shake_amp": 0.015,
+  "pulse_amp": 0.0,
+  "wave_freq": 0.0
+}
+
+Rules:
+- offset_x / offset_y are normalized screen fractions (-0.6 to 0.6).
+- scale range is 0.1 to 3.0. rotation range is -180 to 180 degrees.
+- For "in" animations, values animate from *_from -> *_to at the start of the text clip.
+- For "out" animations, values animate from *_from -> *_to at the end of the text clip.
+- shake_amp (0..0.06) adds punchy impact tremor; pulse_amp (0..0.35) adds beat bounce; wave_freq (0..6) adds smooth float wave.
+
+--- MY TEXT ANIMATION IDEA / REFERENCE (Edit below) ---
+""".trimIndent()
+
+    val STARTER_ANIM_PRESETS: List<Pair<String, String>> = listOf(
+        "Elastic Slam" to """{"anim_name":"Elastic Slam","phase":"in","duration_ms":520,"easing":"elastic","alpha_from":0.0,"alpha_to":1.0,"scale_from":2.2,"scale_to":1.0,"offset_y_from":-0.12,"offset_y_to":0.0,"rotation_from":-10,"rotation_to":0,"shake_amp":0.014}""",
+        "Whip Spin" to """{"anim_name":"Whip Spin","phase":"in","duration_ms":420,"easing":"overshoot","alpha_from":0.0,"alpha_to":1.0,"scale_from":0.25,"scale_to":1.0,"offset_x_from":-0.38,"offset_x_to":0.0,"rotation_from":-32,"rotation_to":0}""",
+        "Bounce Drop" to """{"anim_name":"Bounce Drop","phase":"in","duration_ms":600,"easing":"bounce","alpha_from":0.2,"alpha_to":1.0,"scale_from":0.85,"scale_to":1.0,"offset_y_from":-0.30,"offset_y_to":0.0,"rotation_from":6,"rotation_to":0}""",
+        "Zoom Vanish" to """{"anim_name":"Zoom Vanish","phase":"out","duration_ms":380,"easing":"ease_in","alpha_from":1.0,"alpha_to":0.0,"scale_from":1.0,"scale_to":2.1,"rotation_from":0,"rotation_to":12}"""
+    )
+
+    fun parseCustomAnimSpec(rawInput: String): Result<CustomTextAnimSpec> {
+        if (rawInput.isBlank()) return Result.failure(IllegalArgumentException("Empty animation JSON"))
+        specCache[rawInput]?.let { return Result.success(it) }
+        return try {
+            val cleaned = TextStyleAiJsonEngine.extractJsonBlock(rawInput)
+            val root = jsonCodec.parseToJsonElement(cleaned).jsonObject
+            val obj = (root["animation"] as? JsonObject) ?: (root["text_animation"] as? JsonObject) ?: root
+
+            fun str(vararg keys: String): String? {
+                for (k in keys) {
+                    val p = obj[k] as? JsonPrimitive ?: continue
+                    val s = p.content.trim()
+                    if (s.isNotEmpty() && !s.equals("null", true)) return s
+                }
+                return null
+            }
+
+            fun flt(vararg keys: String): Float? {
+                for (k in keys) {
+                    val p = obj[k] as? JsonPrimitive ?: continue
+                    p.floatOrNull?.let { return it }
+                    p.content.trim().toFloatOrNull()?.let { return it }
+                }
+                return null
+            }
+
+            fun bl(vararg keys: String): Boolean? {
+                for (k in keys) {
+                    val p = obj[k] as? JsonPrimitive ?: continue
+                    p.booleanOrNull?.let { return it }
+                    val c = p.content.trim().lowercase()
+                    if (c == "true" || c == "1") return true
+                    if (c == "false" || c == "0") return false
+                }
+                return null
+            }
+
+            val phaseRaw = (str("phase", "type", "direction") ?: "in").lowercase()
+            val phase = if (phaseRaw == "out" || phaseRaw == "exit") "out" else "in"
+            val spec = CustomTextAnimSpec(
+                name = str("anim_name", "animName", "name", "title") ?: "AI Motion",
+                phase = phase,
+                durationMs = (flt("duration_ms", "durationMs")?.toLong()
+                    ?: (flt("duration_sec", "durationSec")?.times(1000f)?.toLong())
+                    ?: 450L).coerceIn(120L, 2500L),
+                easing = (str("easing", "curve") ?: "ease_out").lowercase(),
+                alphaFrom = (flt("alpha_from", "alphaFrom", "opacity_from") ?: if (phase == "in") 0f else 1f).coerceIn(0f, 1f),
+                alphaTo = (flt("alpha_to", "alphaTo", "opacity_to") ?: if (phase == "in") 1f else 0f).coerceIn(0f, 1f),
+                scaleFrom = (flt("scale_from", "scaleFrom") ?: if (phase == "in") 0.55f else 1f).coerceIn(0.1f, 3.5f),
+                scaleTo = (flt("scale_to", "scaleTo") ?: if (phase == "in") 1f else 0.55f).coerceIn(0.1f, 3.5f),
+                offsetXFrom = (flt("offset_x_from", "offsetXFrom", "x_from") ?: 0f).coerceIn(-0.8f, 0.8f),
+                offsetXTo = (flt("offset_x_to", "offsetXTo", "x_to") ?: 0f).coerceIn(-0.8f, 0.8f),
+                offsetYFrom = (flt("offset_y_from", "offsetYFrom", "y_from") ?: 0f).coerceIn(-0.8f, 0.8f),
+                offsetYTo = (flt("offset_y_to", "offsetYTo", "y_to") ?: 0f).coerceIn(-0.8f, 0.8f),
+                rotationFrom = (flt("rotation_from", "rotationFrom", "rot_from") ?: 0f).coerceIn(-360f, 360f),
+                rotationTo = (flt("rotation_to", "rotationTo", "rot_to") ?: 0f).coerceIn(-360f, 360f),
+                typewriter = bl("typewriter", "char_reveal") ?: false,
+                shakeAmp = (flt("shake_amp", "shakeAmp", "shake") ?: 0f).coerceIn(0f, 0.08f),
+                pulseAmp = (flt("pulse_amp", "pulseAmp", "pulse") ?: 0f).coerceIn(0f, 0.45f),
+                waveFreq = (flt("wave_freq", "waveFreq", "wave") ?: 0f).coerceIn(0f, 8f)
+            )
+            if (specCache.size > 48) specCache.clear()
+            specCache[rawInput] = spec
+            Result.success(spec)
+        } catch (e: Throwable) {
+            Result.failure(IllegalArgumentException("Invalid Animation JSON: ${e.message ?: "check braces"}"))
+        }
+    }
+
+    fun applyEasing(tRaw: Float, easing: String): Float {
+        val t = tRaw.coerceIn(0f, 1f)
+        return when (easing) {
+            "linear" -> t
+            "ease_in" -> t * t * t
+            "ease_in_out" -> if (t < 0.5f) 4f * t * t * t else 1f - (-2f * t + 2f) * (-2f * t + 2f) * (-2f * t + 2f) / 2f
+            "overshoot" -> {
+                val c1 = 1.70158f
+                val c3 = c1 + 1f
+                val u = t - 1f
+                1f + c3 * u * u * u + c1 * u * u
+            }
+            "elastic" -> {
+                if (t <= 0f || t >= 1f) t else {
+                    val p = 0.35f
+                    (Math.pow(2.0, (-10.0 * t)) * kotlin.math.sin((t - p / 4.0) * (2.0 * kotlin.math.PI) / p) + 1.0).toFloat()
+                }
+            }
+            "bounce" -> {
+                val n1 = 7.5625f
+                val d1 = 2.75f
+                when {
+                    t < 1f / d1 -> n1 * t * t
+                    t < 2f / d1 -> { val u = t - 1.5f / d1; n1 * u * u + 0.75f }
+                    t < 2.5f / d1 -> { val u = t - 2.25f / d1; n1 * u * u + 0.9375f }
+                    else -> { val u = t - 2.625f / d1; n1 * u * u + 0.984375f }
+                }
+            }
+            else -> 1f - (1f - t) * (1f - t) * (1f - t) // ease_out
+        }
+    }
+
+    fun loadSavedAnimPresets(context: Context): List<SavedTextAnimPreset> {
+        return try {
+            val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_PRESETS, null) ?: return emptyList()
+            jsonCodec.decodeFromString<List<SavedTextAnimPreset>>(raw)
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    fun saveAnimPreset(context: Context, preset: SavedTextAnimPreset): List<SavedTextAnimPreset> {
+        val existing = loadSavedAnimPresets(context).filterNot { it.id == preset.id }
+        val updated = (listOf(preset) + existing).take(30)
+        persist(context, updated)
+        return updated
+    }
+
+    fun deleteAnimPreset(context: Context, presetId: String): List<SavedTextAnimPreset> {
+        val updated = loadSavedAnimPresets(context).filterNot { it.id == presetId }
+        persist(context, updated)
+        return updated
+    }
+
+    private fun persist(context: Context, list: List<SavedTextAnimPreset>) {
+        try {
+            val encoded = jsonCodec.encodeToString(list)
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_PRESETS, encoded)
+                .apply()
+        } catch (_: Throwable) {}
+    }
+}

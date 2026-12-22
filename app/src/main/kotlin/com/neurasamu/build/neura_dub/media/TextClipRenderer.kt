@@ -208,7 +208,7 @@ object TextClipRenderer {
 
         canvas.save()
         canvas.translate(cx, cy)
-        canvas.rotate(clip.rotationDeg)
+        canvas.rotate(clip.rotationDeg + eval.rotationDeltaDeg)
         canvas.scale(eval.scale, eval.scale)
 
         // 1. Optional Label Background Pill / Box
