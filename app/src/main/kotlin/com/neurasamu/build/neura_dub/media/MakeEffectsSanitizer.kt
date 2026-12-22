@@ -354,7 +354,11 @@ object MakeEffectsSanitizer {
                 hasCameraZoom = o.floatAny("zoom", "scale") != null,
                 cameraZoom = (o.floatAny("zoom", "scale") ?: 1.0f).coerceIn(0.1f, 5.0f),
                 hasCameraRotation = o.floatAny("rotation_deg", "rotation", "rotate", "angle") != null,
-                cameraRotationDeg = (o.floatAny("rotation_deg", "rotation", "rotate", "angle") ?: 0f).coerceIn(-180f, 180f)
+                cameraRotationDeg = (o.floatAny("rotation_deg", "rotation", "rotate", "angle") ?: 0f).coerceIn(-180f, 180f),
+                hasCameraFlipX = o.boolAny("flip_x", "flipX", "flip_horizontal", "flipHorizontal", "mirror_x") != null,
+                cameraFlipX = o.boolAny("flip_x", "flipX", "flip_horizontal", "flipHorizontal", "mirror_x") ?: false,
+                hasCameraFlipY = o.boolAny("flip_y", "flipY", "flip_vertical", "flipVertical", "mirror_y") != null,
+                cameraFlipY = o.boolAny("flip_y", "flipY", "flip_vertical", "flipVertical", "mirror_y") ?: false
             )
         }
 
@@ -723,28 +727,65 @@ object MakeEffectsSanitizer {
             )
         }
 
-        // 6D. AI Subject Cutout + Silhouette -> Reveal Layers
+        // 6D. AI Subject Cutout + Silhouette -> Keyframed Motion Reveal Layers
         val cutoutReveals = mutableListOf<EffectsCutoutRevealItem>()
         root.arrAny("cutout_reveals", "cutouts", "subject_cutouts", "cutoutReveals")?.forEachIndexed { idx, el ->
             val o = el as? JsonObject ?: return@forEachIndexed
             val startMs = (o.longAny("start_ms", "time_ms", "startMs") ?: 0L).coerceIn(0L, 3_600_000L)
-            val durMs = (o.longAny("duration_ms", "durationMs") ?: 2200L).coerceIn(400L, 30_000L)
+            val durMs = (o.longAny("duration_ms", "durationMs") ?: 2200L).coerceIn(150L, 60_000L)
             val frameMs = (o.longAny("frame_ms", "source_ms", "frameMs") ?: startMs).coerceIn(0L, 3_600_000L)
             val silMs = (o.longAny("silhouette_ms", "silhouette_duration_ms", "silhouetteDurationMs") ?: 800L)
                 .coerceIn(0L, durMs)
+            val cIdx = (o.intAny("clip_index", "clipIndex") ?: 0).coerceIn(0, 64)
+            val cutId = o.strAny("id")?.take(48)?.ifBlank { null } ?: "cutout_${cIdx}_${startMs}_$idx"
+            val fromX = (o.floatAny("from_x", "start_x", "offset_x", "x") ?: 0f).coerceIn(-1.2f, 1.2f)
+            val fromY = (o.floatAny("from_y", "start_y", "offset_y", "y") ?: 0.04f).coerceIn(-1.2f, 1.2f)
+            val rawToX = o.floatAny("to_x", "end_x", "end_offset_x")
+            val rawToY = o.floatAny("to_y", "end_y", "end_offset_y")
+            val hasEnd = rawToX != null || rawToY != null
+            val toX = (rawToX ?: fromX).coerceIn(-1.2f, 1.2f)
+            val toY = (rawToY ?: fromY).coerceIn(-1.2f, 1.2f)
+            val rotStart = (o.floatAny("start_rotation", "rotation_from", "start_rotation_deg", "rotation", "rotation_deg") ?: 0f).coerceIn(-360f, 360f)
+            val rotEnd = (o.floatAny("end_rotation", "rotation_to", "end_rotation_deg") ?: rotStart).coerceIn(-360f, 360f)
+            val opStartRaw = o.floatAny("start_opacity", "opacity_from", "opacity") ?: 1f
+            val opEndRaw = o.floatAny("end_opacity", "opacity_to") ?: opStartRaw
+            val opStart = if (opStartRaw > 1.5f) (opStartRaw / 100f).coerceIn(0f, 1f) else opStartRaw.coerceIn(0f, 1f)
+            val opEnd = if (opEndRaw > 1.5f) (opEndRaw / 100f).coerceIn(0f, 1f) else opEndRaw.coerceIn(0f, 1f)
+            val cutEase = normalizeToken(o.strAny("easing", "curve") ?: "ease_in_out")
+                .let { if (it in VALID_EASINGS) it else "ease_in_out" }
+            val cutBezier = o.arrAny("cubic_bezier", "cubicBezier", "bezier")
+                ?.mapNotNull { (it as? JsonPrimitive)?.content?.toFloatOrNull() }
+                ?.take(4)
+                ?.takeIf { it.size == 4 }
+                ?: emptyList()
+            val shAlpha = normUnsigned(o.floatAny("drop_shadow", "shadow_alpha", "drop_shadow_alpha"))
+            val shOffY = (o.floatAny("drop_shadow_offset_y", "shadow_offset_y") ?: 0.025f).coerceIn(-0.15f, 0.15f)
+            val mbStr = normUnsigned(o.floatAny("motion_blur", "motion_blur_strength"))
             cutoutReveals += EffectsCutoutRevealItem(
-                id = "cutout_$idx",
+                id = cutId,
                 startMs = startMs,
                 durationMs = durMs,
                 frameMs = frameMs,
-                clipIndex = (o.intAny("clip_index", "clipIndex") ?: 0).coerceIn(0, 16),
+                clipIndex = cIdx,
                 silhouetteDurationMs = silMs,
                 silhouetteColorHex = parseColorHex(o.strAny("silhouette_color")) ?: 0xFF08080A,
                 revealStyle = normalizeToken(o.strAny("reveal_style", "reveal") ?: "stretch_blur"),
-                startScale = (o.floatAny("start_scale", "scale_from") ?: 0.92f).coerceIn(0.5f, 2.2f),
-                endScale = (o.floatAny("end_scale", "scale_to") ?: 1.28f).coerceIn(0.6f, 2.6f),
-                offsetX = (o.floatAny("offset_x", "x") ?: 0f).coerceIn(-0.45f, 0.45f),
-                offsetY = (o.floatAny("offset_y", "y") ?: 0.04f).coerceIn(-0.45f, 0.45f),
+                startScale = (o.floatAny("start_scale", "scale_from", "scale") ?: 0.92f).coerceIn(0.2f, 3.0f),
+                endScale = (o.floatAny("end_scale", "scale_to") ?: (o.floatAny("start_scale", "scale_from", "scale") ?: 1.28f)).coerceIn(0.2f, 3.5f),
+                offsetX = fromX,
+                offsetY = fromY,
+                hasEndOffset = hasEnd,
+                endOffsetX = toX,
+                endOffsetY = toY,
+                startRotationDeg = rotStart,
+                endRotationDeg = rotEnd,
+                startOpacity = opStart,
+                endOpacity = opEnd,
+                easing = cutEase,
+                cubicBezier = cutBezier,
+                dropShadowAlpha = shAlpha,
+                dropShadowOffsetY = shOffY,
+                motionBlurStrength = mbStr,
                 bgBlur = normUnsigned(o.floatAny("bg_blur", "background_blur")),
                 glowColorHex = parseColorHex(o.strAny("glow_color")) ?: 0x00FFFFFF
             )
@@ -960,6 +1001,49 @@ object MakeEffectsSanitizer {
             val rawType = normalizeToken(o.strAny("type", "overlay", "asset", "name") ?: return@forEach)
             val mappedType = resolveOverlayType(rawType)
             if (mappedType == null) {
+                // Smart Auto-Routing: if AI placed a visual_effects or motion_graphics token inside overlay_layers, route cleanly instead of dropping!
+                val stR = (o.longAny("start_ms", "startMs", "at_ms") ?: 0L).coerceIn(0L, 3_600_000L)
+                val endR = o.longAny("end_ms", "endMs")
+                val durR = (o.longAny("duration_ms", "durationMs") ?: if (endR != null) (endR - stR) else 2_000L)
+                    .coerceIn(100L, 600_000L)
+                val rawOpR = o.floatAny("opacity", "alpha", "intensity") ?: 0.70f
+                val int100 = if (rawOpR > 1.5f) rawOpR.coerceIn(5f, 100f) else (rawOpR * 100f).coerceIn(5f, 100f)
+                val colR = parseColorHex(o.strAny("color", "color_hex", "colorHex")) ?: 0xFFFFFFFF
+                val syncR = (o.boolAny("sync_to_beats", "syncToBeats") ?: false) ||
+                    normalizeToken(o.strAny("sync_to", "syncTo") ?: "") in setOf("audio_beats", "beats")
+                val routedMg = resolveMotionGraphic(rawType)
+                if (routedMg != null) {
+                    motionGraphics += EffectsMotionGraphicItem(
+                        type = routedMg,
+                        startMs = stR,
+                        durationMs = durR,
+                        syncToBeats = syncR,
+                        x = (o.floatAny("x", "pos_x") ?: 0.5f).coerceIn(0f, 1f),
+                        y = (o.floatAny("y", "pos_y") ?: 0.5f).coerceIn(0f, 1f),
+                        sizeFrac = (o.floatAny("size", "scale") ?: 0.48f).coerceIn(0.12f, 1.5f),
+                        intensity = (int100 / 100f).coerceIn(0.1f, 1f),
+                        colorHex = colR
+                    )
+                    warnings += "Auto-routed overlay '$rawType' -> motion_graphics.$routedMg."
+                    return@forEach
+                }
+                val routedFx = resolveVisualEffect(rawType)
+                if (routedFx != null) {
+                    val fxIdR = o.strAny("id")?.take(48)?.ifBlank { null } ?: "fx_ov_${visualFx.size}"
+                    visualFx += EffectsVisualItem(
+                        id = fxIdR,
+                        type = routedFx,
+                        startMs = stR,
+                        durationMs = durR,
+                        intensity = int100,
+                        speed = (o.floatAny("speed") ?: 1.0f).coerceIn(0.2f, 4.0f),
+                        colorHex = colR,
+                        syncToBeats = syncR,
+                        clipIndex = (o.intAny("clip_index", "clipIndex") ?: -1).coerceIn(-1, 64)
+                    )
+                    warnings += "Auto-routed overlay '$rawType' -> visual_effects.$routedFx."
+                    return@forEach
+                }
                 warnings += "Skipped unsupported overlay_layer type: $rawType"
                 return@forEach
             }
@@ -1153,6 +1237,13 @@ object MakeEffectsSanitizer {
             speedRamps.any { it.speed < 0.92f } ||
             audioFx.slowedReverb
 
+        fun <T> capWithWarning(list: List<T>, limit: Int, label: String): List<T> {
+            if (list.size > limit) {
+                warnings += "Capped $label from ${list.size} to $limit (${list.size - limit} dropped)."
+            }
+            return list.take(limit)
+        }
+
         val spec = MakeEffectsSpec(
             schemaVersion = schemaVer,
             mode = applyMode,
@@ -1161,30 +1252,30 @@ object MakeEffectsSanitizer {
             name = name,
             smoothSlowMo = autoSmoothSlowMo,
             canvasOps = canvasOps,
-            timelineOps = timelineOps.take(64),
-            audioOps = audioOps.take(64),
-            cuts = cuts.take(32),
-            speedRamps = speedRamps.sortedBy { it.timeMs }.take(24),
-            freezeFrames = freezeFrames.sortedBy { it.timestampMs }.take(12),
+            timelineOps = capWithWarning(timelineOps, 128, "timeline_ops"),
+            audioOps = capWithWarning(audioOps, 128, "audio_ops"),
+            cuts = capWithWarning(cuts, 64, "cuts"),
+            speedRamps = capWithWarning(speedRamps.sortedBy { it.timeMs }, 64, "speed_ramps"),
+            freezeFrames = capWithWarning(freezeFrames.sortedBy { it.timestampMs }, 24, "freeze_frames"),
             reverse = reverseFlag,
-            cameraKeyframes = keyframes.sortedBy { it.timeMs }.take(48),
-            comboAnimations = comboAnims.take(24),
-            visualEffects = visualFx.take(48),
-            transitions = transitions.sortedBy { it.atMs }.take(24),
+            cameraKeyframes = capWithWarning(keyframes.sortedBy { it.timeMs }, 250, "camera_keyframes"),
+            comboAnimations = capWithWarning(comboAnims, 64, "combo_animations"),
+            visualEffects = capWithWarning(visualFx, 96, "visual_effects"),
+            transitions = capWithWarning(transitions.sortedBy { it.atMs }, 64, "transitions"),
             colorGrade = colorGrade,
-            adjustmentLayers = adjustmentLayers.take(32),
+            adjustmentLayers = capWithWarning(adjustmentLayers, 64, "adjustment_layers"),
             beatSync = beatSync,
             subjectFx = subjectFx,
-            subjectFxLayers = subjectFxLayers.take(24),
-            collageLayers = collageLayers.take(12),
-            cutoutReveals = cutoutReveals.take(6),
-            motionGraphics = motionGraphics.take(24),
-            overlayLayers = overlayLayers.take(24),
-            sfxLayers = sfxLayers.take(64),
-            maskLayers = maskLayers.take(16),
-            audioAutomations = audioAutomations.take(16),
-            kineticTexts = kineticTexts.take(120),
-            pipKeyframes = pipKeyframes.take(16),
+            subjectFxLayers = capWithWarning(subjectFxLayers, 48, "subject_fx_layers"),
+            collageLayers = capWithWarning(collageLayers, 24, "collage_layers"),
+            cutoutReveals = capWithWarning(cutoutReveals, 24, "cutout_reveals"),
+            motionGraphics = capWithWarning(motionGraphics, 48, "motion_graphics"),
+            overlayLayers = capWithWarning(overlayLayers, 48, "overlay_layers"),
+            sfxLayers = capWithWarning(sfxLayers, 128, "sfx_layers"),
+            maskLayers = capWithWarning(maskLayers, 32, "mask_layers"),
+            audioAutomations = capWithWarning(audioAutomations, 32, "audio_automation"),
+            kineticTexts = capWithWarning(kineticTexts, 160, "kinetic_texts"),
+            pipKeyframes = capWithWarning(pipKeyframes, 32, "pip_keyframes"),
             audioFx = audioFx
         )
 
@@ -1371,7 +1462,7 @@ object MakeEffectsSanitizer {
             raw in setOf("set_order", "clip_order", "sequence_clips", "resequence_clips", "reorder_sequence", "arrange_clips") -> "set_clip_order"
             raw in setOf("reorder", "move_clip", "swap_clips") -> "reorder_clips"
             raw in setOf("chroma_key", "chroma", "green_screen", "remove_green_screen", "set_chroma_key", "key_color") -> "set_clip_chroma_key"
-            raw in setOf("camera", "set_camera", "clip_camera", "camera_transform", "set_clip_transform") -> "set_clip_camera"
+            raw in setOf("camera", "set_camera", "clip_camera", "camera_transform", "set_clip_transform", "flip_clip", "mirror_clip") -> "set_clip_camera"
             raw in setOf("speed", "clip_speed", "set_speed") -> "set_clip_speed"
             raw in setOf("reverse", "reverse_video", "invert_clip", "play_backwards") -> "reverse_clip"
             raw in setOf("transition", "clip_transition", "set_transition") -> "set_clip_transition"

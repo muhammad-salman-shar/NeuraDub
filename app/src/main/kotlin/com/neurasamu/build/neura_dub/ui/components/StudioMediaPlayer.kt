@@ -907,7 +907,9 @@ fun StudioVideoSurfacePlayer(
                 }
                 val finalScaleX = (fillScaleX * userZoom * fxEval.scale * stabEval.scale) / cropW
                 val finalScaleY = (fillScaleY * userZoom * fxEval.scale * stabEval.scale) / cropH
-                val flipSign = if (editState.flipHorizontal && !isCropToolActive) -1f else 1f
+                val effFlipX = editState.flipHorizontal xor (!isCropToolActive && activeClip.flipX)
+                val effFlipY = !isCropToolActive && activeClip.flipY
+                val flipSign = if (effFlipX && !isCropToolActive) -1f else 1f
                 val cropShiftPxX = -cropCenterOffsetX * boxWpx * finalScaleX * flipSign
                 val cropShiftPxY = -cropCenterOffsetY * boxHpx * finalScaleY
                 val basePanX = if (isCropToolActive) 0f else (activeClip.canvasPanX + fxEval.panX + stabEval.panX).coerceIn(-1.8f, 1.8f) * boxWpx
@@ -915,8 +917,8 @@ fun StudioVideoSurfacePlayer(
                 val transX = basePanX + cropShiftPxX
                 val transY = basePanY + cropShiftPxY
 
-                scaleX = finalScaleX * (if (editState.flipHorizontal) -1f else 1f)
-                scaleY = finalScaleY
+                scaleX = finalScaleX * (if (effFlipX) -1f else 1f)
+                scaleY = finalScaleY * (if (effFlipY) -1f else 1f)
                 translationX = transX
                 translationY = transY
                 rotationZ = editState.rotationDeg.toFloat() + (if (isCropToolActive) 0f else activeClip.canvasRotationDeg) + fxEval.rotationDeg + stabEval.rotDeg

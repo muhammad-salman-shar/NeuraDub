@@ -2523,7 +2523,8 @@ object StudioExportEngine {
 
         fun updateSourceAspectRatio(newRatio: Float, clip: VideoClipItem? = null) {
             currentClip = clip
-            val flipX = if (state.flipHorizontal) -1f else 1f
+            val flipX = if (state.flipHorizontal xor (clip?.flipX == true)) -1f else 1f
+            val flipY = if (clip?.flipY == true) -1f else 1f
             val rot = ((state.rotationDeg % 360) + 360) % 360
             val outRatio = (width.toFloat() / height.coerceAtLeast(1).toFloat()).coerceIn(0.1f, 4.0f)
             val safeVidRatio = newRatio.coerceIn(0.1f, 4.0f)
@@ -2562,7 +2563,7 @@ object StudioExportEngine {
 
             fun tPos(rawX: Float, rawY: Float): Pair<Float, Float> {
                 val lx = (rawX * flipX * sx) * outRatio
-                val ly = (rawY * sy)
+                val ly = (rawY * flipY * sy)
                 val rx = (lx * cosR + ly * sinR) / outRatio
                 val ry = (-lx * sinR + ly * cosR)
                 return Pair(rx + tx, ry + ty)

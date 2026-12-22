@@ -1584,9 +1584,36 @@ fun EditorScreen(
             var liveBeatSummary by remember(project.id, project.editState.audioClips.size, project.editState.videoClips.size) {
                 mutableStateOf("")
             }
+            var liveDetectedBeatsMs by remember(project.id, project.editState.audioClips.size) {
+                mutableStateOf<List<Long>>(emptyList())
+            }
+            var liveStrongBeatsMs by remember(project.id, project.editState.audioClips.size) {
+                mutableStateOf<List<Long>>(emptyList())
+            }
             val totalForBeats = project.effectiveVideoClips().sumOf { it.visibleDurationMs() }
                 .coerceAtLeast(project.durationMs.coerceAtLeast(1000L))
             LaunchedEffect(project.id, totalForBeats, project.editState.audioClips.size) {
+                if (project.editState.audioClips.isNotEmpty()) {
+                    val bAll = com.neurasamu.build.neura_dub.audio.AudioBeatDetector.detectBeatsMs(
+                        context = context,
+                        project = project,
+                        totalDurationMs = totalForBeats,
+                        threshold = 0.60f,
+                        minGapMs = 280L
+                    )
+                    val bStrong = com.neurasamu.build.neura_dub.audio.AudioBeatDetector.detectBeatsMs(
+                        context = context,
+                        project = project,
+                        totalDurationMs = totalForBeats,
+                        threshold = 0.78f,
+                        minGapMs = 700L
+                    )
+                    liveDetectedBeatsMs = bAll
+                    liveStrongBeatsMs = bStrong
+                } else {
+                    liveDetectedBeatsMs = emptyList()
+                    liveStrongBeatsMs = emptyList()
+                }
                 liveBeatSummary = com.neurasamu.build.neura_dub.audio.AudioBeatDetector.buildBeatPromptSummary(
                     context = context,
                     project = project,
@@ -1659,7 +1686,9 @@ fun EditorScreen(
                     currentTimeMs = currentTimeMsState.value,
                     scopes = setOf("all"),
                     lastStatus = effectsApplyState.statusLine,
-                    lastWarnings = effectsApplyState.warnings
+                    lastWarnings = effectsApplyState.warnings,
+                    detectedBeatsMs = liveDetectedBeatsMs,
+                    strongBeatsMs = liveStrongBeatsMs
                 ),
                 onRunInspectQuery = { rawQuery ->
                     AiProjectInspector.tryExecuteInspectQuery(
@@ -1667,7 +1696,9 @@ fun EditorScreen(
                         project = project,
                         currentTimeMs = currentTimeMsState.value,
                         lastStatus = effectsApplyState.statusLine,
-                        lastWarnings = effectsApplyState.warnings
+                        lastWarnings = effectsApplyState.warnings,
+                        detectedBeatsMs = liveDetectedBeatsMs,
+                        strongBeatsMs = liveStrongBeatsMs
                     )
                 },
                 initialJsonCode = project.editState.activeEffectsJson,

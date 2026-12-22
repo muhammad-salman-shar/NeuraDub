@@ -100,7 +100,9 @@ object StudioContractRegistry {
   * `{ "op": "set_clip_order", "order": [2, 0, 1] }` (or `reorder_clips` with `"order"`) rearranges multiple clips into ANY exact sequence in one step!
   * `{ "op": "set_clip_chroma_key", "clip_index": 0, "enabled": true, "color": "#00FF00", "strength": 0.36, "feather": 0.22, "shadow": 0.35, "spill": 0.55 }` enables/tunes real-time YCbCr Chroma Key on any clip (use `clip_index: -1` for all clips).
 - Dedicated Camera Tool Control inside `timeline_ops` AND `camera_keyframes`:
-  * Static/per-clip camera: `{ "op": "set_clip_camera", "clip_index": 0, "pan_x": 0.15, "pan_y": -0.10, "zoom": 1.35, "rotation_deg": -15.0 }` (use `clip_index: -1` for all clips; zoom `0.1..5.0`, rotation `-180..180`).
+  * Static/per-clip camera + per-clip flip: `{ "op": "set_clip_camera", "clip_index": 0, "pan_x": 0.15, "pan_y": -0.10, "zoom": 1.35, "rotation_deg": -15.0, "flip_x": true, "flip_y": false }` (use `clip_index: -1` for all clips; zoom `0.1..5.0`, rotation `-180..180`).
+- Keyframed Cutout Motion (`cutout_reveals`, up to 24 per pass, unique `"id"` preserved across merges):
+  * Supports smooth glide motion: `from_x`/`from_y` -> `to_x`/`to_y`, `start_rotation` -> `end_rotation`, `start_opacity` -> `end_opacity`, `easing` + `cubic_bezier: [x1,y1,x2,y2]`, `drop_shadow: 0..1`, `motion_blur: 0..1`.
   * Animated camera: use `camera_keyframes` with `scale`, `pan_x`, `pan_y`, `rotation`, `tilt`, and custom `cubic_bezier`.
 - LIVE PROJECT & TOOL STATUS INSPECTOR QUERY:
   * Whenever you need to inspect current timeline clips, camera values, active layers, or available tools before editing, output ONLY: `{"inspect": ["all"]}` (or specific scopes: `["timeline", "camera", "tools", "effects", "audio", "text", "pip"]`).

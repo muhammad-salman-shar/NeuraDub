@@ -1,5 +1,6 @@
 package com.neurasamu.build.neura_dub.media
 
+import com.neurasamu.build.neura_dub.media.contract.StudioContractRegistry
 import com.neurasamu.build.neura_dub.model.StudioProject
 import com.neurasamu.build.neura_dub.model.VideoTool
 import kotlinx.serialization.json.Json
@@ -11,22 +12,49 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.util.Locale
 
+/**
+ * Live AI Project & Tool Status Inspector (Build 11A Supercharged).
+ * Exposes exact timeline state, per-clip camera & flips, camera_keyframes (with tilt & cubic_bezier),
+ * active layer IDs + collage/motion_graphics counts, smart-filtered audio beats_ms / strong_beats_ms,
+ * and engine capabilities/limits so AI never guesses unsupported types or hits silent caps.
+ */
 object AiProjectInspector {
 
-    private val prettyJson = Json { prettyPrint = true; encodeDefaults = true }
+    private val prettyJson = Json {
+        prettyPrint = true
+        encodeDefaults = true
+    }
+
+    private val SUPPORTED_VISUAL_FX = listOf(
+        "shake", "rotational_shake", "flash", "strobe", "defocus", "blur_in", "blur_out",
+        "invert_flash", "ghost_echo", "stretch_reveal", "crt_bars", "toon_shade",
+        "motion_blur", "radial_blur", "rgb_split", "glitch", "bloom", "lens_flare",
+        "vhs", "ripple", "embers", "dust", "rain", "snow", "halftone", "starfield", "red_light_leak",
+        "subject_neon_outline", "subject_aura_glow", "subject_clone_echo",
+        "subject_electric_rim", "subject_spotlight_pop", "subject_holo_scan"
+    )
+
+    private val SUPPORTED_MOTION_GRAPHICS = listOf(
+        "dashed_ring", "light_ribbon", "shockwave_ring", "viewfinder_frame", "glow_rays"
+    )
 
     fun tryExecuteInspectQuery(
         rawInput: String,
         project: StudioProject,
         currentTimeMs: Long,
         lastStatus: String = "",
-        lastWarnings: List<String> = emptyList()
+        lastWarnings: List<String> = emptyList(),
+        detectedBeatsMs: List<Long> = emptyList(),
+        strongBeatsMs: List<Long> = emptyList()
     ): String? {
         val cleaned = rawInput.trim()
-            .removePrefix("```json").removePrefix("```")
-            .removeSuffix("```").trim()
+            .removePrefix("```json")
+            .removePrefix("```")
+            .removeSuffix("```")
+            .trim()
         if (!cleaned.startsWith("{")) return null
         val root = runCatching { Json.parseToJsonElement(cleaned) as? JsonObject }.getOrNull() ?: return null
+
         val hasInspectKey = root.containsKey("inspect") ||
             (root["action"] as? JsonPrimitive)?.content?.equals("inspect", ignoreCase = true) == true ||
             (root["query"] as? JsonPrimitive)?.content?.equals("status", ignoreCase = true) == true
@@ -41,7 +69,16 @@ object AiProjectInspector {
             else -> scopes += "all"
         }
         if (scopes.isEmpty()) scopes += "all"
-        return buildStatusJson(project, currentTimeMs, scopes, lastStatus, lastWarnings)
+
+        return buildStatusJson(
+            project = project,
+            currentTimeMs = currentTimeMs,
+            scopes = scopes,
+            lastStatus = lastStatus,
+            lastWarnings = lastWarnings,
+            detectedBeatsMs = detectedBeatsMs,
+            strongBeatsMs = strongBeatsMs
+        )
     }
 
     fun buildStatusJson(
@@ -49,14 +86,17 @@ object AiProjectInspector {
         currentTimeMs: Long,
         scopes: Set<String> = setOf("all"),
         lastStatus: String = "",
-        lastWarnings: List<String> = emptyList()
+        lastWarnings: List<String> = emptyList(),
+        detectedBeatsMs: List<Long> = emptyList(),
+        strongBeatsMs: List<Long> = emptyList()
     ): String {
         val all = "all" in scopes || scopes.isEmpty()
         val state = project.editState
         val clips = project.effectiveVideoClips()
         val plan = state.activeEffectsPlan
         val totalVideoDurMs = clips.sumOf { it.visibleDurationMs() }
-        val effectiveDurMs = maxOf(totalVideoDurMs, project.durationMs, 1000L)
+        val totalAudioEndMs = state.audioClips.maxOfOrNull { it.endMs() } ?: 0L
+        val effectiveDurMs = maxOf(totalVideoDurMs, totalAudioEndMs, project.durationMs, 1000L)
 
         val root = buildJsonObject {
             put("engine", "NeuraDub-v4")
@@ -66,20 +106,32 @@ object AiProjectInspector {
             if (lastWarnings.isNotEmpty()) {
                 put("last_warnings", buildJsonArray { lastWarnings.forEach { add(JsonPrimitive(it)) } })
             }
-            if (all || "canvas" in scopes) {
+
+            if (all || "canvas" in scopes || "camera" in scopes || "timeline" in scopes) {
                 put("canvas", buildJsonObject {
                     put("aspect_ratio", state.aspectRatio)
                     put("fit_mode", state.canvasFitMode)
+                    put("bg_mode", state.canvasBgMode)
                     put("rotation_deg", state.rotationDeg)
                     put("flip_horizontal", state.flipHorizontal)
+                    if (state.hasActiveCrop()) {
+                        put("crop", buildJsonObject {
+                            put("left", round2(state.cropLeft))
+                            put("top", round2(state.cropTop))
+                            put("right", round2(state.cropRight))
+                            put("bottom", round2(state.cropBottom))
+                        })
+                    }
                 })
             }
+
             if (all || "timeline" in scopes || "clips" in scopes || "camera" in scopes) {
                 var cursorMs = 0L
                 put("clips", buildJsonArray {
                     clips.forEachIndexed { idx, c ->
                         val visDur = c.visibleDurationMs()
-                        val st = cursorMs; cursorMs += visDur
+                        val st = cursorMs
+                        cursorMs += visDur
                         add(buildJsonObject {
                             put("index", idx)
                             put("type", if (c.isPhoto) "photo" else "video")
@@ -89,18 +141,34 @@ object AiProjectInspector {
                             put("speed", round2(c.speed))
                             if (c.isReversed) put("reversed", true)
                             if (c.isMuted) put("muted", true)
+                            if (c.transitionOutType != "none") {
+                                put("transition_out", "${c.transitionOutType} (${c.transitionOutDurationMs}ms)")
+                            }
                             put("camera", buildJsonObject {
                                 put("pan_x", round2(c.canvasPanX))
                                 put("pan_y", round2(c.canvasPanY))
                                 put("zoom", round2(c.canvasZoom))
                                 put("rotation_deg", round1(c.canvasRotationDeg))
+                                if (c.flipX) put("flip_x", true)
+                                if (c.flipY) put("flip_y", true)
                             })
+                            if (c.chromaKeyEnabled) {
+                                put("chroma_key", buildJsonObject {
+                                    put("enabled", true)
+                                    put("color", String.format(Locale.US, "#%06X", c.chromaKeyColorHex and 0xFFFFFFL))
+                                    put("strength", round2(c.chromaKeyStrength))
+                                    put("feather", round2(c.chromaKeyFeather))
+                                    put("spill", round2(c.chromaKeySpill))
+                                })
+                            }
                         })
                     }
                 })
             }
+
             if (all || "camera" in scopes) {
                 val kfs = plan?.cameraKeyframes.orEmpty()
+                put("camera_keyframes_count", kfs.size)
                 put("camera_keyframes", buildJsonArray {
                     kfs.forEach { k ->
                         add(buildJsonObject {
@@ -110,35 +178,99 @@ object AiProjectInspector {
                             put("pan_x", round2(k.panX))
                             put("pan_y", round2(k.panY))
                             put("rotation", round1(k.rotationDeg))
+                            if (kotlin.math.abs(k.tiltDeg) > 0.05f) put("tilt", round1(k.tiltDeg))
                             put("easing", k.easing)
+                            if (k.cubicBezier.size == 4) {
+                                put("cubic_bezier", buildJsonArray {
+                                    k.cubicBezier.forEach { b -> add(JsonPrimitive(round2(b))) }
+                                })
+                            }
                         })
                     }
                 })
             }
+
             if (all || "effects" in scopes || "layers" in scopes) {
+                val vfx = plan?.visualEffects.orEmpty()
+                val combos = plan?.comboAnimations.orEmpty()
+                val adjs = plan?.adjustmentLayers.orEmpty()
+                val ovs = plan?.overlayLayers.orEmpty()
+                val masks = plan?.maskLayers.orEmpty()
+                val cuts = plan?.cutoutReveals.orEmpty()
+                val cols = plan?.collageLayers.orEmpty()
+                val mgs = plan?.motionGraphics.orEmpty()
                 put("active_layers", buildJsonObject {
-                    put("visual_effects_count", plan?.visualEffects?.size ?: 0)
-                    put("combo_animations_count", plan?.comboAnimations?.size ?: 0)
-                    put("adjustment_layers_count", plan?.adjustmentLayers?.size ?: 0)
-                    put("overlay_layers_count", plan?.overlayLayers?.size ?: 0)
-                    put("mask_layers_count", plan?.maskLayers?.size ?: 0)
-                    put("cutout_reveals_count", plan?.cutoutReveals?.size ?: 0)
+                    put("visual_effects_count", vfx.size)
+                    put("combo_animations_count", combos.size)
+                    put("adjustment_layers_count", adjs.size)
+                    put("overlay_layers_count", ovs.size)
+                    put("mask_layers_count", masks.size)
+                    put("cutout_reveals_count", cuts.size)
+                    put("collage_layers_count", cols.size)
+                    put("motion_graphics_count", mgs.size)
                     put("sfx_layers_count", plan?.sfxLayers?.size ?: 0)
-                    put("audio_automation_count", plan?.audioAutomations?.size ?: 0)
+                    put("audio_automation_count", plan?.audioAutomation?.size ?: 0)
+
+                    if (vfx.isNotEmpty()) {
+                        put("visual_effects", buildJsonArray {
+                            vfx.take(30).forEach { fx ->
+                                add(buildJsonObject {
+                                    put("id", fx.id)
+                                    put("type", fx.type)
+                                    put("start_ms", fx.startMs)
+                                    put("dur_ms", fx.durationMs)
+                                    put("intensity", fx.intensity)
+                                })
+                            }
+                        })
+                    }
+                    if (cuts.isNotEmpty()) {
+                        put("cutout_reveals", buildJsonArray {
+                            cuts.forEach { cut ->
+                                add(buildJsonObject {
+                                    put("id", cut.id)
+                                    put("clip_index", cut.clipIndex)
+                                    put("start_ms", cut.startMs)
+                                    put("dur_ms", cut.durationMs)
+                                    put("style", cut.revealStyle)
+                                    if (cut.hasEndOffset) {
+                                        put("from", "[${round2(cut.offsetX)},${round2(cut.offsetY)}]")
+                                        put("to", "[${round2(cut.endOffsetX)},${round2(cut.endOffsetY)}]")
+                                    }
+                                })
+                            }
+                        })
+                    }
+                    if (ovs.isNotEmpty()) {
+                        put("overlay_ids", buildJsonArray { ovs.forEach { add(JsonPrimitive("${it.id}:${it.type}")) } })
+                    }
+                    if (adjs.isNotEmpty()) {
+                        put("adjustment_ids", buildJsonArray { adjs.forEach { add(JsonPrimitive(it.id)) } })
+                    }
+                    if (masks.isNotEmpty()) {
+                        put("mask_ids", buildJsonArray { masks.forEach { add(JsonPrimitive("${it.id}:${it.shape}(kfs=${it.keyframes.size})")) } })
+                    }
+                    if (combos.isNotEmpty()) {
+                        put("combo_ids", buildJsonArray { combos.forEach { add(JsonPrimitive("${it.id}:${it.type}")) } })
+                    }
                 })
             }
+
             if (all || "text" in scopes) {
                 put("text_clips", buildJsonArray {
-                    state.textClips.take(20).forEach { tc ->
+                    state.textClips.take(25).forEach { tc ->
                         add(buildJsonObject {
                             put("id", tc.id)
                             put("text", tc.text.take(40))
-                            put("start_ms", tc.startMs)
-                            put("end_ms", tc.startMs + tc.durationMs)
+                            put("start_ms", tc.startTimeMs)
+                            put("end_ms", tc.endTimeMs)
+                            put("x", round2(tc.xRatio))
+                            put("y", round2(tc.yRatio))
                         })
                     }
                 })
             }
+
             if (all || "pip" in scopes) {
                 put("pip_clips", buildJsonArray {
                     state.pipClips.forEachIndexed { idx, pc ->
@@ -147,25 +279,66 @@ object AiProjectInspector {
                             put("id", pc.id)
                             put("start_ms", pc.startTimeMs)
                             put("dur_ms", pc.durationMs)
+                            put("chroma_enabled", pc.chromaKeyEnabled)
                         })
                     }
                 })
             }
-            if (all || "audio" in scopes) {
+
+            if (all || "audio" in scopes || "beats" in scopes) {
                 put("audio_clips", buildJsonArray {
                     state.audioClips.forEachIndexed { idx, ac ->
                         add(buildJsonObject {
                             put("index", idx)
                             put("id", ac.id)
+                            put("title", ac.title)
                             put("start_ms", ac.startMs)
                             put("end_ms", ac.endMs())
+                            put("vol", round2(ac.volume))
+                            put("muted", ac.isMuted)
                         })
                     }
                 })
+                // Smart Filter: only include beats_ms when audio exists (keeps JSON compact!)
+                if (state.audioClips.isNotEmpty() || detectedBeatsMs.isNotEmpty()) {
+                    val beatsOut = if (detectedBeatsMs.isNotEmpty()) detectedBeatsMs else plan?.detectedBeatMs.orEmpty()
+                    if (beatsOut.isNotEmpty()) {
+                        put("audio_beats", buildJsonObject {
+                            put("beats_ms", buildJsonArray { beatsOut.take(60).forEach { add(JsonPrimitive(it)) } })
+                            if (strongBeatsMs.isNotEmpty()) {
+                                put("strong_beats_ms", buildJsonArray { strongBeatsMs.take(20).forEach { add(JsonPrimitive(it)) } })
+                            }
+                        })
+                    }
+                }
             }
-            if (all || "tools" in scopes) {
-                put("available_video_tools", buildJsonArray {
-                    VideoTool.entries.forEach { t -> add(JsonPrimitive(t.name.lowercase(Locale.US))) }
+
+            if (all || "tools" in scopes || "capabilities" in scopes) {
+                put("capabilities", buildJsonObject {
+                    put("video_tools", buildJsonArray {
+                        VideoTool.entries.forEach { t -> add(JsonPrimitive(t.name.lowercase(Locale.US))) }
+                    })
+                    put("visual_effects", buildJsonArray {
+                        SUPPORTED_VISUAL_FX.forEach { add(JsonPrimitive(it)) }
+                    })
+                    put("overlay_layers", buildJsonArray {
+                        StudioContractRegistry.OVERLAY_TYPES.forEach { add(JsonPrimitive(it)) }
+                    })
+                    put("motion_graphics", buildJsonArray {
+                        SUPPORTED_MOTION_GRAPHICS.forEach { add(JsonPrimitive(it)) }
+                    })
+                    put("timeline_ops", buildJsonArray {
+                        StudioContractRegistry.TIMELINE_OPS.forEach { add(JsonPrimitive(it)) }
+                    })
+                    put("limits", buildJsonObject {
+                        put("camera_keyframes", 250)
+                        put("cutout_reveals", 24)
+                        put("visual_effects", 96)
+                        put("overlay_layers", 48)
+                        put("motion_graphics", 48)
+                        put("adjustment_layers", 64)
+                        put("mask_layers", 32)
+                    })
                 })
             }
         }

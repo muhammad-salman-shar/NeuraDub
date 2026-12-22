@@ -307,7 +307,9 @@ object MakeEffectsCompiler {
                                 canvasPanX = if (op.hasCameraPanX) op.cameraPanX.coerceIn(-1.5f, 1.5f) else c.canvasPanX,
                                 canvasPanY = if (op.hasCameraPanY) op.cameraPanY.coerceIn(-1.5f, 1.5f) else c.canvasPanY,
                                 canvasZoom = if (op.hasCameraZoom) op.cameraZoom.coerceIn(0.1f, 5.0f) else c.canvasZoom,
-                                canvasRotationDeg = if (op.hasCameraRotation) op.cameraRotationDeg.coerceIn(-180f, 180f) else c.canvasRotationDeg
+                                canvasRotationDeg = if (op.hasCameraRotation) op.cameraRotationDeg.coerceIn(-180f, 180f) else c.canvasRotationDeg,
+                                flipX = if (op.hasCameraFlipX) op.cameraFlipX else c.flipX,
+                                flipY = if (op.hasCameraFlipY) op.cameraFlipY else c.flipY
                             )
                         }
                         if (targets.isNotEmpty()) appliedTimelineOps++

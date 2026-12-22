@@ -215,12 +215,48 @@ object CapCutLayerRenderer {
         val outU = ((endMs - timeMs).toFloat() / minOf(260L, cutout.durationMs / 4L).coerceAtLeast(60L).toFloat()).coerceIn(0f, 1f)
         val inU = (elapsed.toFloat() / 220f).coerceIn(0f, 1f)
 
-        val scale = cutout.startScale + (cutout.endScale - cutout.startScale) * EffectsMotionEngine.ease(totalU, "ease_in_out")
+        fun evalCutoutEase(u: Float): Float {
+            val t = u.coerceIn(0f, 1f)
+            if (cutout.cubicBezier.size == 4) {
+                val x1 = cutout.cubicBezier[0].coerceIn(0f, 1f)
+                val y1 = cutout.cubicBezier[1]
+                val x2 = cutout.cubicBezier[2].coerceIn(0f, 1f)
+                val y2 = cutout.cubicBezier[3]
+                // Newton-Raphson / binary solve for cubic bezier x(s) = t
+                var lo = 0f
+                var hi = 1f
+                var s = t
+                for (iter in 0 until 8) {
+                    val omt = 1f - s
+                    val bx = 3f * omt * omt * s * x1 + 3f * omt * s * s * x2 + s * s * s
+                    if (bx < t) lo = s else hi = s
+                    s = (lo + hi) * 0.5f
+                }
+                val omt = 1f - s
+                return (3f * omt * omt * s * y1 + 3f * omt * s * s * y2 + s * s * s).coerceIn(-0.4f, 1.4f)
+            }
+            return EffectsMotionEngine.ease(t, cutout.easing)
+        }
+
+        val easedU = evalCutoutEase(totalU)
+        val scale = cutout.startScale + (cutout.endScale - cutout.startScale) * easedU
         val fitScale = min(w / bmp.width.coerceAtLeast(1).toFloat(), h / bmp.height.coerceAtLeast(1).toFloat())
         val drawW = bmp.width * fitScale * scale
         val drawH = bmp.height * fitScale * scale
-        val cx = w * (0.5f + cutout.offsetX)
-        val cy = h * (0.5f + cutout.offsetY)
+        val curOffX = if (cutout.hasEndOffset) {
+            cutout.offsetX + (cutout.endOffsetX - cutout.offsetX) * easedU
+        } else {
+            cutout.offsetX
+        }
+        val curOffY = if (cutout.hasEndOffset) {
+            cutout.offsetY + (cutout.endOffsetY - cutout.offsetY) * easedU
+        } else {
+            cutout.offsetY
+        }
+        val curRot = cutout.startRotationDeg + (cutout.endRotationDeg - cutout.startRotationDeg) * easedU
+        val curOp = (cutout.startOpacity + (cutout.endOpacity - cutout.startOpacity) * easedU).coerceIn(0f, 1f)
+        val cx = w * (0.5f + curOffX)
+        val cy = h * (0.5f + curOffY)
 
         val silDur = cutout.silhouetteDurationMs.coerceIn(0L, cutout.durationMs)
         val revealTransMs = 260L
@@ -236,12 +272,51 @@ object CapCutLayerRenderer {
             stretchX = 1f + sin(revealProgress * PI).toFloat() * 0.42f
         }
 
-        val alpha = (inU * outU).coerceIn(0f, 1f)
+        val alpha = (inU * outU * curOp).coerceIn(0f, 1f)
         val dstRect = RectF(-drawW / 2f, -drawH / 2f, drawW / 2f, drawH / 2f)
 
         canvas.save()
         canvas.translate(cx, cy)
+        if (kotlin.math.abs(curRot) > 0.05f) {
+            canvas.rotate(curRot)
+        }
         canvas.scale(stretchX, 1f)
+
+        // Optional Per-Cutout Drop Shadow (gives 3D floating depth above background)
+        if (cutout.dropShadowAlpha > 0.01f) {
+            val shOffY = h * cutout.dropShadowOffsetY
+            val shOffX = w * 0.012f
+            val shPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                this.alpha = (220 * cutout.dropShadowAlpha * alpha).roundToInt().coerceIn(0, 210)
+                colorFilter = PorterDuffColorFilter(Color.BLACK, PorterDuff.Mode.SRC_IN)
+            }
+            val shRect = RectF(dstRect.left + shOffX, dstRect.top + shOffY, dstRect.right + shOffX, dstRect.bottom + shOffY)
+            canvas.drawBitmap(bmp, null, shRect, shPaint)
+        }
+
+        // Optional Velocity-Based Cutout Motion Blur Trail when gliding from (from_x/y) -> (to_x/y)
+        if (cutout.motionBlurStrength > 0.02f && cutout.hasEndOffset && revealProgress > 0.05f) {
+            val prevU = evalCutoutEase((totalU - 0.035f).coerceIn(0f, 1f))
+            val dxPx = (curOffX - (cutout.offsetX + (cutout.endOffsetX - cutout.offsetX) * prevU)) * w
+            val dyPx = (curOffY - (cutout.offsetY + (cutout.endOffsetY - cutout.offsetY) * prevU)) * h
+            val speedMag = kotlin.math.hypot(dxPx.toDouble(), dyPx.toDouble()).toFloat()
+            if (speedMag > 2.5f) {
+                val blurFactor = cutout.motionBlurStrength.coerceIn(0f, 1f)
+                for (step in 1..3) {
+                    val frac = step * 0.42f * blurFactor
+                    val ghostRect = RectF(
+                        dstRect.left - dxPx * frac,
+                        dstRect.top - dyPx * frac,
+                        dstRect.right - dxPx * frac,
+                        dstRect.bottom - dyPx * frac
+                    )
+                    val ghostPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                        this.alpha = (255 * alpha * revealProgress * (0.28f / step) * blurFactor).roundToInt().coerceIn(0, 120)
+                    }
+                    canvas.drawBitmap(bmp, null, ghostRect, ghostPaint)
+                }
+            }
+        }
 
         // Optional neon/soft halo glow behind subject cutout
         val glowAlpha = ((cutout.glowColorHex ushr 24) and 0xFFL).toInt()

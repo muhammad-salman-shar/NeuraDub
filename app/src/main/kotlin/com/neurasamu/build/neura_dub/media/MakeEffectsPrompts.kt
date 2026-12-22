@@ -331,12 +331,16 @@ cubic_bezier (optional override): [x1, y1, x2, y2]
      "keyframes": [ { "time_offset_ms": 0, "x": 0.2, "y": 0.5, "width": 0.5, "height": 0.5, "rotation_deg": 0, "feather": 0.15, "opacity": 1.0, "easing": "<easing>", "cubic_bezier": [x1,y1,x2,y2] } ]
    }
 
-14. cutout_reveals (on-device ML subject extraction):
+14. cutout_reveals (on-device ML subject extraction with KEYFRAMED MOTION — up to 24, unique "id" preserved on merge):
    {
      "id": "cut_0", "clip_index": 0, "frame_ms": 0, "start_ms": 0, "duration_ms": 2200,
      "silhouette_ms": 800, "silhouette_color": "#08080A",
      "reveal_style": "stretch_blur" | "pop" | "zoom" | "clean_person" | "clean_background",
-     "start_scale": 0.92, "end_scale": 1.28, "offset_x": 0.0, "offset_y": 0.04,
+     "start_scale": 0.92, "end_scale": 1.28,
+     "from_x": -0.35, "from_y": 0.12, "to_x": 0.0, "to_y": 0.0,
+     "start_rotation": -12, "end_rotation": 0, "start_opacity": 0.0, "end_opacity": 1.0,
+     "easing": "<easing>", "cubic_bezier": [0.16, 1.0, 0.30, 1.0],
+     "drop_shadow": 0.65, "motion_blur": 0.55,
      "bg_blur": 0..1, "glow_color": "#FFFFFF"
    }
 

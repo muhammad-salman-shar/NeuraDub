@@ -94,6 +94,8 @@ data class VideoClipItem(
     val canvasPanX: Float = 0f,
     val canvasPanY: Float = 0f,
     val canvasRotationDeg: Float = 0f,
+    val flipX: Boolean = false,
+    val flipY: Boolean = false,
     val canvasFitMode: String = "fit",
     // Per-clip Broadcast YCbCr Chroma Key + Spill Suppression
     val chromaKeyEnabled: Boolean = false,

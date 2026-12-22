@@ -200,6 +200,18 @@ data class EffectsCutoutRevealItem(
     val endScale: Float = 1.28f,
     val offsetX: Float = 0f,
     val offsetY: Float = 0.04f,
+    val hasEndOffset: Boolean = false,
+    val endOffsetX: Float = 0f,
+    val endOffsetY: Float = 0.04f,
+    val startRotationDeg: Float = 0f,
+    val endRotationDeg: Float = 0f,
+    val startOpacity: Float = 1f,
+    val endOpacity: Float = 1f,
+    val easing: String = "ease_in_out",
+    val cubicBezier: List<Float> = emptyList(),
+    val dropShadowAlpha: Float = 0f,
+    val dropShadowOffsetY: Float = 0.02f,
+    val motionBlurStrength: Float = 0f,
     val bgBlur: Float = 0.45f,
     val glowColorHex: Long = 0x00FFFFFF,
     val cachedCutoutPath: String? = null
@@ -435,7 +447,11 @@ data class EffectsTimelineOp(
     val hasCameraZoom: Boolean = false,
     val cameraZoom: Float = 1.0f,
     val hasCameraRotation: Boolean = false,
-    val cameraRotationDeg: Float = 0f
+    val cameraRotationDeg: Float = 0f,
+    val hasCameraFlipX: Boolean = false,
+    val cameraFlipX: Boolean = false,
+    val hasCameraFlipY: Boolean = false,
+    val cameraFlipY: Boolean = false
 )
 
 @Serializable
