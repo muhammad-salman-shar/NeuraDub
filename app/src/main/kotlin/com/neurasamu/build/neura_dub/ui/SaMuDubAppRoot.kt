@@ -71,7 +71,8 @@ fun SaMuDubAppRoot(
                 },
                 onStartMultiMediaProject = viewModel::startNewProjectWithMedia,
                 onOpenDraft = viewModel::openExistingDraft,
-                onDeleteDraft = viewModel::deleteDraft
+                onDeleteDraft = viewModel::deleteDraft,
+                onRestoreVaultUri = viewModel::restoreAssetsFromVaultUri
             )
         }
         isExportScreenOpen -> {

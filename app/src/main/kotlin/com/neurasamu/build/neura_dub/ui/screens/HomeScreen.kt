@@ -1,6 +1,11 @@
 package com.neurasamu.build.neura_dub.ui.screens
 
+import android.graphics.Bitmap
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -13,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -26,8 +32,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -37,12 +43,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.neurasamu.build.neura_dub.data.DeviceMediaItem
+import com.neurasamu.build.neura_dub.data.MediaMetadataHelper
 import com.neurasamu.build.neura_dub.model.ProjectMode
 import com.neurasamu.build.neura_dub.model.StudioProject
 import com.neurasamu.build.neura_dub.ui.components.InAppMediaPickerWindow
@@ -60,8 +70,8 @@ import com.neurasamu.build.neura_dub.ui.theme.StudioSurfaceElevated
 import com.neurasamu.build.neura_dub.ui.theme.TextMuted
 import com.neurasamu.build.neura_dub.ui.theme.TextPrimary
 import com.neurasamu.build.neura_dub.ui.theme.TextSecondary
-import java.text.SimpleDateFormat
-import java.util.Date
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 @Composable
@@ -71,9 +81,18 @@ fun HomeScreen(
     onStartProject: (ProjectMode, Uri?, String?, Long?, Boolean) -> Unit,
     onStartMultiMediaProject: (List<DeviceMediaItem>) -> Unit = {},
     onOpenDraft: (StudioProject) -> Unit,
-    onDeleteDraft: (String) -> Unit
+    onDeleteDraft: (String) -> Unit,
+    onRestoreVaultUri: (Uri) -> Unit = {}
 ) {
     var pickerMode by remember { mutableStateOf<ProjectMode?>(null) }
+
+    val vaultRestoreLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            onRestoreVaultUri(uri)
+        }
+    }
 
     val activePicker = pickerMode
     if (activePicker != null) {
@@ -118,72 +137,49 @@ fun HomeScreen(
             .fillMaxSize()
             .background(StudioBg)
             .statusBarsPadding()
+            .navigationBarsPadding()
     ) {
+        // Minimalist Brand Header
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 16.dp),
+                .padding(horizontal = 20.dp, vertical = 18.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = "SaMu",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = TextPrimary
-                    )
-                    Text(
-                        text = "Dub",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = StudioCyan
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(StudioCyan.copy(alpha = 0.14f))
-                            .border(1.dp, StudioCyan.copy(alpha = 0.4f), RoundedCornerShape(6.dp))
-                            .padding(horizontal = 7.dp, vertical = 2.dp)
-                    ) {
-                        Text(
-                            text = "STUDIO",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = StudioCyan,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(2.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = "Ultra-Light Dubbing & Precision Video Engine",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = TextSecondary
+                    text = "SaMu",
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = TextPrimary
+                )
+                Text(
+                    text = "Dub",
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = StudioCyan
                 )
             }
 
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = StudioSurfaceElevated,
-                border = androidx.compose.foundation.BorderStroke(1.dp, StudioBorder)
+            // Minimal Vault Restore icon (loads saved effects/styles/animations from Download/NeuraDub_Vault)
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(StudioSurfaceElevated)
+                    .border(1.dp, StudioBorder, CircleShape)
+                    .clickable {
+                        vaultRestoreLauncher.launch(arrayOf("application/json", "*/*"))
+                    },
+                contentAlignment = Alignment.Center
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(StudioGreen)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "NO WATERMARK",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = TextPrimary
-                    )
-                }
+                Icon(
+                    imageVector = StudioIcons.Folder,
+                    contentDescription = "Restore Saved Vault",
+                    tint = TextSecondary,
+                    modifier = Modifier.size(17.dp)
+                )
             }
         }
 
@@ -193,154 +189,51 @@ fun HomeScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp, vertical = 4.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(StudioGreen.copy(alpha = 0.15f))
-                    .border(1.dp, StudioGreen.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
-                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                    .background(StudioGreen.copy(alpha = 0.14f))
+                    .border(1.dp, StudioGreen.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 12.dp, vertical = 7.dp)
             ) {
                 Text(
                     text = statusBanner,
                     style = MaterialTheme.typography.labelMedium,
-                    color = StudioGreen
+                    color = StudioGreen,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            // Minimalist 2-Tile Action Row
             item {
-                Text(
-                    text = "START NEW SESSION",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = TextMuted,
-                    letterSpacing = 1.2.sp
-                )
-                Spacer(modifier = Modifier.height(10.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    StudioModeCard(
+                    MinimalActionTile(
                         modifier = Modifier.weight(1f),
-                        title = "Video Studio",
-                        subtitle = "Browse all device videos & dub voice",
-                        badge = "120p – 2K",
+                        label = "Video",
                         icon = StudioIcons.VideoFilm,
                         gradient = Brush.linearGradient(
-                            listOf(StudioCyan.copy(alpha = 0.24f), StudioCyanDeep.copy(alpha = 0.08f))
+                            listOf(StudioCyan.copy(alpha = 0.22f), StudioCyanDeep.copy(alpha = 0.06f))
                         ),
-                        accentColor = StudioCyan,
+                        accent = StudioCyan,
                         onClick = { pickerMode = ProjectMode.VIDEO }
                     )
 
-                    StudioModeCard(
+                    MinimalActionTile(
                         modifier = Modifier.weight(1f),
-                        title = "Audio Dub",
-                        subtitle = "All device audio files or record live",
-                        badge = "DSP + REC",
+                        label = "Audio",
                         icon = StudioIcons.MicStudio,
                         gradient = Brush.linearGradient(
-                            listOf(StudioAmber.copy(alpha = 0.24f), StudioAmberDeep.copy(alpha = 0.08f))
+                            listOf(StudioAmber.copy(alpha = 0.22f), StudioAmberDeep.copy(alpha = 0.06f))
                         ),
-                        accentColor = StudioAmber,
+                        accent = StudioAmber,
                         onClick = { pickerMode = ProjectMode.AUDIO_ONLY }
-                    )
-                }
-            }
-
-            item {
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable {
-                            onStartProject(
-                                ProjectMode.VIDEO,
-                                null,
-                                "Anime_Demo_Scene_01.mp4",
-                                24_000L,
-                                false
-                            )
-                        },
-                    shape = RoundedCornerShape(14.dp),
-                    color = StudioSurface,
-                    border = androidx.compose.foundation.BorderStroke(1.dp, StudioBorder)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(StudioSurfaceElevated),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = StudioIcons.Waveform,
-                                    contentDescription = null,
-                                    tint = StudioCyan,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column {
-                                Text(
-                                    text = "Instant Dubbing Booth (Quick Start)",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = TextPrimary
-                                )
-                                Text(
-                                    text = "Open studio timeline immediately or record voiceover",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = TextSecondary
-                                )
-                            }
-                        }
-                        TextButton(
-                            onClick = {
-                                onStartProject(
-                                    ProjectMode.AUDIO_ONLY,
-                                    null,
-                                    "Fresh_Voice_Booth.wav",
-                                    45_000L,
-                                    true
-                                )
-                            }
-                        ) {
-                            Text("Mic Only", color = StudioAmber, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-            }
-
-            item {
-                Spacer(modifier = Modifier.height(4.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "AUTO-SAVED DRAFTS (${drafts.size})",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = TextMuted,
-                        letterSpacing = 1.2.sp
-                    )
-                    Text(
-                        text = "Auto-saves on exit",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = StudioCyan.copy(alpha = 0.85f)
                     )
                 }
             }
@@ -350,37 +243,32 @@ fun HomeScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(StudioSurface)
-                            .border(1.dp, StudioBorder, RoundedCornerShape(16.dp))
-                            .padding(vertical = 34.dp, horizontal = 20.dp),
+                            .padding(top = 36.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Box(
+                            modifier = Modifier
+                                .size(54.dp)
+                                .clip(CircleShape)
+                                .background(StudioSurface)
+                                .border(1.dp, StudioBorder, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
                             Icon(
                                 imageVector = StudioIcons.VideoFilm,
                                 contentDescription = null,
                                 tint = TextMuted,
-                                modifier = Modifier.size(30.dp)
-                            )
-                            Spacer(modifier = Modifier.height(10.dp))
-                            Text(
-                                text = "No drafts yet",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = TextPrimary
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = "Pick a video or audio above. Even if you close the app without saving, your work stays safe right here.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = TextSecondary
+                                modifier = Modifier.size(22.dp)
                             )
                         }
                     }
                 }
             } else {
+                item {
+                    Spacer(modifier = Modifier.height(6.dp))
+                }
                 items(drafts, key = { it.id }) { draft ->
-                    DraftProjectCard(
+                    MinimalDraftPreviewCard(
                         project = draft,
                         onOpen = { onOpenDraft(draft) },
                         onDelete = { onDeleteDraft(draft.id) }
@@ -394,92 +282,77 @@ fun HomeScreen(
 }
 
 @Composable
-private fun StudioModeCard(
+private fun MinimalActionTile(
     modifier: Modifier = Modifier,
-    title: String,
-    subtitle: String,
-    badge: String,
+    label: String,
     icon: ImageVector,
     gradient: Brush,
-    accentColor: Color,
+    accent: Color,
     onClick: () -> Unit
 ) {
     Box(
         modifier = modifier
-            .height(164.dp)
-            .clip(RoundedCornerShape(18.dp))
+            .height(126.dp)
+            .clip(RoundedCornerShape(20.dp))
             .background(StudioSurface)
             .background(gradient)
-            .border(1.dp, accentColor.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
-            .clickable(onClick = onClick)
-            .padding(16.dp)
+            .border(1.dp, accent.copy(alpha = 0.38f), RoundedCornerShape(20.dp))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
     ) {
         Column(
-            modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.SpaceBetween
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            Box(
+                modifier = Modifier
+                    .size(46.dp)
+                    .clip(CircleShape)
+                    .background(accent.copy(alpha = 0.16f))
+                    .border(1.dp, accent.copy(alpha = 0.45f), CircleShape),
+                contentAlignment = Alignment.Center
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(42.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(accentColor.copy(alpha = 0.18f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = title,
-                        tint = accentColor,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(StudioBg.copy(alpha = 0.65f))
-                        .padding(horizontal = 7.dp, vertical = 3.dp)
-                ) {
-                    Text(
-                        text = badge,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = accentColor
-                    )
-                }
-            }
-
-            Column {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleLarge,
-                    color = TextPrimary
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = TextSecondary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = accent,
+                    modifier = Modifier.size(22.dp)
                 )
             }
+            Text(
+                text = label,
+                color = TextPrimary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold
+            )
         }
     }
 }
 
 @Composable
-private fun DraftProjectCard(
+private fun MinimalDraftPreviewCard(
     project: StudioProject,
     onOpen: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val context = LocalContext.current
     val isVideo = project.mode == ProjectMode.VIDEO
     val accent = if (isVideo) StudioCyan else StudioAmber
-    val dateFormatter = SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault())
-    val formattedDate = dateFormatter.format(Date(project.updatedAt))
+    val firstClip = project.editState.videoClips.firstOrNull()
+    val thumbUri = firstClip?.playbackSourceString() ?: firstClip?.uriString ?: project.mediaUri
+    val thumbIsPhoto = firstClip?.isPhoto ?: false
+    val clipCount = project.editState.videoClips.size.coerceAtLeast(if (isVideo) 1 else 0)
+    val durLabel = formatMinimalDur(project.effectiveTotalDurationMs())
+
+    var previewBmp by remember(project.id, thumbUri) { mutableStateOf<Bitmap?>(null) }
+
+    LaunchedEffect(project.id, thumbUri, isVideo) {
+        if (isVideo && !thumbUri.isNullOrBlank()) {
+            previewBmp = withContext(Dispatchers.IO) {
+                MediaMetadataHelper.extractDraftPreviewThumbnail(context, thumbUri, thumbIsPhoto)
+            }
+        }
+    }
 
     Surface(
         modifier = Modifier
@@ -488,75 +361,93 @@ private fun DraftProjectCard(
             .clickable(onClick = onOpen),
         shape = RoundedCornerShape(14.dp),
         color = StudioSurface,
-        border = androidx.compose.foundation.BorderStroke(1.dp, StudioBorder)
+        border = BorderStroke(1.dp, StudioBorder)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(12.dp),
+                .padding(10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            // Small Draft Video / Photo Preview Thumbnail
             Box(
                 modifier = Modifier
-                    .size(50.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(accent.copy(alpha = 0.14f))
-                    .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(12.dp)),
+                    .size(56.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(StudioSurfaceElevated)
+                    .border(1.dp, accent.copy(alpha = 0.30f), RoundedCornerShape(10.dp)),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = if (isVideo) StudioIcons.VideoFilm else StudioIcons.MicStudio,
-                    contentDescription = null,
-                    tint = accent,
-                    modifier = Modifier.size(22.dp)
-                )
+                val bmp = previewBmp
+                if (bmp != null && !bmp.isRecycled) {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = project.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Icon(
+                        imageVector = if (isVideo) StudioIcons.VideoFilm else StudioIcons.MicStudio,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(3.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(Color(0xCC000000))
+                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                ) {
+                    Text(
+                        text = durLabel,
+                        color = Color.White,
+                        fontSize = 8.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.width(12.dp))
 
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = project.title,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = TextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(StudioAmber.copy(alpha = 0.18f))
-                            .padding(horizontal = 6.dp, vertical = 1.dp)
-                    ) {
-                        Text(
-                            text = "DRAFT",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = StudioAmber,
-                            fontSize = 9.sp
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(3.dp))
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
                 Text(
-                    text = "${if (isVideo) "Video + Dub" else "Audio Dub"} • ${project.editState.voicePreset} • $formattedDate",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = TextSecondary,
+                    text = project.title,
+                    color = TextPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = if (isVideo && clipCount > 1) "$durLabel • $clipCount" else durLabel,
+                    color = TextMuted,
+                    fontSize = 11.sp,
+                    maxLines = 1
                 )
             }
 
             IconButton(onClick = onDelete) {
                 Icon(
                     imageVector = StudioIcons.Trash,
-                    contentDescription = "Delete Draft",
-                    tint = StudioRose.copy(alpha = 0.85f),
-                    modifier = Modifier.size(18.dp)
+                    contentDescription = "Delete",
+                    tint = StudioRose.copy(alpha = 0.78f),
+                    modifier = Modifier.size(17.dp)
                 )
             }
         }
     }
+}
+
+private fun formatMinimalDur(ms: Long): String {
+    val sec = (ms.coerceAtLeast(0L) / 1000L)
+    val m = sec / 60L
+    val s = sec % 60L
+    return String.format(Locale.US, "%d:%02d", m, s)
 }

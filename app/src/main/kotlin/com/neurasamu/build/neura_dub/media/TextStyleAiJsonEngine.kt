@@ -273,6 +273,7 @@ Rules:
                 .edit()
                 .putString(KEY_PRESETS, encoded)
                 .apply()
+            com.neurasamu.build.neura_dub.data.PersistentAssetsVault.syncAllToExternalStorageAsync(context)
         } catch (_: Throwable) {}
     }
 }
@@ -487,6 +488,7 @@ Rules:
                 .edit()
                 .putString(KEY_PRESETS, encoded)
                 .apply()
+            com.neurasamu.build.neura_dub.data.PersistentAssetsVault.syncAllToExternalStorageAsync(context)
         } catch (_: Throwable) {}
     }
 }

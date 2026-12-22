@@ -51,6 +51,10 @@ class EffectsPresetRepository @Inject constructor(
         val f = storeFile()
         val tmp = File(context.filesDir, "neuradub_saved_effects_presets.tmp")
         tmp.writeText(json.encodeToString(list))
-        tmp.renameTo(f)
+        if (!tmp.renameTo(f)) {
+            f.writeText(json.encodeToString(list))
+            tmp.delete()
+        }
+        PersistentAssetsVault.syncAllToExternalStorageAsync(context)
     }
 }

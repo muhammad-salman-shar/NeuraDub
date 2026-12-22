@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <include domain="file" path="neuradub_saved_effects_presets.json" />
+    <include domain="file" path="samudub_drafts_v1.json" />
+    <include domain="sharedpref" path="samudub_text_style_presets_v1.xml" />
+    <include domain="sharedpref" path="samudub_text_anim_presets_v1.xml" />
+</full-backup-content>

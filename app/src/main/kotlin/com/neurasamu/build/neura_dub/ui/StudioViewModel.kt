@@ -135,7 +135,32 @@ class StudioViewModel @Inject constructor(
     private val _dockLevel = MutableStateFlow(DockLevel.ROOT)
 
     init {
-        viewModelScope.launch { _savedEffectsPresets.value = effectsPresetRepository.loadPresets() }
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                com.neurasamu.build.neura_dub.data.PersistentAssetsVault.autoRestoreIfEmpty(appContext)
+            }
+            _savedEffectsPresets.value = effectsPresetRepository.loadPresets()
+        }
+    }
+
+    fun restoreAssetsFromVaultUri(uri: Uri) {
+        viewModelScope.launch {
+            val summary = withContext(Dispatchers.IO) {
+                com.neurasamu.build.neura_dub.data.PersistentAssetsVault.restoreFromUri(appContext, uri)
+            }
+            if (summary != null) {
+                _savedEffectsPresets.value = effectsPresetRepository.loadPresets()
+                showBanner(
+                    if (summary.total > 0) {
+                        "Restored ${summary.effectsCount} templates, ${summary.stylesCount} styles, ${summary.animsCount} anims"
+                    } else {
+                        "Vault synced — all saved presets already present"
+                    }
+                )
+            } else {
+                showBanner("Invalid vault file (pick Download/NeuraDub_Vault/neuradub_vault_v1.json)")
+            }
+        }
     }
     val dockLevel: StateFlow<DockLevel> = _dockLevel.asStateFlow()
 
