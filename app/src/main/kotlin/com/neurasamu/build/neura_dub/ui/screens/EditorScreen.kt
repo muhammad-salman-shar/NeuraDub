@@ -277,7 +277,7 @@ fun EditorScreen(
     val activeVideoClip = effectiveClips.find { it.id == selectedVideoClipId } ?: effectiveClips.firstOrNull()
 
     // Per-clip LRU-cached thumbnail extraction (each clip owns its own frames — Clip 2 never clones Clip 1!)
-    var clipFilmstrips by remember { mutableStateOf>>(emptyMap()) }
+    var clipFilmstrips by remember { mutableStateOf<Map<String, List<Bitmap>>>(emptyMap()) }
     var filmstripThumbs by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
     var lastFilmstripKey by remember { mutableStateOf("") }
     val uniqueSourceKey = effectiveClips.joinToString("|") {
