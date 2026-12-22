@@ -260,7 +260,7 @@ object StudioExportEngine {
     ): InternalBakeResult = withContext(Dispatchers.IO) {
         val state = project.editState
         val safeBaseName = project.title
-            .replace(Regex("[^a-zA-Z0-9_\-]"), "_")
+            .replace(Regex("[^a-zA-Z0-9_-]"), "_")
             .trim('_')
             .ifBlank { "NeuraDub_Precomp" }
         val timestamp = System.currentTimeMillis()
