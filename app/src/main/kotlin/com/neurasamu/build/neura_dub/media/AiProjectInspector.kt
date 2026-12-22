@@ -124,7 +124,7 @@ object AiProjectInspector {
                     put("mask_layers_count", plan?.maskLayers?.size ?: 0)
                     put("cutout_reveals_count", plan?.cutoutReveals?.size ?: 0)
                     put("sfx_layers_count", plan?.sfxLayers?.size ?: 0)
-                    put("audio_automation_count", plan?.audioAutomation?.size ?: 0)
+                    put("audio_automation_count", plan?.audioAutomations?.size ?: 0)
                 })
             }
             if (all || "text" in scopes) {
@@ -133,8 +133,8 @@ object AiProjectInspector {
                         add(buildJsonObject {
                             put("id", tc.id)
                             put("text", tc.text.take(40))
-                            put("start_ms", tc.startTimeMs)
-                            put("end_ms", tc.endTimeMs)
+                            put("start_ms", tc.startMs)
+                            put("end_ms", tc.startMs + tc.durationMs)
                         })
                     }
                 })

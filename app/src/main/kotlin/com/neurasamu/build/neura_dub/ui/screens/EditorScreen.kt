@@ -3141,7 +3141,7 @@ private fun VideoToolDetailPanel(
 
             VideoTool.CAMERA -> {
                 val targetClip = activeVideoClip ?: state.videoClips.firstOrNull()
-                val liveCamMs by currentTimeMsState.collectAsState()
+                val liveCamMs = currentTimeMsState?.collectAsState()?.value ?: 0L
                 val camKfs = state.activeEffectsPlan?.cameraKeyframes.orEmpty()
                 val hasKfNow = camKfs.any { kotlin.math.abs(it.timeMs - liveCamMs) <= 75L }
                 fun updateCamClip(transform: (VideoClipItem) -> VideoClipItem) {
@@ -3180,7 +3180,7 @@ private fun VideoToolDetailPanel(
                     },
                     onToggleKeyframe = {
                         onUpdateEdit { s ->
-                            val tNow = currentTimeMsState.value
+                            val tNow = currentTimeMsState?.value ?: 0L
                             val ctx = ContextKeyframeRouter.resolveState(
                                 snapshot = s,
                                 timeMs = tNow,
