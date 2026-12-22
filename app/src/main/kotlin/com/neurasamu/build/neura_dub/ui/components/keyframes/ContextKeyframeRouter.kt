@@ -103,6 +103,7 @@ object ContextKeyframeRouter {
         snapshot: EditSnapshot,
         timeMs: Long,
         isVideoClipSelected: Boolean,
+        isCanvasToolMode: Boolean = false,
         isTextToolMode: Boolean,
         selectedTextClipId: String?,
         isMaskToolMode: Boolean,
@@ -239,7 +240,7 @@ object ContextKeyframeRouter {
         return ContextKeyframeState(
             context = ActiveKeyframeContext.VIDEO_CAMERA,
             targetId = "video_camera",
-            isEnabled = isVideoClipSelected || camKfs.isNotEmpty(),
+            isEnabled = isVideoClipSelected || isCanvasToolMode || camKfs.isNotEmpty(),
             hasKeyframeAtPlayhead = atHere,
             hasAnyKeyframes = camKfs.isNotEmpty(),
             canEditCurve = segEnd != null,
@@ -613,6 +614,7 @@ fun SmartTransportKeyframeControls(
     snapshot: EditSnapshot,
     currentTimeMsState: StateFlow<Long>,
     isVideoClipSelected: Boolean,
+    isCanvasToolMode: Boolean = false,
     isTextToolMode: Boolean,
     selectedTextClipId: String?,
     isMaskToolMode: Boolean,
@@ -627,7 +629,7 @@ fun SmartTransportKeyframeControls(
     onToggleGraph: (ContextKeyframeState) -> Unit
 ) {
     var ctxState by remember(
-        snapshot, isVideoClipSelected, isTextToolMode, selectedTextClipId,
+        snapshot, isVideoClipSelected, isCanvasToolMode, isTextToolMode, selectedTextClipId,
         isMaskToolMode, isPipToolMode, selectedPipClipId,
         isEffectToolMode, selectedEffectClipId, isAnimToolMode, selectedAnimClipId
     ) {
@@ -636,6 +638,7 @@ fun SmartTransportKeyframeControls(
                 snapshot = snapshot,
                 timeMs = currentTimeMsState.value,
                 isVideoClipSelected = isVideoClipSelected,
+                isCanvasToolMode = isCanvasToolMode,
                 isTextToolMode = isTextToolMode,
                 selectedTextClipId = selectedTextClipId,
                 isMaskToolMode = isMaskToolMode,
@@ -649,7 +652,7 @@ fun SmartTransportKeyframeControls(
         )
     }
     LaunchedEffect(
-        currentTimeMsState, snapshot, isVideoClipSelected, isTextToolMode, selectedTextClipId,
+        currentTimeMsState, snapshot, isVideoClipSelected, isCanvasToolMode, isTextToolMode, selectedTextClipId,
         isMaskToolMode, isPipToolMode, selectedPipClipId,
         isEffectToolMode, selectedEffectClipId, isAnimToolMode, selectedAnimClipId
     ) {
@@ -658,6 +661,7 @@ fun SmartTransportKeyframeControls(
                 snapshot = snapshot,
                 timeMs = tMs,
                 isVideoClipSelected = isVideoClipSelected,
+                isCanvasToolMode = isCanvasToolMode,
                 isTextToolMode = isTextToolMode,
                 selectedTextClipId = selectedTextClipId,
                 isMaskToolMode = isMaskToolMode,

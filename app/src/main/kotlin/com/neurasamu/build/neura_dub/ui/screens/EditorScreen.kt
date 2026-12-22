@@ -48,6 +48,7 @@ import com.neurasamu.build.neura_dub.ui.components.ManualAnimationStudioSheet
 import com.neurasamu.build.neura_dub.ui.components.ManualAudioSfxSheet
 import com.neurasamu.build.neura_dub.ui.components.ManualAudioSweepSheet
 import com.neurasamu.build.neura_dub.ui.components.ManualCutoutSheet
+import com.neurasamu.build.neura_dub.ui.components.ChromaKeyReticleStageOverlay
 import com.neurasamu.build.neura_dub.ui.components.ManualEffectsShaderSheet
 import com.neurasamu.build.neura_dub.ui.components.EffectsStageOverlay
 import com.neurasamu.build.neura_dub.model.SavedEffectsPreset
@@ -276,11 +277,15 @@ fun EditorScreen(
     var isWatermarkEditorOpen by remember { mutableStateOf(false) }
     var activeTransitionDotIndex by remember { mutableStateOf<Int?>(null) }
     val isFilterAdjustMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.FILTER
+    val isCanvasToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.CANVAS
+    val isCutoutToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.CUTOUT
     val isCropToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.CROP
     val isMaskToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.MASK
     val isBgToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.BACKGROUND
     val isPipToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.PIP
     val isKeyframeToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.KEYFRAME
+    var isMainChromaReticleActive by remember { mutableStateOf(false) }
+    var isPipChromaReticleActive by remember { mutableStateOf(false) }
     val videoToolsListState = rememberLazyListState()
     val audioToolsListState = rememberLazyListState()
     var selectedKeyframeId by remember { mutableStateOf<String?>(null) }
@@ -330,9 +335,13 @@ fun EditorScreen(
     LaunchedEffect(isKeyframeToolMode) {
         if (!isKeyframeToolMode) selectedKeyframeId = null
     }
+    LaunchedEffect(isCutoutToolMode) {
+        if (!isCutoutToolMode) isMainChromaReticleActive = false
+    }
     LaunchedEffect(isPipToolMode) {
         if (!isPipToolMode) {
             selectedPipClipId = null
+            isPipChromaReticleActive = false
         } else if (selectedPipClipId == null) {
             selectedPipClipId = project.editState.pipClips.firstOrNull()?.id
         }
@@ -399,10 +408,33 @@ fun EditorScreen(
                 isMaskToolActive = isMaskToolMode,
                 isPipToolMode = isPipToolMode,
                 isKeyframeToolMode = isKeyframeToolMode || (
-                    isVideoClipSelected &&
-                    !isTextToolMode && !isMaskToolMode && !isPipToolMode && !isCropToolMode && !isAudioSection &&
+                    (isVideoClipSelected || isCanvasToolMode) &&
+                    !isTextToolMode && !isMaskToolMode && !isPipToolMode && !isCropToolMode && !isCutoutToolMode && !isAudioSection &&
                     project.editState.activeEffectsPlan?.cameraKeyframes?.isNotEmpty() == true
                 ),
+                isMainChromaReticleActive = isCutoutToolMode && isMainChromaReticleActive,
+                onMainChromaColorSampled = { pickedHex ->
+                    val targetId = activeVideoClip?.id ?: project.effectiveVideoClips().firstOrNull()?.id
+                    if (targetId != null) {
+                        onUpdateEdit { s ->
+                            val list = if (s.videoClips.isNotEmpty()) s.videoClips else project.effectiveVideoClips()
+                            s.copy(videoClips = list.map { c ->
+                                if (c.id == targetId) c.copy(chromaKeyEnabled = true, chromaKeyColorHex = pickedHex) else c
+                            })
+                        }
+                    }
+                },
+                onDismissMainChromaReticle = { isMainChromaReticleActive = false },
+                isPipChromaReticleActive = isPipToolMode && isPipChromaReticleActive && selectedPipClipId != null,
+                onPipChromaColorSampled = { pickedHex ->
+                    val pid = selectedPipClipId ?: return@StudioStagePreview
+                    onUpdateEdit { s ->
+                        s.copy(pipClips = s.pipClips.map { pc ->
+                            if (pc.id == pid) pc.copy(chromaKeyEnabled = true, chromaKeyColorHex = pickedHex) else pc
+                        })
+                    }
+                },
+                onDismissPipChromaReticle = { isPipChromaReticleActive = false },
                 onUpsertKeyframeTransform = { timeMs, scaleMul, dPanX, dPanY, dRot ->
                     var newId: String? = null
                     onUpdateEdit { s ->
@@ -600,6 +632,7 @@ fun EditorScreen(
                     snapshot = project.editState,
                     currentTimeMsState = currentTimeMsState,
                     isVideoClipSelected = isVideoClipSelected,
+                    isCanvasToolMode = isCanvasToolMode,
                     isTextToolMode = isTextToolMode,
                     selectedTextClipId = selectedTextClipId,
                     isMaskToolMode = isMaskToolMode,
@@ -626,6 +659,7 @@ fun EditorScreen(
                 snapshot = project.editState,
                 timeMs = liveCurveMs,
                 isVideoClipSelected = isVideoClipSelected,
+                isCanvasToolMode = isCanvasToolMode,
                 isTextToolMode = isTextToolMode,
                 selectedTextClipId = selectedTextClipId,
                 isMaskToolMode = isMaskToolMode,
@@ -769,13 +803,41 @@ fun EditorScreen(
                     selectedPipId = selectedPipClipId,
                     openEditTrigger = pipEditOpenTrigger,
                     onSelectPip = { id -> selectedPipClipId = id },
+                    isPipChromaReticleActive = isPipChromaReticleActive,
+                    onTogglePipChromaReticle = { active -> isPipChromaReticleActive = active },
                     onUpdateEdit = onUpdateEdit,
                     onCancel = {
                         selectedPipClipId = null
+                        isPipChromaReticleActive = false
                         onCancelToolEditSession()
                     },
                     onConfirm = {
                         selectedPipClipId = null
+                        isPipChromaReticleActive = false
+                        onConfirmToolEditSession()
+                    }
+                )
+            } else if (isCutoutToolMode) {
+                val liveCutMs by currentTimeMsState.collectAsState()
+                ManualCutoutSheet(
+                    project = project,
+                    currentTimeMs = liveCutMs,
+                    onUpdateEdit = onUpdateEdit,
+                    onOpenBackgroundTool = {
+                        isMainChromaReticleActive = false
+                        onSelectVideoTool(VideoTool.BACKGROUND)
+                    },
+                    isChromaReticleActive = isMainChromaReticleActive,
+                    onToggleChromaReticle = { active -> isMainChromaReticleActive = active },
+                    onCompareHoldChanged = { held -> isCompareOriginalHeld = held },
+                    onCancel = {
+                        isMainChromaReticleActive = false
+                        isCompareOriginalHeld = false
+                        onCancelToolEditSession()
+                    },
+                    onDone = {
+                        isMainChromaReticleActive = false
+                        isCompareOriginalHeld = false
                         onConfirmToolEditSession()
                     }
                 )
@@ -1408,9 +1470,7 @@ fun EditorScreen(
         }
     }
 
-    val isManualVideoSheet = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool in setOf(
-        VideoTool.CUTOUT
-    )
+    val isManualVideoSheet = false // Cutout now renders inline below live preview for on-screen Chroma Key reticle!
     val isManualAudioSheet = dockLevel == DockLevel.TOOL_DETAIL && activeAudioTool in setOf(
         AudioTool.SFX, AudioTool.SWEEP
     )
@@ -1877,6 +1937,12 @@ private fun StudioStagePreview(
     colorPickerInitialHex: Long = 0xFFFFFFFFL,
     onColorPickerSampled: (Long) -> Unit = {},
     onColorPickerDismiss: () -> Unit = {},
+    isMainChromaReticleActive: Boolean = false,
+    onMainChromaColorSampled: (Long) -> Unit = {},
+    onDismissMainChromaReticle: () -> Unit = {},
+    isPipChromaReticleActive: Boolean = false,
+    onPipChromaColorSampled: (Long) -> Unit = {},
+    onDismissPipChromaReticle: () -> Unit = {},
     liveMicAmplitude: Float,
     onPlayerReadyChanged: (Boolean) -> Unit,
     onPerfTelemetryTick: (Long?, Long?, Int, Int, Float, Long) -> Unit,
@@ -2041,6 +2107,39 @@ private fun StudioStagePreview(
                     onDismiss = onColorPickerDismiss,
                     modifier = Modifier.fillMaxSize()
                 )
+            }
+            if (isMainChromaReticleActive) {
+                val activeC = clips.getOrNull(activeClipIndex) ?: clips.firstOrNull()
+                val liveRetMs by currentTimeMsState.collectAsState()
+                ChromaKeyReticleStageOverlay(
+                    sourceUriOrPath = activeC?.playbackSourceString() ?: activeC?.exportSourceString(),
+                    isPhoto = activeC?.isPhoto == true,
+                    sourceDurationMs = activeC?.durationMs ?: 1000L,
+                    trimStartRatio = activeC?.trimStartRatio ?: 0f,
+                    sampleTimeMs = liveRetMs,
+                    sampledColorHex = activeC?.chromaKeyColorHex ?: 0xFF00FF00L,
+                    badgeLabel = "Drag reticle on background color",
+                    onSampleColorHex = onMainChromaColorSampled,
+                    onDismiss = onDismissMainChromaReticle,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else if (isPipChromaReticleActive) {
+                val selPip = state.pipClips.find { it.id == selectedPipClipId }
+                val liveRetMs by currentTimeMsState.collectAsState()
+                if (selPip != null) {
+                    ChromaKeyReticleStageOverlay(
+                        sourceUriOrPath = selPip.uriString,
+                        isPhoto = selPip.isPhoto,
+                        sourceDurationMs = selPip.durationMs,
+                        trimStartRatio = 0f,
+                        sampleTimeMs = (liveRetMs - selPip.startTimeMs).coerceAtLeast(0L),
+                        sampledColorHex = selPip.chromaKeyColorHex,
+                        badgeLabel = "Drag reticle on PIP chroma color",
+                        onSampleColorHex = onPipChromaColorSampled,
+                        onDismiss = onDismissPipChromaReticle,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             }
         }
 
@@ -2976,6 +3075,30 @@ private fun VideoToolDetailPanel(
                             )
                         }
                     },
+                    hasKeyframeAtPlayhead = run {
+                        val tNow = currentTimeMsState?.collectAsState()?.value ?: 0L
+                        state.activeEffectsPlan?.cameraKeyframes?.any { kotlin.math.abs(it.timeMs - tNow) <= 75L } == true
+                    },
+                    keyframeCount = state.activeEffectsPlan?.cameraKeyframes?.size ?: 0,
+                    onToggleCameraKeyframe = {
+                        val tNow = currentTimeMsState?.value ?: 0L
+                        val ctx = ContextKeyframeRouter.resolveState(
+                            snapshot = state,
+                            timeMs = tNow,
+                            isVideoClipSelected = true,
+                            isCanvasToolMode = true,
+                            isTextToolMode = false,
+                            selectedTextClipId = null,
+                            isMaskToolMode = false,
+                            isPipToolMode = false,
+                            selectedPipClipId = null,
+                            isEffectToolMode = false,
+                            selectedEffectClipId = null,
+                            isAnimToolMode = false,
+                            selectedAnimClipId = null
+                        )
+                        onUpdateEdit { s -> ContextKeyframeRouter.toggleKeyframeAtPlayhead(s, tNow, ctx) }
+                    },
                     onConfirmDone = onCloseToolDetail
                 )
             }
@@ -3567,6 +3690,8 @@ private fun videoToolIcon(tool: VideoTool): ImageVector = when (tool) {
     VideoTool.STABILIZE -> StudioIcons.StabilizeGimbal
     VideoTool.DURATION -> StudioIcons.SpeedGauge
     VideoTool.SPLIT -> StudioIcons.Scissors
+    VideoTool.COPY -> StudioIcons.Copy
+    VideoTool.DUPLICATE -> StudioIcons.Duplicate
     VideoTool.DELETE -> StudioIcons.Trash
 }
 

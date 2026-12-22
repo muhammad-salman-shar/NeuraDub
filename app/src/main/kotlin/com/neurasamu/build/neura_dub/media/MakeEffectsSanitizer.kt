@@ -77,8 +77,9 @@ object MakeEffectsSanitizer {
 
     private val VALID_TIMELINE_OPS = setOf(
         "reset_timeline", "set_photo_duration", "apply_all_photo_duration", "trim_clip", "split_at_ms",
-        "delete_clip_index", "delete_range_ms", "duplicate_clip_index", "reorder_clips", "set_clip_speed", "reverse_clip",
-        "set_clip_transition", "apply_all_transitions", "set_clip_volume"
+        "delete_clip_index", "delete_range_ms", "copy_clip_index", "duplicate_clip_index",
+        "reorder_clips", "set_clip_order", "set_clip_speed", "reverse_clip",
+        "set_clip_transition", "apply_all_transitions", "set_clip_volume", "set_clip_chroma_key"
     )
 
     private val VALID_AUDIO_OPS = setOf(
@@ -143,9 +144,14 @@ object MakeEffectsSanitizer {
                         clips.removeAt(op.clipIndex)
                     }
                 }
-                "duplicate_clip_index" -> {
+                "copy_clip_index" -> {
                     if (op.clipIndex in clips.indices && clips.size < 40) {
                         clips.add(op.clipIndex + 1, clips[op.clipIndex])
+                    }
+                }
+                "duplicate_clip_index" -> {
+                    if (op.clipIndex in clips.indices && clips.size < 40) {
+                        clips.add(clips[op.clipIndex])
                     }
                 }
                 "set_clip_speed" -> {
@@ -312,10 +318,17 @@ object MakeEffectsSanitizer {
             val enMs = (o.timeMsAny("end_ms", "endMs", "to_ms", secKeys = arrayOf("end_sec", "to_sec")) ?: 0L).coerceIn(0L, 3_600_000L)
             val durOpMs = (o.timeMsAny("duration_ms", "durationMs", secKeys = arrayOf("duration_sec", "duration_s", "seconds")) ?: 2_000L).coerceIn(100L, 600_000L)
             val atOpMs = (o.timeMsAny("at_ms", "atMs", "timestamp_ms", "time_ms", secKeys = arrayOf("at_sec", "time_sec")) ?: 0L).coerceIn(0L, 3_600_000L)
+            val orderList = o.arrAny("order", "clip_order", "sequence", "indices", "new_order")
+                ?.mapNotNull { (it as? JsonPrimitive)?.content?.toIntOrNull() }
+                ?.filter { it in 0..64 }
+                .orEmpty()
+            val ckColorHex = parseColorHex(o.strAny("color", "color_hex", "colorHex", "key_color")) ?: 0xFF00FF00L
+            fun normCk01(raw: Float): Float = if (raw > 1.5f) (raw / 100f).coerceIn(0f, 1f) else raw.coerceIn(0f, 1f)
             timelineOps += EffectsTimelineOp(
                 op = resolvedOp,
-                clipIndex = (o.intAny("clip_index", "clipIndex", "index", "from_index") ?: 0).coerceIn(0, 64),
+                clipIndex = (o.intAny("clip_index", "clipIndex", "index", "from_index") ?: 0).coerceIn(-1, 64),
                 toIndex = (o.intAny("to_index", "toIndex", "target_index") ?: 0).coerceIn(0, 64),
+                order = orderList,
                 durationMs = durOpMs,
                 startRatio = (o.floatAny("start_ratio", "startRatio", "trim_start") ?: 0f).coerceIn(0f, 0.98f),
                 endRatio = (o.floatAny("end_ratio", "endRatio", "trim_end") ?: 1f).coerceIn(0.02f, 1f),
@@ -326,7 +339,13 @@ object MakeEffectsSanitizer {
                 transitionType = safeTrans,
                 transitionMs = (o.longAny("transition_ms", "transitionMs", "duration_ms") ?: 350L).coerceIn(150L, 1200L),
                 volume = (o.floatAny("volume", "gain") ?: 1.0f).coerceIn(0f, 2.0f),
-                muted = o.boolAny("muted", "is_muted", "mute") ?: false
+                muted = o.boolAny("muted", "is_muted", "mute") ?: false,
+                chromaEnabled = o.boolAny("enabled", "chroma_enabled", "active") ?: true,
+                chromaColorHex = ckColorHex,
+                chromaStrength = normCk01(o.floatAny("strength", "intensity", "similarity") ?: 0.36f).coerceIn(0.02f, 1f),
+                chromaFeather = normCk01(o.floatAny("feather", "edge_feather", "smoothness") ?: 0.22f),
+                chromaShadow = normCk01(o.floatAny("shadow", "shadow_tolerance") ?: 0.35f),
+                chromaSpill = normCk01(o.floatAny("spill", "despill", "spill_suppression") ?: 0.55f)
             )
         }
 
@@ -1338,8 +1357,11 @@ object MakeEffectsSanitizer {
             raw in setOf("split", "cut", "cut_at_ms", "split_clip", "split_video") -> "split_at_ms"
             raw in setOf("delete_clip", "remove_clip", "delete_index", "remove_clip_index") -> "delete_clip_index"
             raw in setOf("delete_range", "cut_range", "remove_range", "delete_time_range", "cut_out") -> "delete_range_ms"
-            raw in setOf("duplicate", "duplicate_clip", "copy_clip", "clone_clip") -> "duplicate_clip_index"
+            raw in setOf("copy", "copy_clip", "copy_after", "insert_copy", "clone_after") -> "copy_clip_index"
+            raw in setOf("duplicate", "duplicate_clip", "duplicate_to_end", "clone_clip", "append_duplicate") -> "duplicate_clip_index"
+            raw in setOf("set_order", "clip_order", "sequence_clips", "resequence_clips", "reorder_sequence", "arrange_clips") -> "set_clip_order"
             raw in setOf("reorder", "move_clip", "swap_clips") -> "reorder_clips"
+            raw in setOf("chroma_key", "chroma", "green_screen", "remove_green_screen", "set_chroma_key", "key_color") -> "set_clip_chroma_key"
             raw in setOf("speed", "clip_speed", "set_speed") -> "set_clip_speed"
             raw in setOf("reverse", "reverse_video", "invert_clip", "play_backwards") -> "reverse_clip"
             raw in setOf("transition", "clip_transition", "set_transition") -> "set_clip_transition"

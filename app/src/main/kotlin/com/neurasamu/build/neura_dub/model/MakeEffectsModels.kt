@@ -410,6 +410,7 @@ data class EffectsTimelineOp(
     val op: String,
     val clipIndex: Int = 0,
     val toIndex: Int = 0,
+    val order: List<Int> = emptyList(),
     val durationMs: Long = 2_000L,
     val startRatio: Float = 0f,
     val endRatio: Float = 1f,
@@ -420,7 +421,13 @@ data class EffectsTimelineOp(
     val transitionType: String = "none",
     val transitionMs: Long = 350L,
     val volume: Float = 1.0f,
-    val muted: Boolean = false
+    val muted: Boolean = false,
+    val chromaEnabled: Boolean = true,
+    val chromaColorHex: Long = 0xFF00FF00L,
+    val chromaStrength: Float = 0.36f,
+    val chromaFeather: Float = 0.22f,
+    val chromaShadow: Float = 0.35f,
+    val chromaSpill: Float = 0.55f
 )
 
 @Serializable

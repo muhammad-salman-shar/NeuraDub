@@ -104,6 +104,10 @@ fun CanvasToolPanel(
     onAlignEndOrBottom: () -> Unit,
     onToggleFitFill: () -> Unit,
     onApplyAllClips: () -> Unit,
+    hasKeyframeAtPlayhead: Boolean = false,
+    keyframeCount: Int = 0,
+    onToggleCameraKeyframe: () -> Unit = {},
+    onOpenKeyframeStudio: () -> Unit = {},
     onConfirmDone: () -> Unit
 ) {
     val isVerticalSlack = clipAspectRatio > canvasAspectRatio + 0.015f
@@ -158,17 +162,53 @@ fun CanvasToolPanel(
                 }
             }
 
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(onClick = onConfirmDone)
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
-                contentAlignment = Alignment.Center
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                SingleCheckIcon(
-                    tint = Color.White,
-                    modifier = Modifier.size(22.dp)
-                )
+                // Camera Keyframe Diamond Button right inside Canvas/Camera tool!
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(
+                            if (hasKeyframeAtPlayhead) Color(0xFF2B2412) else Color(0xFF23232A)
+                        )
+                        .border(
+                            1.dp,
+                            if (hasKeyframeAtPlayhead) Color(0xFFFFC107) else Color(0xFF3A3A46),
+                            RoundedCornerShape(8.dp)
+                        )
+                        .clickable(onClick = onToggleCameraKeyframe)
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = if (hasKeyframeAtPlayhead) "◆-" else "◇+",
+                        color = if (hasKeyframeAtPlayhead) Color(0xFFFFC107) else Color(0xFF00E5FF),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                    Text(
+                        text = if (keyframeCount > 0) "KF ($keyframeCount)" else "KF",
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onConfirmDone)
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    SingleCheckIcon(
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
             }
         }
 

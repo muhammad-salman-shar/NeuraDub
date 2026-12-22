@@ -469,6 +469,8 @@ fun PipToolBottomPanel(
     selectedPipId: String?,
     openEditTrigger: Int = 0,
     onSelectPip: (String?) -> Unit,
+    isPipChromaReticleActive: Boolean = false,
+    onTogglePipChromaReticle: (Boolean) -> Unit = {},
     onUpdateEdit: ((EditSnapshot) -> EditSnapshot) -> Unit,
     onCancel: () -> Unit,
     onConfirm: () -> Unit
@@ -875,6 +877,9 @@ fun PipToolBottomPanel(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            PipChip(if (isPipChromaReticleActive) "⊕ Picking" else "⊕ Pick", isPipChromaReticleActive) {
+                                onTogglePipChromaReticle(!isPipChromaReticleActive)
+                            }
                             PipChip(if (selectedPip.chromaKeyEnabled) "ON" else "OFF", selectedPip.chromaKeyEnabled) {
                                 updateSelected { it.copy(chromaKeyEnabled = !it.chromaKeyEnabled) }
                             }

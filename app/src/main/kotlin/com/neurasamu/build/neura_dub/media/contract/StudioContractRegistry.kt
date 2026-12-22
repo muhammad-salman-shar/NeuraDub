@@ -45,8 +45,9 @@ object StudioContractRegistry {
         "reset_timeline",
         "set_photo_duration", "apply_all_photo_duration",
         "trim_clip", "split_at_ms", "delete_clip_index", "delete_range_ms",
-        "duplicate_clip_index", "reorder_clips", "set_clip_speed", "reverse_clip",
-        "set_clip_transition", "apply_all_transitions", "set_clip_volume"
+        "copy_clip_index", "duplicate_clip_index", "reorder_clips", "set_clip_order",
+        "set_clip_speed", "reverse_clip",
+        "set_clip_transition", "apply_all_transitions", "set_clip_volume", "set_clip_chroma_key"
     )
 
     val AUDIO_OPS = listOf(
@@ -92,6 +93,11 @@ object StudioContractRegistry {
 - GPU Optical Flow Smooth Slow-Mo: Set root `"smooth_slow_mo": true` together with `set_clip_speed` (< 0.95x) or `speed_ramps` to synthesize crisp motion-compensated intermediate frames on GPU during export (zero blur, full HD).
 - Pro AI Text Styles & Custom Text Animations inside `kinetic_texts`: Supports 13 fonts (bold|sans|serif|condensed|mono|display|thin|light|medium|slab|casual|cursive|wide), is_bold, is_italic, is_all_caps, letter_spacing, skew_x (-0.45..0.45), gradient_enabled + gradient_start/gradient_mid/gradient_end/gradient_angle_deg, glow_enabled + glow_color/glow_radius, shadow_color/shadow_radius/shadow_offset_x/shadow_offset_y, label_corner_dp, style_name, AND inline custom JSON text motion via `custom_anim_in` / `custom_anim_out` { "easing": "elastic|bounce|overshoot|ease_out", "scale_from", "scale_to", "offset_x_from", "offset_y_from", "rotation_from", "alpha_from", "shake_amp", "pulse_amp", "typewriter" }.
 - Scene FX & Offline Subject FX (Character Effects) inside `visual_effects`: Supports all full-frame Scene FX AND offline character-segmented Subject FX (`subject_neon_outline`, `subject_aura_glow`, `subject_clone_echo`, `subject_electric_rim`, `subject_spotlight_pop`, `subject_holo_scan`) with `color` ("#00E5FF"), `intensity` (10..100), `speed` (0.3..4). Multi-layer effects created in Effects Studio automatically pack into a single movable compound clip.
+- Video Clip Copy vs Duplicate & Multi-Clip Sequence Reorder inside `timeline_ops`:
+  * `{ "op": "copy_clip_index", "clip_index": 0 }` inserts a copy IMMEDIATELY AFTER clip 0 (between clip 0 and clip 1).
+  * `{ "op": "duplicate_clip_index", "clip_index": 0 }` appends a duplicate AT THE VERY END of all clips.
+  * `{ "op": "set_clip_order", "order": [2, 0, 1] }` (or `reorder_clips` with `"order"`) rearranges multiple clips into ANY exact sequence in one step!
+  * `{ "op": "set_clip_chroma_key", "clip_index": 0, "enabled": true, "color": "#00FF00", "strength": 0.36, "feather": 0.22, "shadow": 0.35, "spill": 0.55 }` enables/tunes real-time YCbCr Chroma Key on any clip (use `clip_index: -1` for all clips).
 - Unknown top-level JSON keys trigger explicit warnings — use ONLY keys from this contract!
 """.trimIndent()
 }

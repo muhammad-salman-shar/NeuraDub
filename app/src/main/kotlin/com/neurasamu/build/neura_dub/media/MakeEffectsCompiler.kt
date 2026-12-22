@@ -247,19 +247,56 @@ object MakeEffectsCompiler {
                             }
                         }
                     }
-                    "duplicate_clip_index" -> {
+                    "copy_clip_index" -> {
                         if (op.clipIndex in clips.indices && clips.size < 40) {
                             val copyClip = clips[op.clipIndex].copy(id = UUID.randomUUID().toString())
                             clips.add(op.clipIndex + 1, copyClip)
                             appliedTimelineOps++
                         }
                     }
-                    "reorder_clips" -> {
-                        if (op.clipIndex in clips.indices && op.toIndex in clips.indices && op.clipIndex != op.toIndex) {
+                    "duplicate_clip_index" -> {
+                        if (op.clipIndex in clips.indices && clips.size < 40) {
+                            val dupClip = clips[op.clipIndex].copy(id = UUID.randomUUID().toString())
+                            clips.add(dupClip) // Appends duplicate at the end of all clips
+                            appliedTimelineOps++
+                        }
+                    }
+                    "set_clip_order", "reorder_clips" -> {
+                        if (op.order.isNotEmpty() && clips.size > 1) {
+                            val seen = LinkedHashSet<Int>()
+                            val reordered = mutableListOf<com.neurasamu.build.neura_dub.model.VideoClipItem>()
+                            for (idx in op.order) {
+                                if (idx in clips.indices && seen.add(idx)) {
+                                    reordered.add(clips[idx])
+                                }
+                            }
+                            for (i in clips.indices) {
+                                if (seen.add(i)) reordered.add(clips[i])
+                            }
+                            if (reordered.size == clips.size) {
+                                clips = reordered
+                                appliedTimelineOps++
+                            }
+                        } else if (op.op == "reorder_clips" && op.clipIndex in clips.indices && op.toIndex in clips.indices && op.clipIndex != op.toIndex) {
                             val moved = clips.removeAt(op.clipIndex)
                             clips.add(op.toIndex, moved)
                             appliedTimelineOps++
                         }
+                    }
+                    "set_clip_chroma_key" -> {
+                        val targets = if (op.clipIndex < 0) clips.indices.toList()
+                        else if (op.clipIndex in clips.indices) listOf(op.clipIndex) else emptyList()
+                        for (idx in targets) {
+                            clips[idx] = clips[idx].copy(
+                                chromaKeyEnabled = op.chromaEnabled,
+                                chromaKeyColorHex = op.chromaColorHex,
+                                chromaKeyStrength = op.chromaStrength.coerceIn(0f, 1f),
+                                chromaKeyFeather = op.chromaFeather.coerceIn(0f, 1f),
+                                chromaKeyShadow = op.chromaShadow.coerceIn(0f, 1f),
+                                chromaKeySpill = op.chromaSpill.coerceIn(0f, 1f)
+                            )
+                        }
+                        if (targets.isNotEmpty()) appliedTimelineOps++
                     }
                     "set_clip_speed" -> {
                         if (op.clipIndex in clips.indices) {

@@ -21,7 +21,16 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import com.neurasamu.build.neura_dub.ui.theme.StudioBg
+import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -121,13 +130,16 @@ fun ManualCutoutSheet(
     currentTimeMs: Long,
     onUpdateEdit: ((EditSnapshot) -> EditSnapshot) -> Unit,
     onOpenBackgroundTool: () -> Unit = {},
+    isChromaReticleActive: Boolean = false,
+    onToggleChromaReticle: (Boolean) -> Unit = {},
+    onCompareHoldChanged: (Boolean) -> Unit = {},
+    onCancel: () -> Unit = {},
     onDone: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val clips = project.effectiveVideoClips()
 
-    // Resolve the ACTUAL clip under the playhead (not always clip 0!)
     val (activeClipIdx, activeClip, clipStartGlobalMs) = remember(clips, currentTimeMs) {
         var acc = 0L
         var foundIdx = 0
@@ -144,27 +156,12 @@ fun ManualCutoutSheet(
         Triple(foundIdx, clips.getOrNull(foundIdx), foundStart)
     }
 
-    var selectedTab by remember { mutableIntStateOf(0) } // 0 = AI Cutout, 1 = Chroma Key
+    var selectedTab by remember { mutableIntStateOf(if (activeClip?.chromaKeyEnabled == true) 1 else 0) }
     val plan = project.editState.activeEffectsPlan
     val cutouts = plan?.cutoutReveals.orEmpty()
     var isExtracting by remember { mutableStateOf(false) }
     var progressPct by remember { mutableIntStateOf(0) }
     var status by remember { mutableStateOf<String?>(null) }
-
-    // Eyedropper frame bitmap for Pro Chroma Key
-    var eyedropperBmp by remember(activeClip?.id) { mutableStateOf<android.graphics.Bitmap?>(null) }
-    var pickerNormX by remember(activeClip?.id) { mutableFloatStateOf(0.15f) }
-    var pickerNormY by remember(activeClip?.id) { mutableFloatStateOf(0.20f) }
-    var pickerBoxSize by remember { mutableStateOf(IntSize(1, 1)) }
-
-    LaunchedEffect(selectedTab, activeClip?.id, currentTimeMs) {
-        if (selectedTab == 1 && activeClip != null) {
-            val localMs = ((activeClip.trimStartRatio * activeClip.durationMs).toLong() +
-                ((currentTimeMs - clipStartGlobalMs).coerceAtLeast(0L) * activeClip.speed).toLong())
-                .coerceIn(0L, activeClip.durationMs.coerceAtLeast(0L))
-            eyedropperBmp = SubjectCutoutEngine.extractFramePreviewBitmap(context, activeClip, localMs, maxDim = 480)
-        }
-    }
 
     fun updateActiveClip(transform: (com.neurasamu.build.neura_dub.model.VideoClipItem) -> com.neurasamu.build.neura_dub.model.VideoClipItem) {
         val targetId = activeClip?.id ?: return
@@ -176,12 +173,13 @@ fun ManualCutoutSheet(
 
     fun runCutout(mode: String) {
         val clip = activeClip ?: return
+        onToggleChromaReticle(false)
         isExtracting = true
         progressPct = 6
         status = if (clip.isPhoto) {
-            if (mode == "person") "Running On-Device Neural Cutout (HD)..." else "Isolating clean background (HD)..."
+            if (mode == "person") "Running Offline Neural Cutout (HD)..." else "Isolating background (HD)..."
         } else {
-            if (mode == "person") "Tracking subject frame-by-frame (Neural AI)..." else "Extracting clean background frame-by-frame..."
+            if (mode == "person") "Tracking subject frame-by-frame (Offline AI)..." else "Extracting background frame-by-frame..."
         }
         scope.launch {
             try {
@@ -225,9 +223,9 @@ fun ManualCutoutSheet(
                         snap.copy(activeEffectsPlan = p.copy(cutoutReveals = nonClean + cut))
                     }
                     status = if (mode == "person") {
-                        "Real Neural Cutout applied to clip #${activeClipIdx + 1}! Add BG anytime."
+                        "Neural Cutout applied to Clip #${activeClipIdx + 1}!"
                     } else {
-                        "Background isolated on clip #${activeClipIdx + 1}!"
+                        "Background isolated on Clip #${activeClipIdx + 1}!"
                     }
                 } else {
                     status = "Could not detect subject clearly."
@@ -242,73 +240,143 @@ fun ManualCutoutSheet(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(max = 500.dp)
+            .heightIn(max = 290.dp)
+            .background(Color(0xFF141418))
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(9.dp)
     ) {
+        // Persistent CapCut-style Top Bar: Left × (Cancel/Revert) · Tabs · Right ✓ (Confirm)
         Row(
-            Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
-                Text("Cutout & Chroma Key", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                Text(
-                    "Clip #${activeClipIdx + 1} · On-Device Neural AI & Pro YCbCr Keyer",
-                    color = Color(0xFF9A9AA6),
-                    fontSize = 11.sp
-                )
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFF25252E))
+                    .clickable {
+                        onToggleChromaReticle(false)
+                        onCancel()
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(StudioIcons.CloseCross, "Cancel", tint = Color.White, modifier = Modifier.size(15.dp))
             }
-            SheetActionPill("Done", accent = StudioCyan, onClick = onDone)
-        }
 
-        // Mode Tabs: [AI Cutout]  [Chroma Key]
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            SheetCategoryPill(
-                label = "AI Cutout",
-                selected = selectedTab == 0,
-                accent = StudioCyan,
-                onClick = { selectedTab = 0 }
-            )
-            SheetCategoryPill(
-                label = if (activeClip?.chromaKeyEnabled == true) "Chroma Key • ON" else "Chroma Key",
-                selected = selectedTab == 1,
-                accent = Color(0xFF4ADE80),
-                onClick = { selectedTab = 1 }
-            )
+            // Segmented Mode Switcher: AI Cutout | Chroma Key
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFF1C1D24))
+                    .border(1.dp, StudioBorder, RoundedCornerShape(12.dp))
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(if (selectedTab == 0) StudioCyan else Color.Transparent)
+                        .clickable {
+                            selectedTab = 0
+                            onToggleChromaReticle(false)
+                        }
+                        .padding(horizontal = 11.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        "AI Cutout",
+                        color = if (selectedTab == 0) Color.Black else Color(0xFFB5B5C2),
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(if (selectedTab == 1) Color(0xFF4ADE80) else Color.Transparent)
+                        .clickable {
+                            selectedTab = 1
+                            onToggleChromaReticle(true)
+                        }
+                        .padding(horizontal = 11.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        if (activeClip?.chromaKeyEnabled == true) "Chroma • ON" else "Chroma Key",
+                        color = if (selectedTab == 1) Color.Black else Color(0xFFB5B5C2),
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                // Hold-to-Compare Original button
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF23242D))
+                        .border(1.dp, StudioBorder, CircleShape)
+                        .pointerInput(Unit) {
+                            awaitEachGesture {
+                                awaitFirstDown(requireUnconsumed = false)
+                                onCompareHoldChanged(true)
+                                waitForUpOrCancellation()
+                                onCompareHoldChanged(false)
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(StudioIcons.CompareBeforeAfter, "Compare", tint = Color.White, modifier = Modifier.size(15.dp))
+                }
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(StudioCyan)
+                        .clickable {
+                            onToggleChromaReticle(false)
+                            onDone()
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(StudioIcons.CheckMark, "Confirm", tint = StudioBg, modifier = Modifier.size(16.dp))
+                }
+            }
         }
 
         if (selectedTab == 0) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Button(
                     onClick = { runCutout("person") },
                     enabled = !isExtracting,
-                    modifier = Modifier.weight(1f).height(46.dp),
+                    modifier = Modifier.weight(1f).height(42.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = StudioCyan, contentColor = Color.Black)
                 ) {
                     Text(
                         text = if (isExtracting) "Processing $progressPct%" else "Cutout Subject",
                         fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp
+                        fontSize = 12.5.sp
                     )
                 }
                 Button(
                     onClick = { runCutout("background") },
                     enabled = !isExtracting,
-                    modifier = Modifier.weight(1f).height(46.dp),
+                    modifier = Modifier.weight(1f).height(42.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF282832), contentColor = Color.White)
                 ) {
                     Text(
-                        text = if (isExtracting) "Please wait..." else "Keep Background",
+                        text = if (isExtracting) "Working..." else "Keep Background",
                         fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp
+                        fontSize = 12.5.sp
                     )
                 }
             }
@@ -323,7 +391,7 @@ fun ManualCutoutSheet(
             }
 
             if (!status.isNullOrBlank()) {
-                Text(status!!, color = StudioCyan, fontSize = 12.sp)
+                Text(status!!, color = StudioCyan, fontSize = 11.5.sp)
             }
 
             Row(
@@ -342,7 +410,6 @@ fun ManualCutoutSheet(
                 }
             }
         } else {
-            // PRO CHROMA KEY TAB
             val ckEnabled = activeClip?.chromaKeyEnabled ?: false
             val ckColorHex = activeClip?.chromaKeyColorHex ?: 0xFF00FF00L
             val ckStrength = activeClip?.chromaKeyStrength ?: 0.36f
@@ -350,16 +417,20 @@ fun ManualCutoutSheet(
             val ckShadow = activeClip?.chromaKeyShadow ?: 0.35f
             val ckSpill = activeClip?.chromaKeySpill ?: 0.55f
 
+            // Compact Chroma Key Action Bar: [Color Swatch + Pick on Video Reticle] + [ON/OFF Switch]
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
                     .background(Color(0xFF1D1D24))
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Box(
                         modifier = Modifier
                             .size(22.dp)
@@ -367,9 +438,20 @@ fun ManualCutoutSheet(
                             .background(Color(ckColorHex.toInt()))
                             .border(1.5.dp, Color.White, CircleShape)
                     )
-                    Column {
-                        Text("Enable Chroma Key", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        Text("Real-time YCbCr Keyer + Despill", color = Color(0xFF9A9AA6), fontSize = 10.sp)
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (isChromaReticleActive) Color(0xFF4ADE80) else Color(0xFF292B36))
+                            .border(1.dp, if (isChromaReticleActive) Color(0xFF4ADE80) else StudioBorder, RoundedCornerShape(8.dp))
+                            .clickable { onToggleChromaReticle(!isChromaReticleActive) }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = if (isChromaReticleActive) "⊕ Reticle Active" else "⊕ Pick on Video",
+                            color = if (isChromaReticleActive) Color.Black else Color.White,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
                 Switch(
@@ -377,74 +459,6 @@ fun ManualCutoutSheet(
                     onCheckedChange = { on -> updateActiveClip { it.copy(chromaKeyEnabled = on) } },
                     colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = Color(0xFF4ADE80))
                 )
-            }
-
-            // Interactive Frame Eyedropper Picker
-            val frameBmp = eyedropperBmp
-            if (frameBmp != null) {
-                val frameRatio = (frameBmp.width.toFloat() / frameBmp.height.coerceAtLeast(1).toFloat()).coerceIn(0.6f, 2.2f)
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        "Color Picker — tap or drag on frame to sample background",
-                        color = Color(0xFFBDBDC4),
-                        fontSize = 11.sp
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(118.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color.Black)
-                            .border(1.dp, StudioBorder, RoundedCornerShape(10.dp)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .height(118.dp)
-                                .aspectRatio(frameRatio)
-                                .onSizeChanged { pickerBoxSize = it }
-                                .pointerInput(frameBmp) {
-                                    detectTapGestures { pos ->
-                                        val nx = (pos.x / pickerBoxSize.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                        val ny = (pos.y / pickerBoxSize.height.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                        pickerNormX = nx
-                                        pickerNormY = ny
-                                        val sampled = ChromaKeyEngine.sampleNormalizedColorHex(frameBmp, nx, ny)
-                                        updateActiveClip { it.copy(chromaKeyEnabled = true, chromaKeyColorHex = sampled) }
-                                    }
-                                }
-                                .pointerInput(frameBmp) {
-                                    detectDragGestures { change, _ ->
-                                        change.consume()
-                                        val pos = change.position
-                                        val nx = (pos.x / pickerBoxSize.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                        val ny = (pos.y / pickerBoxSize.height.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                        pickerNormX = nx
-                                        pickerNormY = ny
-                                        val sampled = ChromaKeyEngine.sampleNormalizedColorHex(frameBmp, nx, ny)
-                                        updateActiveClip { it.copy(chromaKeyEnabled = true, chromaKeyColorHex = sampled) }
-                                    }
-                                }
-                        ) {
-                            Image(
-                                bitmap = frameBmp.asImageBitmap(),
-                                contentDescription = "Chroma Color Picker Frame",
-                                contentScale = ContentScale.FillBounds,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                            val cxPx = (pickerNormX * pickerBoxSize.width).roundToInt() - 14
-                            val cyPx = (pickerNormY * pickerBoxSize.height).roundToInt() - 14
-                            Box(
-                                modifier = Modifier
-                                    .offset { IntOffset(cxPx, cyPx) }
-                                    .size(28.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(ckColorHex.toInt()).copy(alpha = 0.55f))
-                                    .border(2.5.dp, Color.White, CircleShape)
-                            )
-                        }
-                    }
-                }
             }
 
             // Quick Key Color Presets
@@ -459,10 +473,10 @@ fun ManualCutoutSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
             ) {
                 presets.forEach { (label, hex) ->
-                    val sel = ckColorHex == hex
+                    val sel = ckColorHex == hex && ckEnabled
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
@@ -473,11 +487,11 @@ fun ManualCutoutSheet(
                             }
                             .padding(horizontal = 9.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(13.dp)
+                                .size(12.dp)
                                 .clip(CircleShape)
                                 .background(Color(hex.toInt()))
                                 .border(1.dp, Color.White.copy(alpha = 0.7f), CircleShape)
@@ -487,10 +501,9 @@ fun ManualCutoutSheet(
                 }
             }
 
-            // Pro Sliders: Intensity, Edge Feather, Shadow, Spill Suppression
             @Composable
             fun ChromaSliderRow(label: String, value: Float, onChange: (Float) -> Unit) {
-                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(label, color = Color(0xFFDCDCE2), fontSize = 11.sp, fontWeight = FontWeight.Medium)
                         Text("${(value * 100f).roundToInt()}%", color = Color(0xFF4ADE80), fontSize = 11.sp, fontWeight = FontWeight.Bold)
@@ -499,7 +512,7 @@ fun ManualCutoutSheet(
                         value = value.coerceIn(0f, 1f),
                         onValueChange = onChange,
                         valueRange = 0f..1f,
-                        modifier = Modifier.fillMaxWidth().height(26.dp),
+                        modifier = Modifier.fillMaxWidth().height(24.dp),
                         colors = SliderDefaults.colors(
                             thumbColor = Color.White,
                             activeTrackColor = Color(0xFF4ADE80),
@@ -543,6 +556,145 @@ fun ManualCutoutSheet(
                 }
             }
         }
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(6.dp))
+    }
+}
+
+/**
+ * CapCut/InShot-style Live On-Preview Draggable Chroma Key Crosshair Reticle (+).
+ * Draws directly on top of the live video stage so dragging samples exact screen pixels in real time
+ * for both Main Video Chroma Key and PIP Chroma Key!
+ */
+@Composable
+fun ChromaKeyReticleStageOverlay(
+    sourceUriOrPath: String?,
+    isPhoto: Boolean,
+    sourceDurationMs: Long,
+    trimStartRatio: Float,
+    sampleTimeMs: Long,
+    sampledColorHex: Long,
+    badgeLabel: String = "Drag reticle on screen color",
+    onSampleColorHex: (Long) -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    var boxSize by remember { mutableStateOf(IntSize(1, 1)) }
+    var normX by remember(sourceUriOrPath) { mutableFloatStateOf(0.25f) }
+    var normY by remember(sourceUriOrPath) { mutableFloatStateOf(0.32f) }
+    var frameBmp by remember(sourceUriOrPath, sampleTimeMs / 400L) { mutableStateOf<android.graphics.Bitmap?>(null) }
+
+    LaunchedEffect(sourceUriOrPath, isPhoto, sampleTimeMs / 400L) {
+        if (sourceUriOrPath.isNullOrBlank()) return@LaunchedEffect
+        val tempClip = com.neurasamu.build.neura_dub.model.VideoClipItem(
+            id = "reticle_sample",
+            uriString = sourceUriOrPath,
+            isPhoto = isPhoto,
+            durationMs = sourceDurationMs.coerceAtLeast(1000L),
+            trimStartRatio = trimStartRatio
+        )
+        val localMs = ((trimStartRatio * sourceDurationMs).toLong() + sampleTimeMs)
+            .coerceIn(0L, sourceDurationMs.coerceAtLeast(100L))
+        frameBmp = SubjectCutoutEngine.extractFramePreviewBitmap(context, tempClip, localMs, maxDim = 420)
+    }
+
+    fun pickAt(px: Float, py: Float) {
+        val nx = (px / boxSize.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+        val ny = (py / boxSize.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+        normX = nx
+        normY = ny
+        val bmp = frameBmp
+        if (bmp != null && !bmp.isRecycled) {
+            val hex = ChromaKeyEngine.sampleNormalizedColorHex(bmp, nx, ny)
+            onSampleColorHex(hex)
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .onSizeChanged { boxSize = it }
+            .pointerInput(frameBmp, boxSize) {
+                detectTapGestures { pos -> pickAt(pos.x, pos.y) }
+            }
+            .pointerInput(frameBmp, boxSize) {
+                detectDragGestures { change, _ ->
+                    change.consume()
+                    pickAt(change.position.x, change.position.y)
+                }
+            }
+    ) {
+        // Top live color pill + Done button
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 8.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(Color(0xD912131A))
+                .border(1.dp, Color(0xFF4ADE80).copy(alpha = 0.7f), RoundedCornerShape(18.dp))
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(16.dp)
+                    .clip(CircleShape)
+                    .background(Color(sampledColorHex.toInt()))
+                    .border(1.5.dp, Color.White, CircleShape)
+            )
+            Text(
+                text = badgeLabel,
+                color = Color.White,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = "×",
+                color = Color(0xFF4ADE80),
+                fontSize = 14.sp,
+                fontWeight = FontWeight.ExtraBold,
+                modifier = Modifier
+                    .clickable(onClick = onDismiss)
+                    .padding(horizontal = 4.dp)
+            )
+        }
+
+        // Precision Draggable Crosshair Reticle Ring (+) with Outer Sampled Color Halo
+        val reticleSizeDp = 52.dp
+        val halfPx = with(androidx.compose.ui.platform.LocalDensity.current) { (reticleSizeDp / 2).roundToPx() }
+        val cx = (normX * boxSize.width).roundToInt() - halfPx
+        val cy = (normY * boxSize.height).roundToInt() - halfPx
+
+        Box(
+            modifier = Modifier
+                .offset { IntOffset(cx, cy) }
+                .size(reticleSizeDp)
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val r = size.minDimension * 0.45f
+                val center = Offset(size.width * 0.5f, size.height * 0.5f)
+                drawCircle(
+                    color = Color(sampledColorHex.toInt()),
+                    radius = r,
+                    center = center,
+                    style = Stroke(width = 6.dp.toPx())
+                )
+                drawCircle(
+                    color = Color.White,
+                    radius = r + 3.dp.toPx(),
+                    center = center,
+                    style = Stroke(width = 1.6.dp.toPx())
+                )
+                drawCircle(
+                    color = Color.White,
+                    radius = r - 3.dp.toPx(),
+                    center = center,
+                    style = Stroke(width = 1.4.dp.toPx())
+                )
+                val arm = 8.dp.toPx()
+                drawLine(Color.White, Offset(center.x - arm, center.y), Offset(center.x + arm, center.y), strokeWidth = 1.8.dp.toPx())
+                drawLine(Color.White, Offset(center.x, center.y - arm), Offset(center.x, center.y + arm), strokeWidth = 1.8.dp.toPx())
+            }
+        }
     }
 }

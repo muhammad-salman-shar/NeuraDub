@@ -1360,6 +1360,68 @@ class StudioViewModel @Inject constructor(
         showBanner("Clip deleted")
     }
 
+    /**
+     * Copy: inserts an exact clone IMMEDIATELY AFTER the selected clip (between clip N and clip N+1).
+     */
+    fun copySelectedVideoClip() {
+        val current = _activeProject.value ?: return
+        val clips = current.effectiveVideoClips()
+        if (clips.isEmpty()) return
+        if (clips.size >= 40) {
+            showBanner("Maximum 40 video clips reached")
+            return
+        }
+        val selectedId = _selectedVideoClipId.value
+        val fallbackId = resolveGlobalTimeMsToClip(clips, _currentTimeMs.value.coerceAtLeast(0L)).second.id
+        val resolvedIdx = clips.indexOfFirst { it.id == selectedId }.takeIf { it >= 0 }
+            ?: clips.indexOfFirst { it.id == fallbackId }.takeIf { it >= 0 }
+            ?: 0
+        val src = clips[resolvedIdx]
+        val clone = src.copy(id = UUID.randomUUID().toString())
+        val updatedClips = clips.toMutableList().apply {
+            add(resolvedIdx + 1, clone)
+        }
+        val newTotalDur = updatedClips.sumOf { it.visibleDurationMs() }.coerceAtLeast(100L)
+        updateEdit(rebuildAudio = false) { it.copy(videoClips = updatedClips) }
+        val updatedProj = _activeProject.value?.copy(durationMs = newTotalDur)
+        _activeProject.value = updatedProj
+        if (updatedProj != null) scheduleAudioCacheRebuild(updatedProj, debounceMs = 0L)
+        _selectedVideoClipId.value = clone.id
+        _isVideoClipSelected.value = true
+        _activeClipIndex.value = resolvedIdx + 1
+        showBanner("Copied clip right after #${resolvedIdx + 1}")
+    }
+
+    /**
+     * Duplicate: appends an exact clone AT THE VERY END of all clips in the timeline.
+     */
+    fun duplicateSelectedVideoClip() {
+        val current = _activeProject.value ?: return
+        val clips = current.effectiveVideoClips()
+        if (clips.isEmpty()) return
+        if (clips.size >= 40) {
+            showBanner("Maximum 40 video clips reached")
+            return
+        }
+        val selectedId = _selectedVideoClipId.value
+        val fallbackId = resolveGlobalTimeMsToClip(clips, _currentTimeMs.value.coerceAtLeast(0L)).second.id
+        val resolvedIdx = clips.indexOfFirst { it.id == selectedId }.takeIf { it >= 0 }
+            ?: clips.indexOfFirst { it.id == fallbackId }.takeIf { it >= 0 }
+            ?: 0
+        val src = clips[resolvedIdx]
+        val clone = src.copy(id = UUID.randomUUID().toString())
+        val updatedClips = clips + clone
+        val newTotalDur = updatedClips.sumOf { it.visibleDurationMs() }.coerceAtLeast(100L)
+        updateEdit(rebuildAudio = false) { it.copy(videoClips = updatedClips) }
+        val updatedProj = _activeProject.value?.copy(durationMs = newTotalDur)
+        _activeProject.value = updatedProj
+        if (updatedProj != null) scheduleAudioCacheRebuild(updatedProj, debounceMs = 0L)
+        _selectedVideoClipId.value = clone.id
+        _isVideoClipSelected.value = true
+        _activeClipIndex.value = updatedClips.lastIndex
+        showBanner("Duplicated clip at end (#${updatedClips.size})")
+    }
+
     fun toggleMuteActiveVideoClip() {
         val current = _activeProject.value ?: return
         val clips = current.effectiveVideoClips()
@@ -2085,6 +2147,8 @@ class StudioViewModel @Inject constructor(
     fun selectVideoTool(tool: VideoTool) {
         when (tool) {
             VideoTool.SPLIT -> splitVideoClipAtPlayhead()
+            VideoTool.COPY -> copySelectedVideoClip()
+            VideoTool.DUPLICATE -> duplicateSelectedVideoClip()
             VideoTool.DELETE -> deleteSelectedVideoClip()
             VideoTool.REVERSE -> reverseSelectedVideoClip()
             else -> {
