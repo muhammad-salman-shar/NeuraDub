@@ -25,6 +25,8 @@ data class FrameEffectEval(
     val panY: Float = 0f,
     val rotationDeg: Float = 0f,
     val tiltDeg: Float = 0f,
+    val rotateYDeg: Float = 0f,
+    val perspectiveFov: Float = 45f,
     val rgbSplit: Float = 0f,
     val glitch: Float = 0f,
     val radialBlur: Float = 0f,
@@ -347,6 +349,8 @@ object EffectsMotionEngine {
         var panY = 0f
         var rotDeg = 0f
         var tiltDeg = 0f
+        var rotateYDeg = 0f
+        var perspectiveFov = plan.perspectiveFov.coerceIn(20f, 110f)
 
         // 1. Camera Keyframe Interpolation
         val kfs = plan.cameraKeyframes
@@ -357,6 +361,8 @@ object EffectsMotionEngine {
             panY += k.panY
             rotDeg += k.rotationDeg
             tiltDeg += k.tiltDeg
+            rotateYDeg += k.rotateYDeg
+            perspectiveFov = k.perspectiveFov
         } else if (kfs.size >= 2) {
             val first = kfs.first()
             val last = kfs.last()
@@ -364,10 +370,12 @@ object EffectsMotionEngine {
                 timeMs <= first.timeMs -> {
                     scale *= first.scale; panX += first.panX; panY += first.panY
                     rotDeg += first.rotationDeg; tiltDeg += first.tiltDeg
+                    rotateYDeg += first.rotateYDeg; perspectiveFov = first.perspectiveFov
                 }
                 timeMs >= last.timeMs -> {
                     scale *= last.scale; panX += last.panX; panY += last.panY
                     rotDeg += last.rotationDeg; tiltDeg += last.tiltDeg
+                    rotateYDeg += last.rotateYDeg; perspectiveFov = last.perspectiveFov
                 }
                 else -> {
                     for (i in 0 until kfs.size - 1) {
@@ -381,6 +389,8 @@ object EffectsMotionEngine {
                             panY += (a.panY + (b.panY - a.panY) * p)
                             rotDeg += (a.rotationDeg + (b.rotationDeg - a.rotationDeg) * p)
                             tiltDeg += (a.tiltDeg + (b.tiltDeg - a.tiltDeg) * p)
+                            rotateYDeg += (a.rotateYDeg + (b.rotateYDeg - a.rotateYDeg) * p)
+                            perspectiveFov = a.perspectiveFov + (b.perspectiveFov - a.perspectiveFov) * p
                             break
                         }
                     }
@@ -804,7 +814,9 @@ object EffectsMotionEngine {
             panX = panX.coerceIn(-0.8f, 0.8f),
             panY = panY.coerceIn(-0.8f, 0.8f),
             rotationDeg = rotDeg.coerceIn(-360f, 360f),
-            tiltDeg = tiltDeg.coerceIn(-45f, 45f),
+            tiltDeg = tiltDeg.coerceIn(-75f, 75f),
+            rotateYDeg = rotateYDeg.coerceIn(-75f, 75f),
+            perspectiveFov = perspectiveFov.coerceIn(20f, 110f),
             rgbSplit = rgbSplit.coerceIn(0f, 1f),
             glitch = glitch.coerceIn(0f, 1f),
             radialBlur = radialBlur.coerceIn(0f, 1f),

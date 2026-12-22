@@ -934,6 +934,10 @@ fun StudioVideoSurfacePlayer(
                     rotationZ = totalRotDeg
                 }
                 rotationX = fxEval.tiltDeg
+                rotationY = fxEval.rotateYDeg
+                val perspFovRad = Math.toRadians(fxEval.perspectiveFov.coerceIn(20f, 110f).toDouble())
+                val perspDistPx = (boxHpx * 0.5f) / kotlin.math.tan(perspFovRad * 0.5).toFloat().coerceAtLeast(0.15f)
+                cameraDistance = (perspDistPx / (72f * density.coerceAtLeast(0.5f))).coerceIn(1.5f, 40f)
 
                 val adj = VideoAdjustEngine.resolve(editState)
                 val applyAdjust = !bypassColorAdjust && !adj.isNeutral()

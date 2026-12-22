@@ -1913,19 +1913,39 @@ object StudioExportEngine {
                 uniform float uFxRotSin;
                 uniform float uAspect;
                 uniform float uMotionTileVs;
+                uniform float uTiltCos;
+                uniform float uTiltSin;
+                uniform float uRotYCos;
+                uniform float uRotYSin;
+                uniform float uPerspDist;
                 varying vec2 vTex;
                 varying vec2 vQuadUv;
                 void main() {
+                    float safeAspect = max(uAspect, 0.01);
+                    float safeDist = max(uPerspDist, 0.25);
                     if (uMotionTileVs > 0.5) {
-                        gl_Position = vec4(aPos.xy, 0.0, 1.0);
+                        float x0 = aPos.x * safeAspect;
+                        float y0 = -aPos.y;
+                        float x1 = x0 * uRotYCos;
+                        float z1 = -x0 * uRotYSin;
+                        float y2 = y0 * uTiltCos - z1 * uTiltSin;
+                        float z2 = y0 * uTiltSin + z1 * uTiltCos;
+                        float w = max(0.15, 1.0 - z2 / safeDist);
+                        gl_Position = vec4(x1 / safeAspect, -y2, 0.0, w);
                         vTex = aTex.xy;
                         vQuadUv = aTex.xy;
                     } else {
                         vec2 p = aPos.xy * uFxScale;
-                        vec2 pa = vec2(p.x * uAspect, p.y);
+                        vec2 pa = vec2(p.x * safeAspect, p.y);
                         vec2 pr = vec2(pa.x * uFxRotCos - pa.y * uFxRotSin, pa.x * uFxRotSin + pa.y * uFxRotCos);
-                        vec2 pf = vec2(pr.x / max(uAspect, 0.01), pr.y) + uFxPan;
-                        gl_Position = vec4(pf, 0.0, 1.0);
+                        float x0 = pr.x;
+                        float y0 = -pr.y;
+                        float x1 = x0 * uRotYCos;
+                        float z1 = -x0 * uRotYSin;
+                        float y2 = y0 * uTiltCos - z1 * uTiltSin;
+                        float z2 = y0 * uTiltSin + z1 * uTiltCos;
+                        float w = max(0.15, 1.0 - z2 / safeDist);
+                        gl_Position = vec4((x1 / safeAspect) + uFxPan.x * w, (-y2) + uFxPan.y * w, 0.0, w);
                         vTex = (uTexMatrix * aTex).xy;
                         vQuadUv = aTex.xy;
                     }
@@ -2771,6 +2791,15 @@ object StudioExportEngine {
             val fxPy = -(fx.panY + stab.panY) * 2f
             val fxCos = cos(fxRad).toFloat()
             val fxSin = sin(fxRad).toFloat()
+            val tiltRad = fx.tiltDeg.coerceIn(-75f, 75f) * PI / 180.0
+            val rotYRad = fx.rotateYDeg.coerceIn(-75f, 75f) * PI / 180.0
+            val perspFovRad = fx.perspectiveFov.coerceIn(20f, 110f) * PI / 180.0
+            val perspDist = (1.0 / kotlin.math.tan(perspFovRad * 0.5).coerceAtLeast(0.15)).toFloat()
+            GLES20.glUniform1f(uLoc(activeProg, "uTiltCos"), cos(tiltRad).toFloat())
+            GLES20.glUniform1f(uLoc(activeProg, "uTiltSin"), sin(tiltRad).toFloat())
+            GLES20.glUniform1f(uLoc(activeProg, "uRotYCos"), cos(rotYRad).toFloat())
+            GLES20.glUniform1f(uLoc(activeProg, "uRotYSin"), sin(rotYRad).toFloat())
+            GLES20.glUniform1f(uLoc(activeProg, "uPerspDist"), perspDist)
             GLES20.glUniform1f(uLoc(activeProg, "uMotionTileVs"), if (fx.motionTile) 1f else 0f)
             GLES20.glUniform1f(uLoc(activeProg, "uMtEnabled"), if (fx.motionTile) 1f else 0f)
             GLES20.glUniform1f(uLoc(activeProg, "uMtMirror"), if (fx.motionTileMirror) 1f else 0f)

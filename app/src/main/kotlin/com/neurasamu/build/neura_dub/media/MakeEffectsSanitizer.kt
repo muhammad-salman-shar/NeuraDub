@@ -240,6 +240,8 @@ object MakeEffectsSanitizer {
             ?: canvasObj?.boolAny("auto_motion_blur", "autoMotionBlur", "velocity_motion_blur")) ?: false
         val shutterAngle = (root.floatAny("shutter_angle", "shutterAngle")
             ?: canvasObj?.floatAny("shutter_angle", "shutterAngle") ?: 180f).coerceIn(15f, 360f)
+        val defaultPerspectiveFov = (root.floatAny("perspective_fov", "perspectiveFov", "fov")
+            ?: canvasObj?.floatAny("perspective_fov", "perspectiveFov", "fov") ?: 45f).coerceIn(20f, 110f)
         val canvasOps = if (canvasObj != null) {
             val rawAr = (canvasObj.strAny("aspect_ratio", "aspectRatio", "ratio") ?: "").trim().lowercase()
             val normAr = when (rawAr) {
@@ -456,7 +458,9 @@ object MakeEffectsSanitizer {
             val panX = (o.floatAny("pan_x", "x", "panX") ?: 0f).coerceIn(-0.6f, 0.6f)
             val panY = (o.floatAny("pan_y", "y", "panY") ?: 0f).coerceIn(-0.6f, 0.6f)
             val rot = (o.floatAny("rotation", "rotation_deg", "rotationDeg") ?: 0f).coerceIn(-180f, 180f)
-            val tilt = (o.floatAny("tilt", "tilt_deg", "tiltDeg") ?: 0f).coerceIn(-45f, 45f)
+            val tilt = (o.floatAny("rotate_x", "rotateX", "tilt", "tilt_deg", "tiltDeg", "pitch") ?: 0f).coerceIn(-75f, 75f)
+            val rotY = (o.floatAny("rotate_y", "rotateY", "yaw", "rotate_y_deg", "rotateYDeg") ?: 0f).coerceIn(-75f, 75f)
+            val fov = (o.floatAny("perspective_fov", "perspectiveFov", "fov") ?: defaultPerspectiveFov).coerceIn(20f, 110f)
             val ease = normalizeToken(o.strAny("easing", "curve") ?: "ease_in_out")
                 .let { if (it in VALID_EASINGS) it else "ease_in_out" }
             val kfId = o.strAny("id")?.take(48)?.ifBlank { null } ?: "kf_${keyframes.size}"
@@ -468,6 +472,8 @@ object MakeEffectsSanitizer {
                 panY = panY,
                 rotationDeg = rot,
                 tiltDeg = tilt,
+                rotateYDeg = rotY,
+                perspectiveFov = fov,
                 easing = ease,
                 cubicBezier = parseCubicBezier(o)
             )
@@ -1263,6 +1269,7 @@ object MakeEffectsSanitizer {
             motionTileMirror = motionTileMirror,
             autoMotionBlur = autoMotionBlur,
             shutterAngle = shutterAngle,
+            perspectiveFov = defaultPerspectiveFov,
             canvasOps = canvasOps,
             timelineOps = capWithWarning(timelineOps, 128, "timeline_ops"),
             audioOps = capWithWarning(audioOps, 128, "audio_ops"),

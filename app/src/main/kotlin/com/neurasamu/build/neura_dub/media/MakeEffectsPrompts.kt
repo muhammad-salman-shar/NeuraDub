@@ -263,7 +263,7 @@ cubic_bezier (optional override): [x1, y1, x2, y2]
    {
      "id": "kf_0", "time_ms": 0,
      "scale": 0.1..5.0, "pan_x": -1.5..1.5, "pan_y": -1.5..1.5,
-     "rotation": -180..180, "tilt": -45..45,
+     "rotation": -180..180, "rotate_x": -75..75, "rotate_y": -75..75, "perspective_fov": 20..110,
      "easing": "<easing>", "cubic_bezier": [0.16, 1.0, 0.30, 1.0]
    }
    (For static per-clip Camera without keyframes, use timeline_op: { "op": "set_clip_camera", "clip_index": 0, "pan_x": 0.0, "pan_y": 0.0, "zoom": 1.25, "rotation_deg": -12.0 })

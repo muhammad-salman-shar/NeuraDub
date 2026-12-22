@@ -195,7 +195,9 @@ object AiProjectInspector {
                             put("pan_x", round2(k.panX))
                             put("pan_y", round2(k.panY))
                             put("rotation", round1(k.rotationDeg))
-                            if (kotlin.math.abs(k.tiltDeg) > 0.05f) put("tilt", round1(k.tiltDeg))
+                            if (kotlin.math.abs(k.tiltDeg) > 0.05f) put("rotate_x", round1(k.tiltDeg))
+                            if (kotlin.math.abs(k.rotateYDeg) > 0.05f) put("rotate_y", round1(k.rotateYDeg))
+                            if (kotlin.math.abs(k.perspectiveFov - 45f) > 0.1f) put("perspective_fov", round1(k.perspectiveFov))
                             put("easing", k.easing)
                             if (k.cubicBezier.size == 4) {
                                 put("cubic_bezier", buildJsonArray {
@@ -352,6 +354,7 @@ object AiProjectInspector {
                         add(JsonPrimitive("motion_tile_mirror"))
                         add(JsonPrimitive("auto_motion_blur"))
                         add(JsonPrimitive("shutter_angle"))
+                        add(JsonPrimitive("true_3d_perspective_rotate_x_rotate_y_fov"))
                     })
                     put("limits", buildJsonObject {
                         put("camera_keyframes", 250)

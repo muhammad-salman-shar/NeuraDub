@@ -19,6 +19,7 @@ object StudioContractRegistry {
         "motion_tile", "motiontile", "mirror_edges", "mirroredges",
         "motion_tile_mirror", "motiontilemirror",
         "auto_motion_blur", "automotionblur", "velocity_motion_blur", "shutter_angle", "shutterangle",
+        "perspective_fov", "perspectivefov", "fov",
         "canvas_ops", "canvasops", "canvas",
         "timeline_ops", "timelineops", "timeline",
         "audio_ops", "audioops", "voiceover_ops",
@@ -106,7 +107,7 @@ object StudioContractRegistry {
   * Static/per-clip camera + per-clip flip: `{ "op": "set_clip_camera", "clip_index": 0, "pan_x": 0.15, "pan_y": -0.10, "zoom": 1.35, "rotation_deg": -15.0, "flip_x": true, "flip_y": false }` (use `clip_index: -1` for all clips; zoom `0.1..5.0`, rotation `-180..180`).
 - Keyframed Cutout Motion (`cutout_reveals`, up to 24 per pass, unique `"id"` preserved across merges):
   * Supports smooth glide motion: `from_x`/`from_y` -> `to_x`/`to_y`, `start_rotation` -> `end_rotation`, `start_opacity` -> `end_opacity`, `easing` + `cubic_bezier: [x1,y1,x2,y2]`, `drop_shadow: 0..1`, `motion_blur: 0..1`.
-  * Animated camera: use `camera_keyframes` with `scale`, `pan_x`, `pan_y`, `rotation`, `tilt`, and custom `cubic_bezier`.
+  * Animated camera (True 3D Perspective): use `camera_keyframes` with `scale`, `pan_x`, `pan_y`, `rotation`, `rotate_x` (`tilt`, `-75..75`), `rotate_y` (`-75..75`), `perspective_fov` (`20..110`, default `45`), and custom `cubic_bezier`.
 - LIVE PROJECT & TOOL STATUS INSPECTOR QUERY:
   * Whenever you need to inspect current timeline clips, camera values, active layers, or available tools before editing, output ONLY: `{"inspect": ["all"]}` (or specific scopes: `["timeline", "camera", "tools", "effects", "audio", "text", "pip"]`).
 - STRICT NO-PRESET & STEP-BY-STEP POLICY:

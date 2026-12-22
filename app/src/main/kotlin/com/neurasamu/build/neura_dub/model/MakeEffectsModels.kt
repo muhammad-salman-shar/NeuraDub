@@ -39,6 +39,8 @@ data class EffectsCameraKeyframe(
     val panY: Float = 0f,
     val rotationDeg: Float = 0f,
     val tiltDeg: Float = 0f,
+    val rotateYDeg: Float = 0f,
+    val perspectiveFov: Float = 45f,
     val easing: String = "ease_in_out",
     val cubicBezier: List<Float> = emptyList()
 )
@@ -511,6 +513,7 @@ data class MakeEffectsSpec(
     val motionTileMirror: Boolean = true,
     val autoMotionBlur: Boolean = false,
     val shutterAngle: Float = 180f,
+    val perspectiveFov: Float = 45f,
     val canvasOps: EffectsCanvasOps = EffectsCanvasOps(),
     val timelineOps: List<EffectsTimelineOp> = emptyList(),
     val audioOps: List<EffectsAudioOp> = emptyList(),
@@ -552,6 +555,7 @@ data class CompiledEffectsPlan(
     val motionTileMirror: Boolean = true,
     val autoMotionBlur: Boolean = false,
     val shutterAngle: Float = 180f,
+    val perspectiveFov: Float = 45f,
     val detectedBeatMs: List<Long> = emptyList(),
     val speedRamps: List<EffectsSpeedRampPoint> = emptyList(),
     val freezeFrames: List<EffectsFreezeFrame> = emptyList(),
