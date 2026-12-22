@@ -1780,8 +1780,8 @@ object StudioExportEngine {
             }
         private var clipScaleX: Float = 1f
         private var clipScaleY: Float = 1f
-        private var clipPanX: Float = 0f
-        private var clipPanY: Float = 0f
+        private var mtClipPanX: Float = 0f
+        private var mtClipPanY: Float = 0f
         private var clipRotCos: Float = 1f
         private var clipRotSin: Float = 0f
 
@@ -1879,8 +1879,8 @@ object StudioExportEngine {
             val initRotRad = Math.toRadians(rot.toDouble())
             clipScaleX = flipX * sx
             clipScaleY = sy
-            clipPanX = tx
-            clipPanY = ty
+            mtClipPanX = tx
+            mtClipPanY = ty
             clipRotCos = kotlin.math.cos(initRotRad).toFloat()
             clipRotSin = kotlin.math.sin(initRotRad).toFloat()
 
@@ -2657,8 +2657,8 @@ object StudioExportEngine {
             }
             clipScaleX = flipX * sx
             clipScaleY = flipY * sy
-            clipPanX = tx
-            clipPanY = ty
+            mtClipPanX = tx
+            mtClipPanY = ty
             clipRotCos = cosR
             clipRotSin = sinR
 
@@ -2781,7 +2781,7 @@ object StudioExportEngine {
             GLES20.glUniform1f(uLoc(activeProg, "uMtFxRotSin"), fxSin)
             GLES20.glUniform1f(uLoc(activeProg, "uMtAspect"), fxAspect)
             GLES20.glUniform2f(uLoc(activeProg, "uClipScale"), clipScaleX, clipScaleY)
-            GLES20.glUniform2f(uLoc(activeProg, "uClipPan"), clipPanX, clipPanY)
+            GLES20.glUniform2f(uLoc(activeProg, "uClipPan"), mtClipPanX, mtClipPanY)
             GLES20.glUniform1f(uLoc(activeProg, "uClipRotCos"), clipRotCos)
             GLES20.glUniform1f(uLoc(activeProg, "uClipRotSin"), clipRotSin)
             GLES20.glUniform1f(GLES20.glGetUniformLocation(activeProg, "uMotionBlur"), fx.motionBlur)
