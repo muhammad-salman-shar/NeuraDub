@@ -468,7 +468,13 @@ data class EffectsTimelineOp(
     val cameraFlipX: Boolean = false,
     val hasCameraFlipY: Boolean = false,
     val cameraFlipY: Boolean = false,
-    val customTransitionJson: String = ""
+    val customTransitionJson: String = "",
+    val reframeAspectRatio: String = "",
+    val reframeSmooth: Float = 0.65f,
+    val trackTargetType: String = "",
+    val trackTargetId: String = "",
+    val trackSeedX: Float = 0.5f,
+    val trackSeedY: Float = 0.5f
 )
 
 @Serializable

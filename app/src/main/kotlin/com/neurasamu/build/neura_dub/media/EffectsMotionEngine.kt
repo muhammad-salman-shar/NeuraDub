@@ -854,8 +854,8 @@ object EffectsMotionEngine {
         return FrameEffectEval(
             hasAnyEffect = true,
             scale = scale.coerceIn(0.45f, 2.8f),
-            panX = panX.coerceIn(-0.8f, 0.8f),
-            panY = panY.coerceIn(-0.8f, 0.8f),
+            panX = panX.coerceIn(-1.6f, 1.6f),
+            panY = panY.coerceIn(-1.6f, 1.6f),
             rotationDeg = rotDeg.coerceIn(-360f, 360f),
             tiltDeg = tiltDeg.coerceIn(-75f, 75f),
             rotateYDeg = rotateYDeg.coerceIn(-75f, 75f),

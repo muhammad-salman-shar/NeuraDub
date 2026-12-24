@@ -81,7 +81,8 @@ object MakeEffectsSanitizer {
         "reorder_clips", "set_clip_order", "set_clip_speed", "reverse_clip",
         "set_clip_transition", "apply_all_transitions", "set_clip_volume", "set_clip_chroma_key",
         "set_clip_camera", "flip_clip_horizontal", "flip_clip_vertical",
-        "add_blank_clip", "screenshot_at_ms"
+        "add_blank_clip", "screenshot_at_ms",
+        "auto_reframe", "motion_track"
     )
 
     private val VALID_AUDIO_OPS = setOf(
@@ -408,7 +409,13 @@ object MakeEffectsSanitizer {
                 cameraFlipX = o.boolAny("flip_x", "flipX", "flip_horizontal", "flipHorizontal", "mirror_x", "flipped", "enabled", "value") ?: false,
                 hasCameraFlipY = o.boolAny("flip_y", "flipY", "flip_vertical", "flipVertical", "mirror_y", "flipped", "enabled", "value") != null,
                 cameraFlipY = o.boolAny("flip_y", "flipY", "flip_vertical", "flipVertical", "mirror_y", "flipped", "enabled", "value") ?: false,
-                customTransitionJson = customTrJson
+                customTransitionJson = customTrJson,
+                reframeAspectRatio = o.strAny("aspect_ratio", "aspectRatio", "ratio", "target_ratio")?.trim().orEmpty(),
+                reframeSmooth = (o.floatAny("smooth", "smoothness", "smooth_strength") ?: 0.65f).coerceIn(0f, 1f),
+                trackTargetType = normalizeToken(o.strAny("target_type", "targetType", "layer_type", "attach_to") ?: ""),
+                trackTargetId = o.strAny("target_id", "targetId", "layer_id", "id")?.take(64).orEmpty(),
+                trackSeedX = (o.floatAny("seed_x", "seedX", "track_x", "x") ?: 0.5f).coerceIn(0.02f, 0.98f),
+                trackSeedY = (o.floatAny("seed_y", "seedY", "track_y", "y") ?: 0.5f).coerceIn(0.02f, 0.98f)
             )
         }
 
@@ -496,8 +503,8 @@ object MakeEffectsSanitizer {
             val o = el as? JsonObject ?: return@forEach
             val tMs = o.longAny("time_ms", "timestamp_ms", "at_ms", "timeMs") ?: return@forEach
             val scale = (o.floatAny("scale", "zoom") ?: 1.0f).coerceIn(0.5f, 2.6f)
-            val panX = (o.floatAny("pan_x", "x", "panX") ?: 0f).coerceIn(-0.6f, 0.6f)
-            val panY = (o.floatAny("pan_y", "y", "panY") ?: 0f).coerceIn(-0.6f, 0.6f)
+            val panX = (o.floatAny("pan_x", "x", "panX") ?: 0f).coerceIn(-1.6f, 1.6f)
+            val panY = (o.floatAny("pan_y", "y", "panY") ?: 0f).coerceIn(-1.6f, 1.6f)
             val rot = (o.floatAny("rotation", "rotation_deg", "rotationDeg") ?: 0f).coerceIn(-180f, 180f)
             val tilt = (o.floatAny("rotate_x", "rotateX", "tilt", "tilt_deg", "tiltDeg", "pitch") ?: 0f).coerceIn(-75f, 75f)
             val rotY = (o.floatAny("rotate_y", "rotateY", "yaw", "rotate_y_deg", "rotateYDeg") ?: 0f).coerceIn(-75f, 75f)
@@ -1594,6 +1601,8 @@ object MakeEffectsSanitizer {
             raw in setOf("transition", "clip_transition", "set_transition") -> "set_clip_transition"
             raw in setOf("all_transitions", "set_all_transitions") -> "apply_all_transitions"
             raw in setOf("volume", "clip_volume", "mute_clip", "set_volume") -> "set_clip_volume"
+            raw in setOf("reframe", "auto_reframe_9_16", "smart_reframe", "subject_reframe", "vertical_reframe") -> "auto_reframe"
+            raw in setOf("track", "track_object", "track_point", "pin_to_object", "object_track") -> "motion_track"
             else -> null
         }
     }

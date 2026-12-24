@@ -1,4 +1,7 @@
 package com.neurasamu.build.neura_dub.ui
+
+import com.neurasamu.build.neura_dub.media.MotionTrackingEngine
+import com.neurasamu.build.neura_dub.model.AnimatableProperty
 import kotlin.math.roundToLong
 
 import com.neurasamu.build.neura_dub.media.VideoStabilizerEngine
@@ -128,6 +131,7 @@ class StudioViewModel @Inject constructor(
     private var makeEffectsJob: Job? = null
     private var reverseClipJob: Job? = null
     private var stabilizeClipJob: Job? = null
+    private var motionTrackJob: Job? = null
 
     private val _activeProject = MutableStateFlow<StudioProject?>(null)
     val activeProject: StateFlow<StudioProject?> = _activeProject.asStateFlow()
@@ -2905,11 +2909,155 @@ class StudioViewModel @Inject constructor(
         reverseClipJob = null
         stabilizeClipJob?.cancel()
         stabilizeClipJob = null
+        motionTrackJob?.cancel()
+        motionTrackJob = null
         makeEffectsJob?.cancel()
         makeEffectsJob = null
         _effectsApplyState.value = MakeEffectsUiState()
         showBanner("Task stopped")
     }
+
+    fun runAutoReframe(targetAspectRatio: String = "9:16", smoothStrength: Float = 0.65f) {
+        val current = _activeProject.value ?: return
+        val clips = current.effectiveVideoClips()
+        if (clips.isEmpty()) {
+            showBanner("No video clip to reframe")
+            return
+        }
+        motionTrackJob?.cancel()
+        motionTrackJob = viewModelScope.launch {
+            _effectsApplyState.value = MakeEffectsUiState(
+                stage = EffectsApplyStage.LOADING,
+                progress = 0.05f,
+                statusLine = "Auto-Reframing to $targetAspectRatio..."
+            )
+            val reframe = MotionTrackingEngine.computeAutoReframeForTimeline(
+                context = appContext,
+                clips = clips,
+                targetAspectRatio = targetAspectRatio,
+                smoothStrength = smoothStrength
+            ) { p ->
+                _effectsApplyState.value = MakeEffectsUiState(
+                    stage = EffectsApplyStage.LOADING,
+                    progress = (0.05f + p * 0.92f).coerceIn(0.05f, 0.98f),
+                    statusLine = "Auto-Reframe $targetAspectRatio (${(p * 100).toInt()}%)"
+                )
+            }
+            if (reframe == null) {
+                _effectsApplyState.value = MakeEffectsUiState()
+                showBanner("Auto-Reframe could not analyze video frames")
+                return@launch
+            }
+            val latest = _activeProject.value ?: return@launch
+            val oldSnap = latest.editState
+            _undoStack.value = (_undoStack.value + oldSnap).takeLast(40)
+            _redoStack.value = emptyList()
+            val nextSnap = MotionTrackingEngine.applyAutoReframeToEditSnapshot(oldSnap, reframe)
+            val nextProj = latest.copy(editState = nextSnap, updatedAt = System.currentTimeMillis())
+            _activeProject.value = nextProj
+            scheduleDebouncedDraftSave(nextProj)
+            _effectsApplyState.value = MakeEffectsUiState()
+            showBanner("Auto-Reframe $targetAspectRatio ready (${reframe.keyframes.size} camera keyframes)")
+        }
+    }
+
+    fun runMotionTrackOnTarget(
+        targetType: String,
+        targetId: String,
+        seedX: Float,
+        seedY: Float,
+        seedTimeMs: Long,
+        keepRelativeOffset: Boolean = true
+    ) {
+        val current = _activeProject.value ?: return
+        val clips = current.effectiveVideoClips()
+        if (clips.isEmpty()) {
+            showBanner("No video clip to track")
+            return
+        }
+        val normType = targetType.trim().lowercase()
+        val snap = current.editState
+        val totalDur = current.effectiveTotalDurationMs()
+        val (winStart, winEnd, initX, initY) = when (normType) {
+            "pip" -> {
+                val p = snap.pipClips.firstOrNull { it.id == targetId } ?: snap.pipClips.firstOrNull()
+                    ?: run { showBanner("Add a PiP layer first to track"); return }
+                QuadTrackBounds(p.startTimeMs, p.startTimeMs + p.durationMs, p.x, p.y)
+            }
+            "text" -> {
+                val t = snap.textClips.firstOrNull { it.id == targetId } ?: snap.textClips.firstOrNull()
+                    ?: run { showBanner("Add a Text layer first to track"); return }
+                QuadTrackBounds(t.startMs, t.endMs(), t.posX, t.posY)
+            }
+            "mask" -> {
+                val m = snap.activeEffectsPlan?.maskLayers?.firstOrNull { it.id == targetId }
+                    ?: snap.activeEffectsPlan?.maskLayers?.firstOrNull()
+                    ?: run { showBanner("Add a Mask layer first to track"); return }
+                QuadTrackBounds(m.startMs, m.startMs + m.durationMs, m.x, m.y)
+            }
+            else -> {
+                showBanner("Select a PiP, Text, or Mask layer to track")
+                return
+            }
+        }
+        val safeStart = winStart.coerceIn(0L, totalDur)
+        val safeEnd = winEnd.coerceIn(safeStart + 100L, totalDur.coerceAtLeast(safeStart + 100L))
+        val offsetX = if (keepRelativeOffset) (initX - seedX) else 0f
+        val offsetY = if (keepRelativeOffset) (initY - seedY) else 0f
+        val propX = if (normType == "mask") AnimatableProperty.MASK_POS_X else AnimatableProperty.POS_X
+        val propY = if (normType == "mask") AnimatableProperty.MASK_POS_Y else AnimatableProperty.POS_Y
+
+        motionTrackJob?.cancel()
+        motionTrackJob = viewModelScope.launch {
+            _effectsApplyState.value = MakeEffectsUiState(
+                stage = EffectsApplyStage.LOADING,
+                progress = 0.05f,
+                statusLine = "Tracking object..."
+            )
+            val result = MotionTrackingEngine.trackPointAcrossTimeline(
+                context = appContext,
+                clips = clips,
+                windowStartMs = safeStart,
+                windowEndMs = safeEnd,
+                seedTimeMs = seedTimeMs.coerceIn(safeStart, safeEnd),
+                seedX = seedX,
+                seedY = seedY,
+                targetStartMs = safeStart,
+                propX = propX,
+                propY = propY
+            ) { p ->
+                _effectsApplyState.value = MakeEffectsUiState(
+                    stage = EffectsApplyStage.LOADING,
+                    progress = (0.05f + p * 0.92f).coerceIn(0.05f, 0.98f),
+                    statusLine = "Motion Tracking (${(p * 100).toInt()}%)"
+                )
+            }
+            if (result == null || result.keyframeCount == 0) {
+                _effectsApplyState.value = MakeEffectsUiState()
+                showBanner("Motion tracking could not lock onto frames")
+                return@launch
+            }
+            val latest = _activeProject.value ?: return@launch
+            val oldSnap = latest.editState
+            _undoStack.value = (_undoStack.value + oldSnap).takeLast(40)
+            _redoStack.value = emptyList()
+            val nextSnap = MotionTrackingEngine.applyTrackToEditSnapshot(
+                snapshot = oldSnap,
+                targetType = normType,
+                targetId = targetId,
+                trackResult = result,
+                offsetX = offsetX,
+                offsetY = offsetY
+            )
+            val nextProj = latest.copy(editState = nextSnap, updatedAt = System.currentTimeMillis())
+            _activeProject.value = nextProj
+            scheduleDebouncedDraftSave(nextProj)
+            _effectsApplyState.value = MakeEffectsUiState()
+            showBanner("Tracked ${normType.uppercase()} (${result.keyframeCount} keyframes)")
+        }
+    }
+
+    private data class QuadTrackBounds(val startMs: Long, val endMs: Long, val initX: Float, val initY: Float)
 
     fun clearEffectsApplyState() {
         _effectsApplyState.value = MakeEffectsUiState()
@@ -3146,6 +3294,71 @@ class StudioViewModel @Inject constructor(
                     }
                 }
                 finalSnapAfterReverse = finalSnapAfterReverse.copy(videoClips = mutableClips)
+            }
+
+            // Build 18: Execute AI JSON Auto-Reframe & Motion Track timeline_ops
+            val reframeOp = spec.timelineOps.lastOrNull { it.op == "auto_reframe" }
+            if (reframeOp != null && finalSnapAfterReverse.videoClips.isNotEmpty()) {
+                val ratio = reframeOp.reframeAspectRatio.ifBlank { "9:16" }
+                _effectsApplyState.value = MakeEffectsUiState(
+                    stage = EffectsApplyStage.LOADING,
+                    progress = 0.94f,
+                    statusLine = "AI Auto-Reframing to $ratio..."
+                )
+                val reframeRes = MotionTrackingEngine.computeAutoReframeForTimeline(
+                    context = appContext,
+                    clips = finalSnapAfterReverse.videoClips,
+                    targetAspectRatio = ratio,
+                    smoothStrength = reframeOp.reframeSmooth
+                )
+                if (reframeRes != null) {
+                    finalSnapAfterReverse = MotionTrackingEngine.applyAutoReframeToEditSnapshot(finalSnapAfterReverse, reframeRes)
+                }
+            }
+            val trackOps = spec.timelineOps.filter { it.op == "motion_track" }
+            for (tOp in trackOps) {
+                val tType = tOp.trackTargetType.ifBlank {
+                    when {
+                        finalSnapAfterReverse.pipClips.isNotEmpty() -> "pip"
+                        finalSnapAfterReverse.textClips.isNotEmpty() -> "text"
+                        else -> "mask"
+                    }
+                }
+                val (wStart, wEnd) = when (tType) {
+                    "pip" -> finalSnapAfterReverse.pipClips.firstOrNull { it.id == tOp.trackTargetId || tOp.trackTargetId.isBlank() }
+                        ?.let { it.startTimeMs to (it.startTimeMs + it.durationMs) } ?: (0L to newDur)
+                    "text" -> finalSnapAfterReverse.textClips.firstOrNull { it.id == tOp.trackTargetId || tOp.trackTargetId.isBlank() }
+                        ?.let { it.startMs to it.endMs() } ?: (0L to newDur)
+                    else -> finalSnapAfterReverse.activeEffectsPlan?.maskLayers?.firstOrNull { it.id == tOp.trackTargetId || tOp.trackTargetId.isBlank() }
+                        ?.let { it.startMs to (it.startMs + it.durationMs) } ?: (0L to newDur)
+                }
+                _effectsApplyState.value = MakeEffectsUiState(
+                    stage = EffectsApplyStage.LOADING,
+                    progress = 0.96f,
+                    statusLine = "AI Motion Tracking ${tType.uppercase()}..."
+                )
+                val propX = if (tType == "mask") AnimatableProperty.MASK_POS_X else AnimatableProperty.POS_X
+                val propY = if (tType == "mask") AnimatableProperty.MASK_POS_Y else AnimatableProperty.POS_Y
+                val tRes = MotionTrackingEngine.trackPointAcrossTimeline(
+                    context = appContext,
+                    clips = finalSnapAfterReverse.videoClips,
+                    windowStartMs = wStart,
+                    windowEndMs = wEnd,
+                    seedTimeMs = if (tOp.atMs > 0L) tOp.atMs else wStart,
+                    seedX = tOp.trackSeedX,
+                    seedY = tOp.trackSeedY,
+                    targetStartMs = wStart,
+                    propX = propX,
+                    propY = propY
+                )
+                if (tRes != null) {
+                    finalSnapAfterReverse = MotionTrackingEngine.applyTrackToEditSnapshot(
+                        snapshot = finalSnapAfterReverse,
+                        targetType = tType,
+                        targetId = tOp.trackTargetId,
+                        trackResult = tRes
+                    )
+                }
             }
 
             val updatedProject = latestProject.copy(
