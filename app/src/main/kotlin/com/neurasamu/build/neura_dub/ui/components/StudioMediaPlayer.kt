@@ -83,7 +83,11 @@ private object PhotoStageBitmapCache {
         if (uriStr.isNullOrBlank()) return null
         get(uriStr)?.let { return it }
         return try {
-            val localFile = File(uriStr)
+            val localFile = if (uriStr.startsWith("file://")) {
+                File(Uri.parse(uriStr).path ?: uriStr)
+            } else {
+                File(uriStr)
+            }
             val rawBmp = if (localFile.exists() && localFile.isFile) {
                 val optsBounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeFile(localFile.absolutePath, optsBounds)

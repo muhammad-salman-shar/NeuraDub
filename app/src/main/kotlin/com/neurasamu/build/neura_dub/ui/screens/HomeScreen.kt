@@ -104,13 +104,17 @@ fun HomeScreen(
             onDismiss = { pickerMode = null },
             onMediaSelected = { item ->
                 pickerMode = null
-                onStartProject(
-                    activePicker,
-                    item.uri,
-                    item.title,
-                    item.durationMs,
-                    false
-                )
+                if (isVideo) {
+                    onStartMultiMediaProject(listOf(item))
+                } else {
+                    onStartProject(
+                        activePicker,
+                        item.uri,
+                        item.title,
+                        item.durationMs,
+                        false
+                    )
+                }
             },
             onMultiMediaSelected = if (isVideo) {
                 { items ->
