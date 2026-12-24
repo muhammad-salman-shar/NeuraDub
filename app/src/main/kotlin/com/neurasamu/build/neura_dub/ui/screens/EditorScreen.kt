@@ -27,7 +27,10 @@ import com.neurasamu.build.neura_dub.ui.components.TextStyleEditorSheet
 import com.neurasamu.build.neura_dub.ui.components.MakeEffectsUiState
 import com.neurasamu.build.neura_dub.ui.components.MakeEffectsBottomSheetContent
 import com.neurasamu.build.neura_dub.ui.components.AnimationActionToolbar
+import androidx.compose.runtime.mutableIntStateOf
+import com.neurasamu.build.neura_dub.ui.components.AdjustActionToolbar
 import com.neurasamu.build.neura_dub.ui.components.EffectsActionToolbar
+import com.neurasamu.build.neura_dub.ui.components.ProColorAdjustBottomScreen
 import com.neurasamu.build.neura_dub.ui.components.CropToolBottomPanel
 import com.neurasamu.build.neura_dub.ui.components.BackgroundToolPanel
 import com.neurasamu.build.neura_dub.ui.components.MaskToolBottomPanel

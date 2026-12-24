@@ -2649,6 +2649,7 @@ private fun AdjustmentTimelineClipBox(
     }
 }
 
+@Composable
 private fun AnimationTimelineClipBox(
     clip: com.neurasamu.build.neura_dub.model.EffectsComboAnim,
     isSelected: Boolean,
