@@ -100,7 +100,8 @@ fun HomeScreen(
     onSaveAndDiscoverAiProvider: (String?, String, AiProviderType, String, String) -> Unit = { _, _, _, _, _ -> },
     onSelectAiProviderProfile: (String) -> Unit = {},
     onDeleteAiProviderProfile: (String) -> Unit = {},
-    onSelectAiModel: (String) -> Unit = {}
+    onSelectAiModel: (String) -> Unit = {},
+    onOpenAiEditMcp: () -> Unit = {}
 ) {
     var pickerMode by remember { mutableStateOf<ProjectMode?>(null) }
     var isVirtualStorageOpen by remember { mutableStateOf(false) }
@@ -284,7 +285,7 @@ fun HomeScreen(
                             listOf(StudioViolet.copy(alpha = 0.26f), StudioCyan.copy(alpha = 0.08f))
                         ),
                         accent = StudioViolet,
-                        onClick = { isVirtualStorageOpen = true }
+                        onClick = onOpenAiEditMcp
                     )
                 }
             }

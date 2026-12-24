@@ -198,6 +198,36 @@ class StudioViewModel @Inject constructor(
         _mcpAgentState.value = McpAgentUiState(maxSteps = _mcpAgentState.value.maxSteps)
     }
 
+    fun openMcpWorkspace(fromEditor: Boolean = false) {
+        pausePlayback()
+        mcpOpenedFromEditor = fromEditor
+        _isMcpWorkspaceOpen.value = true
+    }
+
+    fun closeMcpWorkspace() {
+        pausePlayback()
+        _isMcpWorkspaceOpen.value = false
+        if (!mcpOpenedFromEditor && _activeProject.value != null) {
+            saveDraftAndCloseEditor()
+        }
+        mcpOpenedFromEditor = false
+    }
+
+    fun openFullEditorFromMcp() {
+        pausePlayback()
+        mcpOpenedFromEditor = false
+        _isMcpWorkspaceOpen.value = false
+    }
+
+    fun loadMyFolderIntoMcpPreview() {
+        val created = createProjectFromStorageUris()
+        if (created == null) {
+            showBanner("Add at least 1 video or photo to My Folder first")
+        } else {
+            showBanner("Loaded ${created.effectiveVideoClips().size} clip(s) into Live Preview")
+        }
+    }
+
     fun stopMcpAgent() {
         mcpAgentJob?.cancel()
         mcpAgentJob = null
@@ -801,6 +831,9 @@ class StudioViewModel @Inject constructor(
     private var mcpAgentJob: Job? = null
     private val _mcpAgentState = MutableStateFlow(McpAgentUiState())
     val mcpAgentState: StateFlow<McpAgentUiState> = _mcpAgentState.asStateFlow()
+    private val _isMcpWorkspaceOpen = MutableStateFlow(false)
+    val isMcpWorkspaceOpen: StateFlow<Boolean> = _isMcpWorkspaceOpen.asStateFlow()
+    private var mcpOpenedFromEditor: Boolean = false
     private val mcpConversationHistory = mutableListOf<AgentConversationTurn>()
     private val mcpJsonParser = Json { ignoreUnknownKeys = true; isLenient = true }
 

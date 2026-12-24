@@ -2028,7 +2028,15 @@ fun EditorScreen(
                 onSavePreset = onSaveEffectsPreset,
                 onDeletePreset = onDeleteEffectsPreset,
                 onClearStatus = onClearEffectsApplyState,
-                onClose = onConfirmToolEditSession
+                onClose = onConfirmToolEditSession,
+                mcpAgentState = uiState.mcpAgentState,
+                aiProviderState = uiState.aiProviderState,
+                virtualStorageMyCount = uiState.virtualStorageMyCount,
+                virtualStorageRefCount = uiState.virtualStorageRefCount,
+                onSendMcpMessage = actions.onSendMcpMessage,
+                onStopMcpAgent = actions.onStopMcpAgent,
+                onClearMcpChat = actions.onClearMcpChat,
+                onOpenMcpWorkspace = actions.onOpenMcpWorkspaceFromEditor
             )
         }
     }

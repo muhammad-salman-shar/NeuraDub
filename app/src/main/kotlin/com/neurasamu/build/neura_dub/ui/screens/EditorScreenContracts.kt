@@ -1,5 +1,8 @@
 package com.neurasamu.build.neura_dub.ui.screens
 
+import com.neurasamu.build.neura_dub.model.AiProviderUiState
+import com.neurasamu.build.neura_dub.model.McpAgentUiState
+
 import com.neurasamu.build.neura_dub.ui.components.EffectsApplyStage
 import android.graphics.Bitmap
 import android.net.Uri
@@ -209,7 +212,11 @@ class EditorUiState(
     val showExportSheet: Boolean,
     val exportSettings: ExportSettings,
     val statusBanner: String?,
-    val canRevertBake: Boolean = false
+    val canRevertBake: Boolean = false,
+    val mcpAgentState: McpAgentUiState = McpAgentUiState(),
+    val aiProviderState: AiProviderUiState = AiProviderUiState(),
+    val virtualStorageMyCount: Int = 0,
+    val virtualStorageRefCount: Int = 0
 )
 
 class EditorCoreCallbacks(
@@ -224,6 +231,10 @@ class EditorCoreCallbacks(
     val onSetVideoClipStabilizeLevel: (String) -> Unit = {},
     val onRunAutoReframe: (String, Float) -> Unit = { _, _ -> },
     val onRunMotionTrack: (String, String, Float, Float, Long, Boolean) -> Unit = { _, _, _, _, _, _ -> },
+    val onSendMcpMessage: (String) -> Unit = {},
+    val onStopMcpAgent: () -> Unit = {},
+    val onClearMcpChat: () -> Unit = {},
+    val onOpenMcpWorkspaceFromEditor: () -> Unit = {},
     val onAppendMultiMediaClips: (List<DeviceMediaItem>) -> Unit = {},
     val onSetPhotoDurationMs: (Long) -> Unit = {},
     val onLiveResizePhotoClip: (String, Long) -> Unit = { _, _ -> },

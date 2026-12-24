@@ -1,5 +1,9 @@
 package com.neurasamu.build.neura_dub.ui.components
 
+import com.neurasamu.build.neura_dub.model.AiProviderUiState
+import com.neurasamu.build.neura_dub.model.McpAgentUiState
+import com.neurasamu.build.neura_dub.ui.theme.StudioViolet
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -105,7 +109,15 @@ fun MakeEffectsBottomSheetContent(
     onSavePreset: (String, String) -> Unit,
     onDeletePreset: (String) -> Unit,
     onClearStatus: () -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    mcpAgentState: McpAgentUiState = McpAgentUiState(),
+    aiProviderState: AiProviderUiState = AiProviderUiState(),
+    virtualStorageMyCount: Int = 0,
+    virtualStorageRefCount: Int = 0,
+    onSendMcpMessage: (String) -> Unit = {},
+    onStopMcpAgent: () -> Unit = {},
+    onClearMcpChat: () -> Unit = {},
+    onOpenMcpWorkspace: () -> Unit = {}
 ) {
     val clipboard = LocalClipboardManager.current
     var guideExpanded by remember { mutableStateOf(false) }
@@ -119,6 +131,7 @@ fun MakeEffectsBottomSheetContent(
     var inspectorNotice by remember { mutableStateOf<String?>(null) }
     var isExportingGrid by remember { mutableStateOf(false) }
     var isScanningSubjects by remember { mutableStateOf(false) }
+    var aiEditMode by remember { mutableStateOf(0) } // 0 = Manual JSON, 1 = Chat Mode (MCP)
 
     LaunchedEffect(justCopiedOutput) {
         if (justCopiedOutput) {
@@ -150,6 +163,84 @@ fun MakeEffectsBottomSheetContent(
         applyState.stage == EffectsApplyStage.LOADING ||
         applyState.stage == EffectsApplyStage.APPLYING
 
+    // Build 22: Dedicated Dual-Mode Chat View (non-nested scroll container)
+    if (aiEditMode == 1) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 6.dp)
+                .padding(bottom = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(StudioViolet.copy(alpha = 0.22f))
+                        .border(1.dp, StudioViolet, RoundedCornerShape(10.dp))
+                        .clickable { aiEditMode = 1 }
+                        .padding(vertical = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("Chat Mode (MCP)", color = StudioViolet, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(StudioSurfaceHighest)
+                        .border(1.dp, StudioBorder, RoundedCornerShape(10.dp))
+                        .clickable { aiEditMode = 0 }
+                        .padding(vertical = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("Manual JSON", color = TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(StudioCyan.copy(alpha = 0.14f))
+                        .border(1.dp, StudioCyan.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                        .clickable {
+                            onClose()
+                            onOpenMcpWorkspace()
+                        }
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                ) {
+                    Text("Split View", color = StudioCyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+
+            McpChatPanel(
+                agentState = mcpAgentState,
+                providerState = aiProviderState,
+                myFolderCount = virtualStorageMyCount,
+                refFolderCount = virtualStorageRefCount,
+                hasActiveProject = true,
+                onSendMessage = onSendMcpMessage,
+                onStopAgent = onStopMcpAgent,
+                onClearChat = onClearMcpChat,
+                onOpenAiApiConfig = {
+                    onClose()
+                    onOpenMcpWorkspace()
+                },
+                onOpenStorageTab = {
+                    onClose()
+                    onOpenMcpWorkspace()
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(450.dp)
+            )
+        }
+        return
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -158,6 +249,51 @@ fun MakeEffectsBottomSheetContent(
             .padding(bottom = 18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // Build 22: Dual Mode Switcher inside Editor AI Edit [Chat Mode | Manual JSON]
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(StudioSurfaceHighest)
+                    .border(1.dp, StudioBorder, RoundedCornerShape(10.dp))
+                    .clickable { aiEditMode = 1 }
+                    .padding(vertical = 8.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("Chat Mode (MCP)", color = TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(StudioCyan.copy(alpha = 0.2f))
+                    .border(1.dp, StudioCyan, RoundedCornerShape(10.dp))
+                    .clickable { aiEditMode = 0 }
+                    .padding(vertical = 8.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("Manual JSON", color = StudioCyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(StudioViolet.copy(alpha = 0.14f))
+                    .border(1.dp, StudioViolet.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                    .clickable {
+                        onClose()
+                        onOpenMcpWorkspace()
+                    }
+                    .padding(horizontal = 9.dp, vertical = 8.dp)
+            ) {
+                Text("Storage (${virtualStorageMyCount + virtualStorageRefCount})", color = StudioViolet, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+
         // 1. Sleek Top Header
         Row(
             modifier = Modifier.fillMaxWidth(),

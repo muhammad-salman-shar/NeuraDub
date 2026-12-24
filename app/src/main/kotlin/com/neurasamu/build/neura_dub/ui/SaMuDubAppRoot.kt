@@ -1,5 +1,8 @@
 package com.neurasamu.build.neura_dub.ui
 
+import com.neurasamu.build.neura_dub.model.VirtualFolder
+import com.neurasamu.build.neura_dub.ui.components.AiEditMcpWorkspaceScreen
+
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -61,9 +64,49 @@ fun SaMuDubAppRoot(
     val statusBanner by viewModel.statusBanner.collectAsState()
     val virtualStorageItems by viewModel.virtualStorageItems.collectAsState()
     val aiProviderState by viewModel.aiProviderState.collectAsState()
+    val mcpAgentState by viewModel.mcpAgentState.collectAsState()
+    val isMcpWorkspaceOpen by viewModel.isMcpWorkspaceOpen.collectAsState()
 
     val current = activeProject
     when {
+        isMcpWorkspaceOpen -> {
+            AiEditMcpWorkspaceScreen(
+                activeProject = current,
+                activeClipIndex = activeClipIndex,
+                isPlaying = isPlaying,
+                canUndo = undoStack.isNotEmpty(),
+                currentTimeMsState = viewModel.currentTimeMs,
+                playbackController = viewModel.playbackController,
+                masterAudioEngine = viewModel.masterAudioEngine,
+                statusBanner = statusBanner,
+                virtualStorageItems = virtualStorageItems,
+                aiProviderState = aiProviderState,
+                mcpAgentState = mcpAgentState,
+                onTogglePlay = viewModel::togglePlayback,
+                onUndo = viewModel::undo,
+                onPlayerReadyChanged = viewModel::onPlayerReadyChanged,
+                onPerfTelemetryTick = viewModel::onPerfTelemetryTick,
+                onClipMetadataResolved = viewModel::onClipMetadataResolved,
+                onAdvanceToClipIndex = viewModel::onAdvanceToClipIndex,
+                onFrameTimeUpdate = viewModel::onFrameTimeUpdate,
+                onMediaPlaybackCompleted = viewModel::onMediaPlaybackCompleted,
+                onMediaPlayerError = viewModel::onMediaPlayerError,
+                onLoadMyFolderIntoPreview = viewModel::loadMyFolderIntoMcpPreview,
+                onOpenFullEditor = viewModel::openFullEditorFromMcp,
+                onImportVirtualStorageMedia = viewModel::importToVirtualStorageFromMedia,
+                onImportVirtualStorageUris = viewModel::importToVirtualStorageFromUris,
+                onRemoveVirtualStorageItem = viewModel::removeVirtualStorageItem,
+                onClearVirtualStorageFolder = viewModel::clearVirtualStorageFolder,
+                onSaveAndDiscoverAiProvider = viewModel::saveAndDiscoverAiProvider,
+                onSelectAiProviderProfile = viewModel::selectAiProviderProfile,
+                onDeleteAiProviderProfile = viewModel::deleteAiProviderProfile,
+                onSelectAiModel = viewModel::selectAiModel,
+                onSendMcpMessage = viewModel::sendMcpUserMessage,
+                onStopMcpAgent = viewModel::stopMcpAgent,
+                onClearMcpChat = viewModel::clearMcpChat,
+                onBack = viewModel::closeMcpWorkspace
+            )
+        }
         current == null -> {
             HomeScreen(
                 drafts = drafts,
@@ -84,7 +127,8 @@ fun SaMuDubAppRoot(
                 onSaveAndDiscoverAiProvider = viewModel::saveAndDiscoverAiProvider,
                 onSelectAiProviderProfile = viewModel::selectAiProviderProfile,
                 onDeleteAiProviderProfile = viewModel::deleteAiProviderProfile,
-                onSelectAiModel = viewModel::selectAiModel
+                onSelectAiModel = viewModel::selectAiModel,
+                onOpenAiEditMcp = { viewModel.openMcpWorkspace(fromEditor = false) }
             )
         }
         isExportScreenOpen -> {
@@ -143,7 +187,11 @@ fun SaMuDubAppRoot(
                     showExportSheet = showExportSheet,
                     exportSettings = exportSettings,
                     statusBanner = statusBanner,
-                    canRevertBake = canRevertBake
+                    canRevertBake = canRevertBake,
+                    mcpAgentState = mcpAgentState,
+                    aiProviderState = aiProviderState,
+                    virtualStorageMyCount = virtualStorageItems.count { it.folder == VirtualFolder.MY },
+                    virtualStorageRefCount = virtualStorageItems.count { it.folder == VirtualFolder.REFERENCE }
                 ),
                 coreCallbacks = EditorCoreCallbacks(
                     onApplyMakeEffects = viewModel::applyMakeEffectsJson,
@@ -159,6 +207,10 @@ fun SaMuDubAppRoot(
                     onRunMotionTrack = { tType, tId, sx, sy, seedMs, keepOff ->
                         viewModel.runMotionTrackOnTarget(tType, tId, sx, sy, seedMs, keepOff)
                     },
+                    onSendMcpMessage = viewModel::sendMcpUserMessage,
+                    onStopMcpAgent = viewModel::stopMcpAgent,
+                    onClearMcpChat = viewModel::clearMcpChat,
+                    onOpenMcpWorkspaceFromEditor = { viewModel.openMcpWorkspace(fromEditor = true) },
                     onAppendMultiMediaClips = viewModel::appendMultipleMediaClips,
                     onSetPhotoDurationMs = viewModel::setPhotoClipDuration,
                     onLiveResizePhotoClip = viewModel::liveResizePhotoClip,
