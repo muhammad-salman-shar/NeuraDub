@@ -1,5 +1,8 @@
 package com.neurasamu.build.neura_dub.ui.components
 
+import androidx.compose.ui.graphics.CompositingStrategy
+import com.neurasamu.build.neura_dub.media.GpuBlendModeEngine
+
 import android.graphics.Bitmap
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -737,6 +740,13 @@ fun LiveOverlayPreviewTile(
                 .fillMaxWidth()
                 .aspectRatio(1f)
                 .clip(RoundedCornerShape(10.dp))
+                .graphicsLayer {
+                    compositingStrategy = if (GpuBlendModeEngine.isTrueBlend(blendMode)) {
+                        CompositingStrategy.Offscreen
+                    } else {
+                        CompositingStrategy.Auto
+                    }
+                }
                 .background(Color(0xFF14151C))
                 .border(
                     width = if (selected) 2.dp else 1.dp,

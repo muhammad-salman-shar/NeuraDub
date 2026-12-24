@@ -94,6 +94,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.viewinterop.AndroidView
 import com.neurasamu.build.neura_dub.media.ChromaKeyEngine
+import androidx.compose.ui.draw.drawWithContent
+import com.neurasamu.build.neura_dub.media.GpuBlendModeEngine
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlin.math.roundToInt
@@ -139,14 +141,13 @@ fun InteractivePipStageOverlay(
     LaunchedEffect(currentTimeMsState) {
         currentTimeMsState.collect { t -> liveTimeState.longValue = t }
     }
-    // Video PIPs with normal blend mode & standard shape run on 60fps Hardware TextureView+MediaPlayer!
+    // Video PIPs (including all GPU blend modes & AGSL Chroma Key) run on 60fps Hardware TextureView+MediaPlayer!
     fun canUseHardwareVideoPip(c: PipClipItem): Boolean {
         if (c.isPhoto || !c.cutoutPath.isNullOrBlank() || c.uriString.isBlank()) return false
-        val bmNormal = c.blendMode.equals("normal", ignoreCase = true) || c.blendMode.isBlank()
         val stdMask = c.maskShape.isBlank() || c.maskShape == "none" || c.maskShape == "circle" || c.maskShape == "rect"
         val chromaOk = !c.chromaKeyEnabled || Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
         val cropNone = c.cropLeft <= 0.01f && c.cropTop <= 0.01f && c.cropRight >= 0.99f && c.cropBottom >= 0.99f
-        return bmNormal && stdMask && chromaOk && cropNone && c.blurRadius <= 0.5f
+        return stdMask && chromaOk && cropNone && c.blurRadius <= 0.5f
     }
     val hwVideoPips = remember(pipClips) { pipClips.filter { canUseHardwareVideoPip(it) } }
     val hwVideoPipIds = remember(hwVideoPips) { hwVideoPips.map { it.id }.toSet() }
@@ -847,16 +848,8 @@ fun PipToolBottomPanel(
                             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            listOf(
-                                "normal" to "Normal",
-                                "screen" to "Screen",
-                                "multiply" to "Multiply",
-                                "overlay" to "Overlay",
-                                "add" to "Add",
-                                "lighten" to "Lighten",
-                                "darken" to "Darken"
-                            ).forEach { (id, lbl) ->
-                                PipChip(lbl, selectedPip.blendMode.equals(id, ignoreCase = true)) {
+                            GpuBlendModeEngine.UI_BLEND_MODES.forEach { (id, lbl) ->
+                                PipChip(lbl, GpuBlendModeEngine.normalize(selectedPip.blendMode) == id) {
                                     updateSelected { it.copy(blendMode = id) }
                                 }
                             }
@@ -1136,6 +1129,7 @@ private fun HardwareVideoPipLayer(
             try { RuntimeShader(ChromaKeyEngine.AGSL_CHROMA_KEY_SHADER) } catch (_: Throwable) { null }
         } else null
     }
+    val gpuBlendLayerPaint = remember { android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG) }
 
     // Master-clock synchronizer: auto-detects continuous playback vs paused scrubbing
     LaunchedEffect(clip.id, clip.uriString, preparedFlag.value, currentTimeMsState) {
@@ -1243,9 +1237,26 @@ private fun HardwareVideoPipLayer(
     }
     val borderStrokeDp = if (clip.borderWidthDp > 0.2f && clip.maskShape != "circle") clip.borderWidthDp.dp else 0.dp
 
+    val activeBlendMode = clip.blendMode
     Box(
         modifier = Modifier
             .size(boxWDp, boxHDp)
+            .drawWithContent {
+                if (GpuBlendModeEngine.isTrueBlend(activeBlendMode)) {
+                    GpuBlendModeEngine.applyToPaint(gpuBlendLayerPaint, activeBlendMode)
+                    drawIntoCanvas { canvas ->
+                        val nc = canvas.nativeCanvas
+                        val save = nc.saveLayer(null, gpuBlendLayerPaint)
+                        try {
+                            drawContent()
+                        } finally {
+                            nc.restoreToCount(save)
+                        }
+                    }
+                } else {
+                    drawContent()
+                }
+            }
             .graphicsLayer {
                 val tMs = liveTimeState.longValue
                 val inRange = tMs in latestClip.startTimeMs..(latestClip.startTimeMs + latestClip.durationMs)

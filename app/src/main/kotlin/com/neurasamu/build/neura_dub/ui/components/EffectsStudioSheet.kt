@@ -99,7 +99,7 @@ private val FX_OVERLAY_TYPES = listOf(
     "light_leak_crimson", "bokeh_orbs", "vignette_pulse", "gradient_wash"
 )
 
-private val FX_BLEND_MODES = listOf("screen", "add", "overlay", "normal", "multiply", "difference")
+private val FX_BLEND_MODES = listOf("screen", "add", "overlay", "soft_light", "multiply", "lighten", "darken", "normal")
 
 private const val EFFECT_AI_PROMPT = """You are creating a custom visual effect JSON for the SaMuDub Android Video Engine (schema_version 4).
 Return ONLY valid JSON. ALL visual_effects, overlay_layers, and subject_fx_layers in your JSON are automatically packed into ONE single movable compound effect clip!
@@ -1045,7 +1045,7 @@ private fun FxOverlaysPanel(
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             FX_BLEND_MODES.forEach { bm ->
-                FxTabPill(bm.uppercase(), selectedBlend == bm, FX_ACCENT) { onSelectBlend(bm) }
+                FxTabPill(bm.replace('_', ' ').uppercase(), selectedBlend == bm, FX_ACCENT) { onSelectBlend(bm) }
             }
         }
         // True 1:1 Animated 4-Column Overlay Preview Grid (packs each overlay onto the 5-lane timeline!)

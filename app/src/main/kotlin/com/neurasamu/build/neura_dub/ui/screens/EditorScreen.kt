@@ -123,6 +123,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
+import com.neurasamu.build.neura_dub.media.GpuBlendModeEngine
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -2327,9 +2330,24 @@ private fun StudioStagePreview(
             .aspectRatio(resolvedRatioFloat, matchHeightConstraintsFirst = resolvedRatioFloat < 1f)
     }
 
+    val hasTrueBlendLayers = remember(state.pipClips, state.activeEffectsPlan) {
+        state.pipClips.any { GpuBlendModeEngine.isTrueBlend(it.blendMode) } ||
+            (state.activeEffectsPlan?.overlayLayers?.any { GpuBlendModeEngine.isTrueBlend(it.blendMode) } == true) ||
+            (state.activeEffectsPlan?.visualEffects?.any { fx ->
+                fx.compoundOverlays.any { GpuBlendModeEngine.isTrueBlend(it.blendMode) }
+            } == true)
+    }
+
     Box(
         modifier = stageModifier
             .clip(RoundedCornerShape(12.dp))
+            .graphicsLayer {
+                compositingStrategy = if (hasTrueBlendLayers) {
+                    CompositingStrategy.Offscreen
+                } else {
+                    CompositingStrategy.Auto
+                }
+            }
             .background(Color.Black)
             .border(
                 width = 1.dp,
