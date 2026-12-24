@@ -2033,10 +2033,10 @@ fun EditorScreen(
                 aiProviderState = uiState.aiProviderState,
                 virtualStorageMyCount = uiState.virtualStorageMyCount,
                 virtualStorageRefCount = uiState.virtualStorageRefCount,
-                onSendMcpMessage = actions.onSendMcpMessage,
-                onStopMcpAgent = actions.onStopMcpAgent,
-                onClearMcpChat = actions.onClearMcpChat,
-                onOpenMcpWorkspace = actions.onOpenMcpWorkspaceFromEditor
+                onSendMcpMessage = coreCallbacks.onSendMcpMessage,
+                onStopMcpAgent = coreCallbacks.onStopMcpAgent,
+                onClearMcpChat = coreCallbacks.onClearMcpChat,
+                onOpenMcpWorkspace = coreCallbacks.onOpenMcpWorkspaceFromEditor
             )
         }
     }
