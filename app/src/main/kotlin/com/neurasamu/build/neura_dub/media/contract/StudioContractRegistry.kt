@@ -126,6 +126,8 @@ object StudioContractRegistry {
 - Blank Color Clips & Playhead Freeze-Frame Screenshots inside `timeline_ops`:
   * `{ "op": "add_blank_clip", "color": "#000000", "duration_ms": 2000, "clip_index": -1 }` inserts a solid-color photo clip (at `clip_index`, or appends at end when `-1`).
   * `{ "op": "screenshot_at_ms", "at_ms": 4500, "duration_ms": 2000 }` captures the exact frame at `at_ms` and inserts a crisp freeze-frame photo clip at that timestamp.
+- Pro Color Studio inside `adjustment_layers` (synced 1:1 with the visual Timeline Adjustment Strip):
+  * Each layer supports `label`, `filter_preset` (`original`/`vivid`/`anime`/`cinematic`/`warm`/`cool`/`moody`/`golden`/`noir`), `filter_strength`, 8-channel `hsl_hue`/`hsl_sat`/`hsl_lum` (arrays of 8 floats `-1..1` for Red, Orange, Yellow, Green, Cyan, Blue, Purple, Magenta), 5-point `curve_master`/`curve_red`/`curve_green`/`curve_blue` (arrays of 5 floats `0..1` at x=0, 0.25, 0.5, 0.75, 1.0), and `lut_path`/`lut_name`/`lut_strength` for imported `.cube` 3D LUTs.
 - Unknown top-level JSON keys trigger explicit warnings — use ONLY keys from this contract!
 """.trimIndent()
 }

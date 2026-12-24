@@ -1209,7 +1209,11 @@ object StudioExportEngine {
 
                 if (clip.isPhoto) {
                     val photoBmp = try {
-                        val localPhoto = File(clipUriStr)
+                        val localPhoto = if (clipUriStr.startsWith("file://")) {
+                            File(Uri.parse(clipUriStr).path ?: clipUriStr)
+                        } else {
+                            File(clipUriStr)
+                        }
                         val rawBmp = if (localPhoto.exists() && localPhoto.isFile) {
                             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                             BitmapFactory.decodeFile(localPhoto.absolutePath, bounds)
@@ -1934,6 +1938,10 @@ object StudioExportEngine {
         private var lastOverlaySig: String? = null
         private val uniformLocCache = HashMap<Int, HashMap<String, Int>>(4)
         private val cachedAdj = VideoAdjustEngine.resolve(state)
+        private val hasTimeAdjustmentLayers: Boolean = state.activeEffectsPlan?.adjustmentLayers?.isNotEmpty() == true
+        private var lutTexId: Int = 0
+        private var lastUploadedLutPath: String? = null
+        private var lastUploadedLutSize: Float = 0f
 
         private fun uLoc(prog: Int, name: String): Int {
             val map = uniformLocCache.getOrPut(prog) { HashMap(64) }
@@ -2113,6 +2121,71 @@ object StudioExportEngine {
                 uniform vec4 uHslS1;
                 uniform vec4 uHslL0;
                 uniform vec4 uHslL1;
+                uniform float uCurvesEnabled;
+                uniform vec4 uCurveM;
+                uniform vec4 uCurveR;
+                uniform vec4 uCurveG;
+                uniform vec4 uCurveB;
+                uniform vec4 uCurveEnd;
+                uniform sampler2D uLutTex;
+                uniform float uLutSize;
+                uniform float uLutStrength;
+
+                float evalCurve5(float x, vec4 c03, float c4) {
+                    float cx = clamp(x, 0.0, 1.0) * 4.0;
+                    float t = fract(cx);
+                    float t2 = t * t;
+                    float t3 = t2 * t;
+                    float p0; float p1; float m0; float m1;
+                    if (cx < 1.0) {
+                        p0 = c03.x; p1 = c03.y;
+                        m0 = (c03.y - c03.x);
+                        m1 = 0.5 * (c03.z - c03.x);
+                    } else if (cx < 2.0) {
+                        p0 = c03.y; p1 = c03.z;
+                        m0 = 0.5 * (c03.z - c03.x);
+                        m1 = 0.5 * (c03.w - c03.y);
+                    } else if (cx < 3.0) {
+                        p0 = c03.z; p1 = c03.w;
+                        m0 = 0.5 * (c03.w - c03.y);
+                        m1 = 0.5 * (c4 - c03.z);
+                    } else {
+                        p0 = c03.w; p1 = c4;
+                        m0 = 0.5 * (c4 - c03.z);
+                        m1 = (c4 - c03.w);
+                    }
+                    float h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
+                    float h10 = t3 - 2.0 * t2 + t;
+                    float h01 = -2.0 * t3 + 3.0 * t2;
+                    float h11 = t3 - t2;
+                    return clamp(h00 * p0 + h10 * m0 + h01 * p1 + h11 * m1, 0.0, 1.0);
+                }
+
+                vec3 softRollOff(vec3 c, float boostAmt) {
+                    vec3 safe = max(c, vec3(0.0));
+                    if (boostAmt <= 0.005) {
+                        return clamp(safe, 0.0, 1.0);
+                    }
+                    float knee = 0.85;
+                    vec3 over = max(safe - vec3(knee), vec3(0.0));
+                    vec3 rolled = vec3(knee) + 0.15 * (over / (over + vec3(0.15)));
+                    vec3 comp = min(safe, vec3(knee)) + (rolled - vec3(knee));
+                    return clamp(mix(clamp(safe, 0.0, 1.0), comp, clamp(boostAmt * 1.8, 0.0, 1.0)), 0.0, 1.0);
+                }
+
+                vec3 sampleLut3D(vec3 rgb, float n) {
+                    float maxIdx = n - 1.0;
+                    vec3 sc = clamp(rgb, 0.0, 1.0) * maxIdx;
+                    float b0 = floor(sc.b);
+                    float b1 = min(b0 + 1.0, maxIdx);
+                    float fb = sc.b - b0;
+                    float u0 = (b0 * n + sc.r + 0.5) / (n * n);
+                    float u1 = (b1 * n + sc.r + 0.5) / (n * n);
+                    float v = (sc.g + 0.5) / n;
+                    vec3 c0 = texture2D(uLutTex, vec2(u0, v)).rgb;
+                    vec3 c1 = texture2D(uLutTex, vec2(u1, v)).rgb;
+                    return mix(c0, c1, fb);
+                }
                 uniform float uRgbSplit;
                 uniform float uGlitch;
                 uniform float uRadialBlur;
@@ -2431,9 +2504,10 @@ object StudioExportEngine {
                         rgb = clamp(rgb + uNeonColor * neon * 1.15, 0.0, 1.0);
                     }
 
-                    rgb = clamp((rgb - 0.5) * uContrast + 0.5 + vec3(uBrightness * 1.15), 0.0, 1.0);
+                    float liftAmt = max(0.0, uBrightness) + max(0.0, uContrast - 1.0) * 0.35 + max(0.0, uHighlight) * 0.6;
+                    rgb = (rgb - 0.5) * uContrast + 0.5 + vec3(uBrightness * 1.15);
 
-                    float luma0 = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
+                    float luma0 = dot(clamp(rgb, 0.0, 1.0), vec3(0.2126, 0.7152, 0.0722));
                     if (abs(uHighlight) > 0.005) {
                         float hiMask = smoothstep(0.42, 0.98, luma0);
                         rgb += (rgb * 0.55 + 0.24) * (uHighlight * hiMask);
@@ -2446,7 +2520,7 @@ object StudioExportEngine {
                             rgb *= (1.0 + uShadow * 0.72 * shMask);
                         }
                     }
-                    rgb = clamp(rgb, 0.0, 1.0);
+                    rgb = softRollOff(rgb, liftAmt);
 
                     if (abs(uWarmth) > 0.005) {
                         rgb.r += uWarmth * 0.22;
@@ -2508,6 +2582,17 @@ object StudioExportEngine {
                         rgb = hsvToRgb(hsv);
                     }
 
+                    if (uCurvesEnabled > 0.5) {
+                        rgb.r = evalCurve5(evalCurve5(rgb.r, uCurveM, uCurveEnd.x), uCurveR, uCurveEnd.y);
+                        rgb.g = evalCurve5(evalCurve5(rgb.g, uCurveM, uCurveEnd.x), uCurveG, uCurveEnd.z);
+                        rgb.b = evalCurve5(evalCurve5(rgb.b, uCurveM, uCurveEnd.x), uCurveB, uCurveEnd.w);
+                    }
+
+                    if (uLutStrength > 0.005 && uLutSize >= 2.0) {
+                        vec3 lutRgb = sampleLut3D(rgb, uLutSize);
+                        rgb = mix(rgb, lutRgb, clamp(uLutStrength, 0.0, 1.0));
+                    }
+
                     if (uFade > 0.005) {
                         rgb = mix(rgb, vec3(0.14, 0.14, 0.16), uFade * 0.42);
                     }
@@ -2544,6 +2629,15 @@ object StudioExportEngine {
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+            val lTex = IntArray(1)
+            GLES20.glGenTextures(1, lTex, 0)
+            lutTexId = lTex[0]
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, lutTexId)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, CubeLutEngine.neutralLutBitmap, 0)
             val tex = IntArray(1)
             GLES20.glGenTextures(1, tex, 0)
             textureId = tex[0]
@@ -2856,7 +2950,7 @@ object StudioExportEngine {
             val aPos = GLES20.glGetAttribLocation(activeProg, "aPos")
             val aTex = GLES20.glGetAttribLocation(activeProg, "aTex")
             val uMat = GLES20.glGetUniformLocation(activeProg, "uTexMatrix")
-            val adj = cachedAdj
+            val adj = if (hasTimeAdjustmentLayers) VideoAdjustEngine.resolveAtTime(state, globalTimeMs) else cachedAdj
 
             val fxPre = if (hasEffectsPlan) EffectsMotionEngine.evaluate(state.activeEffectsPlan, globalTimeMs) else EffectsMotionEngine.NEUTRAL
             val activeVBuf = if (fxPre.motionTile) fullScreenVertexBuffer else vertexBuffer
@@ -2905,8 +2999,37 @@ object StudioExportEngine {
             GLES20.glUniform4f(GLES20.glGetUniformLocation(activeProg, "uHslH1"), adj.hslH[4], adj.hslH[5], adj.hslH[6], adj.hslH[7])
             GLES20.glUniform4f(GLES20.glGetUniformLocation(activeProg, "uHslS0"), adj.hslS[0], adj.hslS[1], adj.hslS[2], adj.hslS[3])
             GLES20.glUniform4f(GLES20.glGetUniformLocation(activeProg, "uHslS1"), adj.hslS[4], adj.hslS[5], adj.hslS[6], adj.hslS[7])
-            GLES20.glUniform4f(GLES20.glGetUniformLocation(activeProg, "uHslL0"), adj.hslL[0], adj.hslL[1], adj.hslL[2], adj.hslL[3])
-            GLES20.glUniform4f(GLES20.glGetUniformLocation(activeProg, "uHslL1"), adj.hslL[4], adj.hslL[5], adj.hslL[6], adj.hslL[7])
+            GLES20.glUniform4f(uLoc(activeProg, "uHslL0"), adj.hslL[0], adj.hslL[1], adj.hslL[2], adj.hslL[3])
+            GLES20.glUniform4f(uLoc(activeProg, "uHslL1"), adj.hslL[4], adj.hslL[5], adj.hslL[6], adj.hslL[7])
+            GLES20.glUniform1f(uLoc(activeProg, "uCurvesEnabled"), if (adj.hasCurves) 1f else 0f)
+            GLES20.glUniform4f(uLoc(activeProg, "uCurveM"), adj.curveMaster[0], adj.curveMaster[1], adj.curveMaster[2], adj.curveMaster[3])
+            GLES20.glUniform4f(uLoc(activeProg, "uCurveR"), adj.curveRed[0], adj.curveRed[1], adj.curveRed[2], adj.curveRed[3])
+            GLES20.glUniform4f(uLoc(activeProg, "uCurveG"), adj.curveGreen[0], adj.curveGreen[1], adj.curveGreen[2], adj.curveGreen[3])
+            GLES20.glUniform4f(uLoc(activeProg, "uCurveB"), adj.curveBlue[0], adj.curveBlue[1], adj.curveBlue[2], adj.curveBlue[3])
+            GLES20.glUniform4f(uLoc(activeProg, "uCurveEnd"), adj.curveMaster[4], adj.curveRed[4], adj.curveGreen[4], adj.curveBlue[4])
+            GLES20.glUniform1i(uLoc(activeProg, "sTex"), 0)
+            GLES20.glUniform1i(uLoc(activeProg, "uLutTex"), 1)
+            val reqLutPath = if (!adj.lutPath.isNullOrBlank() && adj.lutStrength > 0.005f) adj.lutPath else null
+            if (reqLutPath != null) {
+                if (reqLutPath != lastUploadedLutPath) {
+                    val atlas = CubeLutEngine.loadLutAtlas(reqLutPath)
+                    if (atlas != null && lutTexId != 0) {
+                        GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+                        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, lutTexId)
+                        GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, atlas.bitmap, 0)
+                        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+                        lastUploadedLutPath = reqLutPath
+                        lastUploadedLutSize = atlas.size.toFloat()
+                    } else {
+                        lastUploadedLutSize = 0f
+                    }
+                }
+                GLES20.glUniform1f(uLoc(activeProg, "uLutSize"), lastUploadedLutSize)
+                GLES20.glUniform1f(uLoc(activeProg, "uLutStrength"), if (lastUploadedLutSize >= 2f) adj.lutStrength.coerceIn(0f, 1f) else 0f)
+            } else {
+                GLES20.glUniform1f(uLoc(activeProg, "uLutSize"), 0f)
+                GLES20.glUniform1f(uLoc(activeProg, "uLutStrength"), 0f)
+            }
 
             val fx = fxPre
             val totalRotDeg = fx.rotationDeg + stab.rotDeg
@@ -3052,6 +3175,10 @@ object StudioExportEngine {
                 GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
             }
 
+            if (lutTexId != 0) {
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, lutTexId)
+            }
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
             if (external2dTexId != 0) {
                 GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, external2dTexId)
@@ -3110,6 +3237,10 @@ object StudioExportEngine {
             overlayCanvas = null
             watermarkLogo?.recycle()
             watermarkLogo = null
+            if (lutTexId != 0) {
+                GLES20.glDeleteTextures(1, intArrayOf(lutTexId), 0)
+                lutTexId = 0
+            }
             if (overlayTextureId != 0) {
                 GLES20.glDeleteTextures(1, intArrayOf(overlayTextureId), 0)
                 overlayTextureId = 0

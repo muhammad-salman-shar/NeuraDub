@@ -31,7 +31,14 @@ data class ResolvedAdjustParams(
     val sharpness: Float,
     val hslH: FloatArray,
     val hslS: FloatArray,
-    val hslL: FloatArray
+    val hslL: FloatArray,
+    val curveMaster: FloatArray = floatArrayOf(0f, 0.25f, 0.5f, 0.75f, 1f),
+    val curveRed: FloatArray = floatArrayOf(0f, 0.25f, 0.5f, 0.75f, 1f),
+    val curveGreen: FloatArray = floatArrayOf(0f, 0.25f, 0.5f, 0.75f, 1f),
+    val curveBlue: FloatArray = floatArrayOf(0f, 0.25f, 0.5f, 0.75f, 1f),
+    val hasCurves: Boolean = false,
+    val lutPath: String? = null,
+    val lutStrength: Float = 0f
 ) {
     fun isNeutral(): Boolean {
         if (abs(brightness) > 0.002f) return false
@@ -42,6 +49,8 @@ data class ResolvedAdjustParams(
         if (abs(shadow) > 0.002f) return false
         if (vignette > 0.002f) return false
         if (sharpness > 0.002f) return false
+        if (hasCurves) return false
+        if (!lutPath.isNullOrBlank() && lutStrength > 0.005f) return false
         for (i in 0 until 8) {
             if (abs(hslH[i]) > 0.002f || abs(hslS[i]) > 0.002f || abs(hslL[i]) > 0.002f) return false
         }
@@ -50,6 +59,8 @@ data class ResolvedAdjustParams(
 }
 
 object VideoAdjustEngine {
+
+    val DEFAULT_CURVE: List<Float> = listOf(0f, 0.25f, 0.5f, 0.75f, 1f)
 
     val HSL_CHANNEL_COLORS: List<Long> = listOf(
         0xFFE53935, // Red
@@ -60,6 +71,10 @@ object VideoAdjustEngine {
         0xFF1E88E5, // Blue
         0xFF8E24AA, // Purple
         0xFFD81B60  // Magenta
+    )
+
+    val HSL_CHANNEL_NAMES: List<String> = listOf(
+        "Red", "Orange", "Yellow", "Green", "Cyan", "Blue", "Purple", "Magenta"
     )
 
     val FILTER_PRESETS: List<VideoFilterPreset> = listOf(
@@ -74,32 +89,119 @@ object VideoAdjustEngine {
         VideoFilterPreset("noir", "Noir", 0xFF262626, contrast = 0.35f, saturation = -1.0f, shadow = -0.18f, vignette = 0.35f)
     )
 
-    fun resolve(state: EditSnapshot): ResolvedAdjustParams {
+    private fun toCurveArray(src: List<Float>): FloatArray = FloatArray(5) { i ->
+        (src.getOrNull(i) ?: DEFAULT_CURVE[i]).coerceIn(0f, 1f)
+    }
+
+    fun isCurveModified(curve: FloatArray): Boolean {
+        for (i in 0 until 5) {
+            if (abs(curve[i] - DEFAULT_CURVE[i]) > 0.004f) return true
+        }
+        return false
+    }
+
+    fun isCurveListModified(curve: List<Float>): Boolean {
+        for (i in 0 until 5) {
+            if (abs((curve.getOrNull(i) ?: DEFAULT_CURVE[i]) - DEFAULT_CURVE[i]) > 0.004f) return true
+        }
+        return false
+    }
+
+    fun resolve(state: EditSnapshot): ResolvedAdjustParams = resolveAtTime(state, -1L)
+
+    fun resolveAtTime(state: EditSnapshot, timeMs: Long): ResolvedAdjustParams {
         val preset = FILTER_PRESETS.firstOrNull { it.id == state.filterPresetId } ?: FILTER_PRESETS.first()
         val str = if (preset.id == "original") 0f else state.filterStrength.coerceIn(0f, 1f)
+
+        var brightness = state.brightness + preset.brightness * str
+        var contrast = state.contrast + preset.contrast * str
+        var warmth = state.warmth + preset.warmth * str
+        var saturation = state.saturation + preset.saturation * str
+        var highlight = state.highlight + preset.highlight * str
+        var shadow = state.shadow + preset.shadow * str
+        var vignette = state.vignette + preset.vignette * str
+        var sharpness = state.sharpness + preset.sharpness * str
 
         val hArr = FloatArray(8) { i -> (state.hslHue.getOrNull(i) ?: 0f).coerceIn(-1f, 1f) }
         val sArr = FloatArray(8) { i -> (state.hslSat.getOrNull(i) ?: 0f).coerceIn(-1f, 1f) }
         val lArr = FloatArray(8) { i -> (state.hslLum.getOrNull(i) ?: 0f).coerceIn(-1f, 1f) }
 
+        val cM = toCurveArray(state.curveMaster)
+        val cR = toCurveArray(state.curveRed)
+        val cG = toCurveArray(state.curveGreen)
+        val cB = toCurveArray(state.curveBlue)
+
+        var activeLutPath: String? = state.lutPath?.takeIf { it.isNotBlank() }
+        var activeLutStrength: Float = if (activeLutPath != null) state.lutStrength.coerceIn(0f, 1f) else 0f
+
+        if (timeMs >= 0L) {
+            val layers = state.activeEffectsPlan?.adjustmentLayers.orEmpty()
+            for (al in layers) {
+                if (timeMs in al.startMs..(al.startMs + al.durationMs)) {
+                    val op = al.opacity.coerceIn(0f, 1f)
+                    if (op <= 0.005f) continue
+
+                    if (al.filterPresetId != "original") {
+                        val lp = FILTER_PRESETS.firstOrNull { it.id == al.filterPresetId }
+                        if (lp != null) {
+                            val lStr = al.filterStrength.coerceIn(0f, 1f) * op
+                            brightness += lp.brightness * lStr
+                            contrast += lp.contrast * lStr
+                            warmth += lp.warmth * lStr
+                            saturation += lp.saturation * lStr
+                            highlight += lp.highlight * lStr
+                            shadow += lp.shadow * lStr
+                            vignette += lp.vignette * lStr
+                            sharpness += lp.sharpness * lStr
+                        }
+                    }
+
+                    for (i in 0 until 8) {
+                        hArr[i] = (hArr[i] + (al.hslHue.getOrNull(i) ?: 0f) * op).coerceIn(-1f, 1f)
+                        sArr[i] = (sArr[i] + (al.hslSat.getOrNull(i) ?: 0f) * op).coerceIn(-1f, 1f)
+                        lArr[i] = (lArr[i] + (al.hslLum.getOrNull(i) ?: 0f) * op).coerceIn(-1f, 1f)
+                    }
+
+                    for (i in 0 until 5) {
+                        val base = DEFAULT_CURVE[i]
+                        cM[i] = (cM[i] + ((al.curveMaster.getOrNull(i) ?: base) - base) * op).coerceIn(0f, 1f)
+                        cR[i] = (cR[i] + ((al.curveRed.getOrNull(i) ?: base) - base) * op).coerceIn(0f, 1f)
+                        cG[i] = (cG[i] + ((al.curveGreen.getOrNull(i) ?: base) - base) * op).coerceIn(0f, 1f)
+                        cB[i] = (cB[i] + ((al.curveBlue.getOrNull(i) ?: base) - base) * op).coerceIn(0f, 1f)
+                    }
+
+                    if (!al.lutPath.isNullOrBlank() && al.lutStrength > 0.005f) {
+                        activeLutPath = al.lutPath
+                        activeLutStrength = (al.lutStrength * op).coerceIn(0f, 1f)
+                    }
+                }
+            }
+        }
+
+        val hasCurves = isCurveModified(cM) || isCurveModified(cR) || isCurveModified(cG) || isCurveModified(cB)
+
         return ResolvedAdjustParams(
-            brightness = (state.brightness + preset.brightness * str).coerceIn(-0.6f, 0.6f),
-            contrast = (state.contrast + preset.contrast * str).coerceIn(0.35f, 2.2f),
-            warmth = (state.warmth + preset.warmth * str).coerceIn(-1f, 1f),
-            saturation = (state.saturation + preset.saturation * str).coerceIn(0f, 2.4f),
-            highlight = (state.highlight + preset.highlight * str).coerceIn(-1f, 1f),
-            shadow = (state.shadow + preset.shadow * str).coerceIn(-1f, 1f),
-            vignette = (state.vignette + preset.vignette * str).coerceIn(0f, 1f),
-            sharpness = (state.sharpness + preset.sharpness * str).coerceIn(0f, 1f),
+            brightness = brightness.coerceIn(-0.6f, 0.6f),
+            contrast = contrast.coerceIn(0.35f, 2.2f),
+            warmth = warmth.coerceIn(-1f, 1f),
+            saturation = saturation.coerceIn(0f, 2.4f),
+            highlight = highlight.coerceIn(-1f, 1f),
+            shadow = shadow.coerceIn(-1f, 1f),
+            vignette = vignette.coerceIn(0f, 1f),
+            sharpness = sharpness.coerceIn(0f, 1f),
             hslH = hArr,
             hslS = sArr,
-            hslL = lArr
+            hslL = lArr,
+            curveMaster = cM,
+            curveRed = cR,
+            curveGreen = cG,
+            curveBlue = cB,
+            hasCurves = hasCurves,
+            lutPath = activeLutPath,
+            lutStrength = activeLutStrength
         )
     }
 
-    /**
-     * Fallback ColorMatrix for Android 12 (API 31-32) when AGSL RuntimeShader (API 33+) is unavailable.
-     */
     fun buildFallbackColorMatrix(p: ResolvedAdjustParams): ColorMatrix {
         val cm = ColorMatrix()
         val avgHslS = p.hslS.average().toFloat()
@@ -124,11 +226,12 @@ object VideoAdjustEngine {
             cm.postConcat(hueM)
         }
 
+        val curveMidDelta = (p.curveMaster[2] - 0.5f) * 0.8f
         val c = (p.contrast + p.sharpness * 0.18f + (p.highlight - p.shadow) * 0.15f).coerceIn(0.35f, 2.3f)
-        val b = (p.brightness * 1.15f + (p.shadow * 0.16f) + (p.highlight * 0.12f) + avgHslL * 0.22f) * 255f
-        val rGain = (1f + p.warmth * 0.22f).coerceIn(0.65f, 1.35f)
-        val gGain = (1f + p.warmth * 0.04f).coerceIn(0.85f, 1.15f)
-        val bGain = (1f - p.warmth * 0.22f).coerceIn(0.65f, 1.35f)
+        val b = (p.brightness * 1.15f + curveMidDelta + (p.shadow * 0.16f) + (p.highlight * 0.12f) + avgHslL * 0.22f) * 255f
+        val rGain = (1f + p.warmth * 0.22f + (p.curveRed[2] - 0.5f) * 0.45f).coerceIn(0.55f, 1.45f)
+        val gGain = (1f + p.warmth * 0.04f + (p.curveGreen[2] - 0.5f) * 0.45f).coerceIn(0.55f, 1.45f)
+        val bGain = (1f - p.warmth * 0.22f + (p.curveBlue[2] - 0.5f) * 0.45f).coerceIn(0.55f, 1.45f)
         val tBase = (-0.5f * c + 0.5f) * 255f + b
 
         val toneM = ColorMatrix(
@@ -143,11 +246,9 @@ object VideoAdjustEngine {
         return cm
     }
 
-    /**
-     * Android 13+ (API 33+) real-time AGSL RuntimeShader matching OpenGL ES 2.0 export 1:1.
-     */
     const val AGSL_ADJUST_SHADER: String = """
         uniform shader content;
+        uniform shader uLutTex;
         uniform float2 uResolution;
         uniform float uBrightness;
         uniform float uContrast;
@@ -163,6 +264,14 @@ object VideoAdjustEngine {
         uniform float4 uHslS1;
         uniform float4 uHslL0;
         uniform float4 uHslL1;
+        uniform float uCurvesEnabled;
+        uniform float4 uCurveM;
+        uniform float4 uCurveR;
+        uniform float4 uCurveG;
+        uniform float4 uCurveB;
+        uniform float4 uCurveEnd;
+        uniform float uLutSize;
+        uniform float uLutStrength;
 
         float3 rgbToHsv(float3 c) {
             float4 K = float4(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0);
@@ -185,11 +294,80 @@ object VideoAdjustEngine {
             return clamp(1.0 - d / width, 0.0, 1.0);
         }
 
+        float evalCurve5(float x, float4 c03, float c4) {
+            float cx = clamp(x, 0.0, 1.0) * 4.0;
+            float t = fract(cx);
+            float t2 = t * t;
+            float t3 = t2 * t;
+            float y0 = c03.x;
+            float y1 = c03.y;
+            float y2 = c03.z;
+            float y3 = c03.w;
+            float y4 = c4;
+            float p0; float p1; float m0; float m1;
+            if (cx < 1.0) {
+                p0 = y0; p1 = y1;
+                m0 = (y1 - y0);
+                m1 = 0.5 * (y2 - y0);
+            } else if (cx < 2.0) {
+                p0 = y1; p1 = y2;
+                m0 = 0.5 * (y2 - y0);
+                m1 = 0.5 * (y3 - y1);
+            } else if (cx < 3.0) {
+                p0 = y2; p1 = y3;
+                m0 = 0.5 * (y3 - y1);
+                m1 = 0.5 * (y4 - y2);
+            } else {
+                p0 = y3; p1 = y4;
+                m0 = 0.5 * (y4 - y2);
+                m1 = (y4 - y3);
+            }
+            float h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
+            float h10 = t3 - 2.0 * t2 + t;
+            float h01 = -2.0 * t3 + 3.0 * t2;
+            float h11 = t3 - t2;
+            return clamp(h00 * p0 + h10 * m0 + h01 * p1 + h11 * m1, 0.0, 1.0);
+        }
+
+        float3 softRollOff(float3 c, float boostAmt) {
+            float3 safe = max(c, float3(0.0));
+            if (boostAmt <= 0.005) {
+                return clamp(safe, 0.0, 1.0);
+            }
+            float knee = 0.85;
+            float3 over = max(safe - float3(knee), float3(0.0));
+            float3 rolled = float3(knee) + 0.15 * (over / (over + float3(0.15)));
+            float3 comp = min(safe, float3(knee)) + (rolled - float3(knee));
+            return clamp(mix(clamp(safe, 0.0, 1.0), comp, clamp(boostAmt * 1.8, 0.0, 1.0)), 0.0, 1.0);
+        }
+
+        float3 sampleLut3D(float3 rgb, float n) {
+            float maxIdx = n - 1.0;
+            float3 sc = clamp(rgb, 0.0, 1.0) * maxIdx;
+            float r0 = floor(sc.r); float r1 = min(r0 + 1.0, maxIdx); float fr = sc.r - r0;
+            float g0 = floor(sc.g); float g1 = min(g0 + 1.0, maxIdx); float fg = sc.g - g0;
+            float b0 = floor(sc.b); float b1 = min(b0 + 1.0, maxIdx); float fb = sc.b - b0;
+
+            float3 c000 = float3(uLutTex.eval(float2(b0 * n + r0 + 0.5, g0 + 0.5)).rgb);
+            float3 c100 = float3(uLutTex.eval(float2(b0 * n + r1 + 0.5, g0 + 0.5)).rgb);
+            float3 c010 = float3(uLutTex.eval(float2(b0 * n + r0 + 0.5, g1 + 0.5)).rgb);
+            float3 c110 = float3(uLutTex.eval(float2(b0 * n + r1 + 0.5, g1 + 0.5)).rgb);
+            float3 c001 = float3(uLutTex.eval(float2(b1 * n + r0 + 0.5, g0 + 0.5)).rgb);
+            float3 c101 = float3(uLutTex.eval(float2(b1 * n + r1 + 0.5, g0 + 0.5)).rgb);
+            float3 c011 = float3(uLutTex.eval(float2(b1 * n + r0 + 0.5, g1 + 0.5)).rgb);
+            float3 c111 = float3(uLutTex.eval(float2(b1 * n + r1 + 0.5, g1 + 0.5)).rgb);
+
+            float3 c00 = mix(c000, c100, fr);
+            float3 c10 = mix(c010, c110, fr);
+            float3 c01 = mix(c001, c101, fr);
+            float3 c11 = mix(c011, c111, fr);
+            return mix(mix(c00, c10, fg), mix(c01, c11, fg), fb);
+        }
+
         half4 main(float2 fragCoord) {
             half4 src = content.eval(fragCoord);
             float3 rgb = float3(src.rgb);
 
-            // 1. Sharpen (5-tap unsharp mask)
             if (uSharpen > 0.005) {
                 float3 blur = (
                     float3(content.eval(fragCoord + float2(1.4, 0.0)).rgb) +
@@ -200,12 +378,10 @@ object VideoAdjustEngine {
                 rgb = clamp(rgb + (rgb - blur) * (uSharpen * 2.5), 0.0, 1.0);
             }
 
-            // 2. Lightness & Contrast
+            float liftAmt = max(0.0, uBrightness) + max(0.0, uContrast - 1.0) * 0.35 + max(0.0, uHighlight) * 0.6;
             rgb = (rgb - 0.5) * uContrast + 0.5 + float3(uBrightness * 1.15);
-            rgb = clamp(rgb, 0.0, 1.0);
 
-            // 3. Highlight & Shadow
-            float luma0 = dot(rgb, float3(0.2126, 0.7152, 0.0722));
+            float luma0 = dot(clamp(rgb, 0.0, 1.0), float3(0.2126, 0.7152, 0.0722));
             if (abs(uHighlight) > 0.005) {
                 float hiMask = smoothstep(0.42, 0.98, luma0);
                 rgb += (rgb * 0.55 + 0.24) * (uHighlight * hiMask);
@@ -218,9 +394,8 @@ object VideoAdjustEngine {
                     rgb *= (1.0 + uShadow * 0.72 * shMask);
                 }
             }
-            rgb = clamp(rgb, 0.0, 1.0);
+            rgb = softRollOff(rgb, liftAmt);
 
-            // 4. Warmth
             if (abs(uWarmth) > 0.005) {
                 rgb.r += uWarmth * 0.22;
                 rgb.g += uWarmth * 0.05;
@@ -228,11 +403,9 @@ object VideoAdjustEngine {
                 rgb = clamp(rgb, 0.0, 1.0);
             }
 
-            // 5. Saturation
             float luma1 = dot(rgb, float3(0.2126, 0.7152, 0.0722));
             rgb = clamp(mix(float3(luma1), rgb, uSaturation), 0.0, 1.0);
 
-            // 6. 8-Channel Selective HSL
             float3 hsv = rgbToHsv(rgb);
             float satGate = smoothstep(0.03, 0.16, hsv.y);
             if (satGate > 0.001) {
@@ -258,7 +431,17 @@ object VideoAdjustEngine {
                 rgb = hsvToRgb(hsv);
             }
 
-            // 7. Vignette
+            if (uCurvesEnabled > 0.5) {
+                rgb.r = evalCurve5(evalCurve5(rgb.r, uCurveM, uCurveEnd.x), uCurveR, uCurveEnd.y);
+                rgb.g = evalCurve5(evalCurve5(rgb.g, uCurveM, uCurveEnd.x), uCurveG, uCurveEnd.z);
+                rgb.b = evalCurve5(evalCurve5(rgb.b, uCurveM, uCurveEnd.x), uCurveB, uCurveEnd.w);
+            }
+
+            if (uLutStrength > 0.005 && uLutSize >= 2.0) {
+                float3 lutRgb = sampleLut3D(rgb, uLutSize);
+                rgb = mix(rgb, lutRgb, clamp(uLutStrength, 0.0, 1.0));
+            }
+
             if (uVignette > 0.005) {
                 float2 uv = fragCoord / max(uResolution, float2(1.0));
                 float dist = distance(uv, float2(0.5, 0.5)) * 1.4142;

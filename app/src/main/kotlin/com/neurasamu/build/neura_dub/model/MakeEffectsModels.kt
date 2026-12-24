@@ -335,7 +335,20 @@ data class EffectsAdjustmentLayer(
     val hueShift: Float = 0f,
     val shadowColorHex: Long = 0x00000000,
     val highlightColorHex: Long = 0x00000000,
-    val splitToneStrength: Float = 0f
+    val splitToneStrength: Float = 0f,
+    val label: String = "Adjust",
+    val filterPresetId: String = "original",
+    val filterStrength: Float = 1.0f,
+    val hslHue: List<Float> = listOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f),
+    val hslSat: List<Float> = listOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f),
+    val hslLum: List<Float> = listOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f),
+    val curveMaster: List<Float> = listOf(0f, 0.25f, 0.5f, 0.75f, 1f),
+    val curveRed: List<Float> = listOf(0f, 0.25f, 0.5f, 0.75f, 1f),
+    val curveGreen: List<Float> = listOf(0f, 0.25f, 0.5f, 0.75f, 1f),
+    val curveBlue: List<Float> = listOf(0f, 0.25f, 0.5f, 0.75f, 1f),
+    val lutPath: String? = null,
+    val lutName: String = "",
+    val lutStrength: Float = 1.0f
 )
 
 @Serializable

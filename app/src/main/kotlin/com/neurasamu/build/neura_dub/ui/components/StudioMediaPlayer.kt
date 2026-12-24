@@ -993,7 +993,7 @@ fun StudioVideoSurfacePlayer(
                 val perspDistPx = (boxHpx * 0.5f) / kotlin.math.tan(perspFovRad * 0.5).toFloat().coerceAtLeast(0.15f)
                 cameraDistance = (perspDistPx / (72f * this.density.coerceAtLeast(0.5f))).coerceIn(1.5f, 40f)
 
-                val adj = VideoAdjustEngine.resolve(editState)
+                val adj = VideoAdjustEngine.resolveAtTime(editState, liveTimeMs)
                 val applyAdjust = !bypassColorAdjust && !adj.isNeutral()
                 val applyProFx = !bypassColorAdjust && fxEval.hasShaderFx()
                 val applyChroma = !bypassColorAdjust && !isCropToolActive && activeClip.chromaKeyEnabled
@@ -1031,6 +1031,24 @@ fun StudioVideoSurfacePlayer(
                                 setFloatUniform("uHslS1", adj.hslS[4], adj.hslS[5], adj.hslS[6], adj.hslS[7])
                                 setFloatUniform("uHslL0", adj.hslL[0], adj.hslL[1], adj.hslL[2], adj.hslL[3])
                                 setFloatUniform("uHslL1", adj.hslL[4], adj.hslL[5], adj.hslL[6], adj.hslL[7])
+                                setFloatUniform("uCurvesEnabled", if (adj.hasCurves) 1f else 0f)
+                                setFloatUniform("uCurveM", adj.curveMaster[0], adj.curveMaster[1], adj.curveMaster[2], adj.curveMaster[3])
+                                setFloatUniform("uCurveR", adj.curveRed[0], adj.curveRed[1], adj.curveRed[2], adj.curveRed[3])
+                                setFloatUniform("uCurveG", adj.curveGreen[0], adj.curveGreen[1], adj.curveGreen[2], adj.curveGreen[3])
+                                setFloatUniform("uCurveB", adj.curveBlue[0], adj.curveBlue[1], adj.curveBlue[2], adj.curveBlue[3])
+                                setFloatUniform("uCurveEnd", adj.curveMaster[4], adj.curveRed[4], adj.curveGreen[4], adj.curveBlue[4])
+                                val lutAtlas = if (!adj.lutPath.isNullOrBlank() && adj.lutStrength > 0.005f) {
+                                    com.neurasamu.build.neura_dub.media.CubeLutEngine.loadLutAtlas(adj.lutPath)
+                                } else null
+                                if (lutAtlas != null) {
+                                    setInputShader("uLutTex", lutAtlas.shader)
+                                    setFloatUniform("uLutSize", lutAtlas.size.toFloat())
+                                    setFloatUniform("uLutStrength", adj.lutStrength.coerceIn(0f, 1f))
+                                } else {
+                                    setInputShader("uLutTex", com.neurasamu.build.neura_dub.media.CubeLutEngine.neutralLutShader)
+                                    setFloatUniform("uLutSize", 0f)
+                                    setFloatUniform("uLutStrength", 0f)
+                                }
                             }
                             RenderEffect.createRuntimeShaderEffect(adjSh, "content")
                         } else null
