@@ -261,8 +261,7 @@ class StudioViewModel @Inject constructor(
                 } else {
                     append("None open yet")
                 }
-                append("
-Virtual Storage: My Folder=$myCount files, Reference Folder=$refCount files.")
+                append("\nVirtual Storage: My Folder=$myCount files, Reference Folder=$refCount files.")
             }
 
             val runResult = McpAgentRunner.runAgentTurn(
