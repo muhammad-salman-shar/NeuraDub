@@ -222,6 +222,8 @@ class EditorCoreCallbacks(
     val onCancelBackgroundTask: () -> Unit = {},
     val onSetVideoClipSmoothSlowMo: (Boolean) -> Unit = {},
     val onSetVideoClipStabilizeLevel: (String) -> Unit = {},
+    val onRunAutoReframe: (String, Float) -> Unit = { _, _ -> },
+    val onRunMotionTrack: (String, String, Float, Float, Long, Boolean) -> Unit = { _, _, _, _, _, _ -> },
     val onAppendMultiMediaClips: (List<DeviceMediaItem>) -> Unit = {},
     val onSetPhotoDurationMs: (Long) -> Unit = {},
     val onLiveResizePhotoClip: (String, Long) -> Unit = { _, _ -> },

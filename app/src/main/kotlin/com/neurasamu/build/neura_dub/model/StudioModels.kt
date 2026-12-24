@@ -474,6 +474,7 @@ enum class VideoTool(val title: String, val subtitle: String) {
     SPEED("Speed", "0.5x slow-mo to 2.0x fast"),
     REVERSE("Reverse", "Play selected clip backwards"),
     STABILIZE("Stabilize", "2-pass camera shake stabilizer"),
+    TRACK("Track", "Motion track & Auto-Reframe"),
     SPLIT("Split", "Cut clip at playhead"),
     SCREENSHOT("Screenshot", "Capture frame as photo clip"),
     COPY("Copy", "Insert copy right after clip"),

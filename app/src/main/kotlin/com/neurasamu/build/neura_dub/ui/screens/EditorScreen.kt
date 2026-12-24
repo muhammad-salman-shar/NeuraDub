@@ -1,5 +1,8 @@
 package com.neurasamu.build.neura_dub.ui.screens
 
+import com.neurasamu.build.neura_dub.ui.components.MotionTrackStageOverlay
+import com.neurasamu.build.neura_dub.ui.components.MotionTrackToolPanel
+
 import com.neurasamu.build.neura_dub.ui.components.EffectsApplyStage
 
 import android.graphics.Bitmap
@@ -319,6 +322,9 @@ fun EditorScreen(
     val isBgToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.BACKGROUND
     val isPipToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.PIP
     val isKeyframeToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.KEYFRAME
+    val isTrackToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.TRACK
+    var trackSeedX by remember { mutableStateOf(0.5f) }
+    var trackSeedY by remember { mutableStateOf(0.45f) }
     var isMainChromaReticleActive by remember { mutableStateOf(false) }
     var isPipChromaReticleActive by remember { mutableStateOf(false) }
     val videoToolsListState = rememberLazyListState()
@@ -476,6 +482,10 @@ fun EditorScreen(
                 isVideoClipSelected = isVideoClipSelected,
                 isCanvasToolActive = (dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.CANVAS),
                 isCameraToolActive = isCameraToolMode,
+                isTrackToolMode = isTrackToolMode,
+                trackSeedX = trackSeedX,
+                trackSeedY = trackSeedY,
+                onUpdateTrackSeed = { nx, ny -> trackSeedX = nx; trackSeedY = ny },
                 isCropToolActive = isCropToolMode,
                 onUpdateCrop = { l, t, r, b ->
                     onUpdateEdit { s -> s.copy(cropLeft = l, cropTop = t, cropRight = r, cropBottom = b) }
@@ -1474,6 +1484,11 @@ fun EditorScreen(
                     onSetVideoClipKeepPitch = onSetVideoClipKeepPitch,
             onSetVideoClipSmoothSlowMo = onSetVideoClipSmoothSlowMo,
                     onSetVideoClipStabilizeLevel = onSetVideoClipStabilizeLevel,
+                    trackSeedX = trackSeedX,
+                    trackSeedY = trackSeedY,
+                    onResetTrackSeed = { trackSeedX = 0.5f; trackSeedY = 0.45f },
+                    onRunAutoReframe = onRunAutoReframe,
+                    onRunMotionTrack = onRunMotionTrack,
             onSetPhotoDurationMs = onSetPhotoDurationMs,
             onApplyAllPhotoDurationMs = onApplyAllPhotoDurationMs,
                     onApplyAudioPreset = onApplyAudioPreset,
@@ -2281,6 +2296,10 @@ private fun StudioStagePreview(
     isPipToolMode: Boolean = false,
     isKeyframeToolMode: Boolean = false,
     onUpsertKeyframeTransform: (Long, Float, Float, Float, Float) -> Unit = { _, _, _, _, _ -> },
+    isTrackToolMode: Boolean = false,
+    trackSeedX: Float = 0.5f,
+    trackSeedY: Float = 0.45f,
+    onUpdateTrackSeed: (Float, Float) -> Unit = { _, _ -> },
     selectedPipClipId: String? = null,
     onSelectPipClip: (String?) -> Unit = {},
     onOpenPipEdit: () -> Unit = {},
@@ -2483,6 +2502,14 @@ private fun StudioStagePreview(
                     keyframes = state.activeEffectsPlan?.cameraKeyframes.orEmpty(),
                     currentTimeMsState = currentTimeMsState,
                     onUpsertTransformAtTime = onUpsertKeyframeTransform,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            if (isTrackToolMode) {
+                MotionTrackStageOverlay(
+                    seedX = trackSeedX,
+                    seedY = trackSeedY,
+                    onSeedChange = onUpdateTrackSeed,
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -3027,6 +3054,11 @@ private fun StudioToolsRibbon(
     onSetVideoClipKeepPitch: (Boolean) -> Unit,
     onSetVideoClipSmoothSlowMo: (Boolean) -> Unit = {},
     onSetVideoClipStabilizeLevel: (String) -> Unit = {},
+    trackSeedX: Float = 0.5f,
+    trackSeedY: Float = 0.45f,
+    onResetTrackSeed: () -> Unit = {},
+    onRunAutoReframe: (String, Float) -> Unit = { _, _ -> },
+    onRunMotionTrack: (String, String, Float, Float, Long, Boolean) -> Unit = { _, _, _, _, _, _ -> },
     onSetPhotoDurationMs: (Long) -> Unit = {},
     onApplyAllPhotoDurationMs: (Long) -> Unit = {},
     onApplyAudioPreset: (VoiceFxPreset) -> Unit,
@@ -3083,6 +3115,7 @@ private fun StudioToolsRibbon(
                         val tint = when {
                             tool == VideoTool.DELETE -> if (canDelete) StudioRose else Color(0xFF555555)
                             tool == VideoTool.MAKE_EFFECTS -> StudioCyan
+                            tool == VideoTool.TRACK -> StudioCyan
                             tool == VideoTool.SPLIT -> StudioCyan
                             else -> Color.White
                         }
@@ -3210,6 +3243,11 @@ private fun StudioToolsRibbon(
                             onSetVideoClipKeepPitch = onSetVideoClipKeepPitch,
             onSetVideoClipSmoothSlowMo = onSetVideoClipSmoothSlowMo,
                     onSetVideoClipStabilizeLevel = onSetVideoClipStabilizeLevel,
+                            trackSeedX = trackSeedX,
+                            trackSeedY = trackSeedY,
+                            onResetTrackSeed = onResetTrackSeed,
+                            onRunAutoReframe = onRunAutoReframe,
+                            onRunMotionTrack = onRunMotionTrack,
                             onSetPhotoDurationMs = onSetPhotoDurationMs,
                             onApplyAllPhotoDurationMs = onApplyAllPhotoDurationMs,
                             onOpenCropTool = { onSelectVideoTool(VideoTool.CROP) },
@@ -3360,6 +3398,11 @@ private fun VideoToolDetailPanel(
     onSetVideoClipKeepPitch: (Boolean) -> Unit,
     onSetVideoClipSmoothSlowMo: (Boolean) -> Unit = {},
     onSetVideoClipStabilizeLevel: (String) -> Unit = {},
+    trackSeedX: Float = 0.5f,
+    trackSeedY: Float = 0.45f,
+    onResetTrackSeed: () -> Unit = {},
+    onRunAutoReframe: (String, Float) -> Unit = { _, _ -> },
+    onRunMotionTrack: (String, String, Float, Float, Long, Boolean) -> Unit = { _, _, _, _, _, _ -> },
     onSetPhotoDurationMs: (Long) -> Unit = {},
     onApplyAllPhotoDurationMs: (Long) -> Unit = {},
     onCloseToolDetail: () -> Unit,
@@ -3609,6 +3652,18 @@ private fun VideoToolDetailPanel(
                     actualCropPercent = com.neurasamu.build.neura_dub.media.VideoStabilizerEngine.actualCropPercent(activeVideoClip),
                     isPhotoClip = activeVideoClip?.isPhoto == true,
                     onSelectLevel = onSetVideoClipStabilizeLevel,
+                    onConfirm = onCloseToolDetail
+                )
+            }
+            VideoTool.TRACK -> {
+                MotionTrackToolPanel(
+                    state = state,
+                    currentTimeMsState = currentTimeMsState,
+                    seedX = trackSeedX,
+                    seedY = trackSeedY,
+                    onResetSeed = onResetTrackSeed,
+                    onRunAutoReframe = onRunAutoReframe,
+                    onRunMotionTrack = onRunMotionTrack,
                     onConfirm = onCloseToolDetail
                 )
             }
@@ -4144,6 +4199,7 @@ private fun videoToolIcon(tool: VideoTool): ImageVector = when (tool) {
     VideoTool.SPEED -> StudioIcons.SpeedGauge
     VideoTool.REVERSE -> StudioIcons.ResetArrow
     VideoTool.STABILIZE -> StudioIcons.StabilizeGimbal
+    VideoTool.TRACK -> StudioIcons.KeyframeDiamond
     VideoTool.DURATION -> StudioIcons.SpeedGauge
     VideoTool.SPLIT -> StudioIcons.Scissors
     VideoTool.SCREENSHOT -> StudioIcons.CameraLens

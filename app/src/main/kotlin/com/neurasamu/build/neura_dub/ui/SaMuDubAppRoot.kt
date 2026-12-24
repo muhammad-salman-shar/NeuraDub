@@ -143,6 +143,10 @@ fun SaMuDubAppRoot(
                     onCancelBackgroundTask = viewModel::cancelActiveBackgroundTask,
                     onSetVideoClipSmoothSlowMo = viewModel::setVideoClipSmoothSlowMo,
                     onSetVideoClipStabilizeLevel = viewModel::stabilizeSelectedVideoClip,
+                    onRunAutoReframe = { ratio, smooth -> viewModel.runAutoReframe(ratio, smooth) },
+                    onRunMotionTrack = { tType, tId, sx, sy, seedMs, keepOff ->
+                        viewModel.runMotionTrackOnTarget(tType, tId, sx, sy, seedMs, keepOff)
+                    },
                     onAppendMultiMediaClips = viewModel::appendMultipleMediaClips,
                     onSetPhotoDurationMs = viewModel::setPhotoClipDuration,
                     onLiveResizePhotoClip = viewModel::liveResizePhotoClip,
