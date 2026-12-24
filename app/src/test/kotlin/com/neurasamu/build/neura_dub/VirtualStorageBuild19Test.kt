@@ -6,6 +6,7 @@ import com.neurasamu.build.neura_dub.media.MakeEffectsSanitizer
 import com.neurasamu.build.neura_dub.media.SanitizeResult
 import com.neurasamu.build.neura_dub.media.contract.StudioContractRegistry
 import com.neurasamu.build.neura_dub.model.EditSnapshot
+import com.neurasamu.build.neura_dub.model.ProjectMode
 import com.neurasamu.build.neura_dub.model.StudioProject
 import com.neurasamu.build.neura_dub.model.VideoClipItem
 import com.neurasamu.build.neura_dub.model.VirtualFolder
@@ -78,6 +79,7 @@ class VirtualStorageBuild19Test {
         val proj = StudioProject(
             id = "p1",
             title = "Test",
+            mode = ProjectMode.VIDEO,
             mediaUri = "content://test/0",
             mediaLabel = "Main",
             durationMs = 5000L,
