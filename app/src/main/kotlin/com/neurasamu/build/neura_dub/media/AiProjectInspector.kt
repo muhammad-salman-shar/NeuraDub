@@ -252,6 +252,20 @@ object AiProjectInspector {
                     put("sfx_layers_count", plan?.sfxLayers?.size ?: 0)
                     put("audio_automation_count", plan?.audioAutomations?.size ?: 0)
 
+                    if (ovs.isNotEmpty()) {
+                        put("overlay_layers", buildJsonArray {
+                            ovs.take(30).forEach { ov ->
+                                add(buildJsonObject {
+                                    put("id", ov.id)
+                                    put("type", ov.type)
+                                    put("blend_mode", ov.blendMode)
+                                    put("opacity", round2(ov.opacity))
+                                    put("start_ms", ov.startMs)
+                                    put("end_ms", ov.startMs + ov.durationMs)
+                                })
+                            }
+                        })
+                    }
                     if (vfx.isNotEmpty()) {
                         put("visual_effects", buildJsonArray {
                             vfx.take(30).forEach { fx ->
@@ -358,6 +372,8 @@ object AiProjectInspector {
                             put("id", pc.id)
                             put("start_ms", pc.startTimeMs)
                             put("dur_ms", pc.durationMs)
+                            put("blend_mode", pc.blendMode)
+                            put("opacity", round2(pc.opacity))
                             put("chroma_enabled", pc.chromaKeyEnabled)
                         })
                     }

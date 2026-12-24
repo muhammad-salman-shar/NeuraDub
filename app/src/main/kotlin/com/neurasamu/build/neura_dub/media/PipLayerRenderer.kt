@@ -404,26 +404,27 @@ object PipLayerRenderer {
             if (clip.id in skipClipIds) continue
             val endMs = clip.startTimeMs + clip.durationMs
             if (globalTimeMs !in clip.startTimeMs..endMs) continue
-            drawSinglePip(canvas, context, clip, globalTimeMs, stageW, stageH, preferCachedVideoOnly)
+            drawSinglePipClip(canvas, context, clip, globalTimeMs, stageW, stageH, preferCachedVideoOnly, forceNormalBlend = false)
         }
     }
 
-    private fun drawSinglePip(
+    fun drawSinglePipClip(
         canvas: Canvas,
         context: Context?,
         rawClip: PipClipItem,
         globalTimeMs: Long,
         stageW: Float,
         stageH: Float,
-        preferCachedVideoOnly: Boolean
-    ) {
+        preferCachedVideoOnly: Boolean = false,
+        forceNormalBlend: Boolean = false
+    ): Boolean {
         val clip = UniversalKeyframeEngine.resolvePipClipAt(rawClip, globalTimeMs)
         val rawBmp = if (preferCachedVideoOnly && !clip.isPhoto && clip.cutoutPath.isNullOrBlank()) {
-            getCachedPipVideoFrameOrNearest(clip, globalTimeMs) ?: return
+            getCachedPipVideoFrameOrNearest(clip, globalTimeMs) ?: return false
         } else {
-            getPipBitmapAt(context, clip, globalTimeMs) ?: return
+            getPipBitmapAt(context, clip, globalTimeMs) ?: return false
         }
-        if (rawBmp.isRecycled || rawBmp.width <= 0 || rawBmp.height <= 0) return
+        if (rawBmp.isRecycled || rawBmp.width <= 0 || rawBmp.height <= 0) return false
         val keyedBmp = if (clip.chromaKeyEnabled) {
             ChromaKeyEngine.applyChromaKeyToBitmap(
                 rawBmp,
@@ -476,7 +477,7 @@ object PipLayerRenderer {
         val cx = clip.x.coerceIn(0f, 1f) * stageW + animDx
         val cy = clip.y.coerceIn(0f, 1f) * stageH + animDy
         val finalAlpha = (clip.opacity.coerceIn(0f, 1f) * animAlpha * 255f).roundToInt().coerceIn(0, 255)
-        if (finalAlpha <= 1) return
+        if (finalAlpha <= 1) return false
 
         val srcRect = Rect(
             (clip.cropLeft.coerceIn(0f, 0.92f) * bmp.width).roundToInt().coerceIn(0, bmp.width - 1),
@@ -486,35 +487,14 @@ object PipLayerRenderer {
         )
         val dstRect = RectF(-halfW, -halfH, halfW, halfH)
 
+        val hasMask = clip.maskShape != "none" && clip.maskShape.isNotBlank()
+        val applyCanvasBlend = !forceNormalBlend && GpuBlendModeEngine.isTrueBlend(clip.blendMode)
         val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
             alpha = finalAlpha
             val cf = buildPipFilterMatrix(clip.filterPresetId)
             if (cf != null) colorFilter = ColorMatrixColorFilter(cf)
-            val bmKey = clip.blendMode.lowercase()
-            if (bmKey != "normal" && bmKey.isNotBlank()) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    blendMode = when (bmKey) {
-                        "lighten" -> BlendMode.LIGHTEN
-                        "screen" -> BlendMode.SCREEN
-                        "multiply" -> BlendMode.MULTIPLY
-                        "overlay" -> BlendMode.OVERLAY
-                        "add" -> BlendMode.PLUS
-                        "darken" -> BlendMode.DARKEN
-                        else -> BlendMode.SRC_OVER
-                    }
-                } else {
-                    xfermode = PorterDuffXfermode(
-                        when (bmKey) {
-                            "lighten" -> PorterDuff.Mode.LIGHTEN
-                            "screen" -> PorterDuff.Mode.SCREEN
-                            "multiply" -> PorterDuff.Mode.MULTIPLY
-                            "overlay" -> PorterDuff.Mode.OVERLAY
-                            "add" -> PorterDuff.Mode.ADD
-                            "darken" -> PorterDuff.Mode.DARKEN
-                            else -> PorterDuff.Mode.SRC_OVER
-                        }
-                    )
-                }
+            if (applyCanvasBlend && !hasMask) {
+                GpuBlendModeEngine.applyToPaint(this, clip.blendMode)
             }
         }
 
@@ -525,11 +505,13 @@ object PipLayerRenderer {
             val sx = animScale * (if (clip.flipHorizontal) -1f else 1f)
             canvas.scale(sx, animScale)
 
-            val hasMask = clip.maskShape != "none" && clip.maskShape.isNotBlank()
             val cornerPx = min(boxW, boxH) * clip.cornerRadius.coerceIn(0f, 0.5f)
 
             if (hasMask) {
-                val layer = canvas.saveLayer(-halfW - 24f, -halfH - 24f, halfW + 24f, halfH + 24f, null)
+                val layerPaint = if (applyCanvasBlend) {
+                    Paint(Paint.ANTI_ALIAS_FLAG).apply { GpuBlendModeEngine.applyToPaint(this, clip.blendMode) }
+                } else null
+                val layer = canvas.saveLayer(-halfW - 24f, -halfH - 24f, halfW + 24f, halfH + 24f, layerPaint)
                 try {
                     canvas.drawBitmap(bmp, srcRect, dstRect, bmpPaint)
                     val shapePath = ParametricMaskRenderer.buildShapePath(clip.maskShape, boxW, boxH, clip.cornerRadius)
@@ -575,6 +557,7 @@ object PipLayerRenderer {
             canvas.restore()
             if (bmp !== rawBmp && !bmp.isRecycled) bmp.recycle()
         }
+        return true
     }
 
     private fun buildPipFilterMatrix(presetId: String): ColorMatrix? {

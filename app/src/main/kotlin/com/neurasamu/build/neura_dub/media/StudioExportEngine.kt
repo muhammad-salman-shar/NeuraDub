@@ -1934,7 +1934,11 @@ object StudioExportEngine {
             TextClipRenderer.loadAppWatermarkBitmap(context)
         } else null
         private val hasEffectsPlan: Boolean = state.activeEffectsPlan?.isEmpty() == false
-        private val hasDynamicOverlay: Boolean = state.textClips.isNotEmpty() || hasEffectsPlan || state.pipClips.isNotEmpty()
+        private val hasGpuBlendedLayers: Boolean =
+            state.pipClips.any { GpuBlendModeEngine.isTrueBlend(it.blendMode) } ||
+                (state.activeEffectsPlan?.overlayLayers?.any { GpuBlendModeEngine.isTrueBlend(it.blendMode) } == true) ||
+                (state.activeEffectsPlan?.visualEffects?.any { fx -> fx.compoundOverlays.any { GpuBlendModeEngine.isTrueBlend(it.blendMode) } } == true)
+        private val hasDynamicOverlay: Boolean = state.textClips.isNotEmpty() || hasEffectsPlan || state.pipClips.isNotEmpty() || hasGpuBlendedLayers
         private var lastOverlaySig: String? = null
         private val uniformLocCache = HashMap<Int, HashMap<String, Int>>(4)
         private val cachedAdj = VideoAdjustEngine.resolve(state)
@@ -1942,6 +1946,10 @@ object StudioExportEngine {
         private var lutTexId: Int = 0
         private var lastUploadedLutPath: String? = null
         private var lastUploadedLutSize: Float = 0f
+        private val blendFboIds = IntArray(2)
+        private val blendFboTexIds = IntArray(2)
+        private var blendProgramId: Int = 0
+        private var blendFboReady: Boolean = false
 
         private fun uLoc(prog: Int, name: String): Int {
             val map = uniformLocCache.getOrPut(prog) { HashMap(64) }
@@ -2653,6 +2661,100 @@ object StudioExportEngine {
             if (needsOverlay) {
                 initOverlayTexture(width, height)
             }
+            if (hasGpuBlendedLayers && overlayTextureId != 0 && overlayBitmap != null && overlayCanvas != null) {
+                initGpuBlendPipeline(width, height)
+            }
+        }
+
+        private fun initGpuBlendPipeline(w: Int, h: Int) {
+            if (w <= 0 || h <= 0) return
+            blendProgramId = buildProgram(
+                GpuBlendModeEngine.BLEND_VERTEX_SHADER,
+                GpuBlendModeEngine.BLEND_FRAGMENT_SHADER
+            )
+            GLES20.glGenFramebuffers(2, blendFboIds, 0)
+            GLES20.glGenTextures(2, blendFboTexIds, 0)
+            var allOk = blendProgramId != 0
+            for (i in 0 until 2) {
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, blendFboTexIds[i])
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+                GLES20.glTexImage2D(
+                    GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w, h, 0,
+                    GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null
+                )
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, blendFboIds[i])
+                GLES20.glFramebufferTexture2D(
+                    GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0,
+                    GLES20.GL_TEXTURE_2D, blendFboTexIds[i], 0
+                )
+                if (GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER) != GLES20.GL_FRAMEBUFFER_COMPLETE) {
+                    allOk = false
+                }
+            }
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
+            if (allOk) {
+                blendFboReady = true
+            } else {
+                GLES20.glDeleteFramebuffers(2, blendFboIds, 0)
+                GLES20.glDeleteTextures(2, blendFboTexIds, 0)
+                blendFboIds[0] = 0; blendFboIds[1] = 0
+                blendFboTexIds[0] = 0; blendFboTexIds[1] = 0
+                blendFboReady = false
+            }
+        }
+
+        private fun drawQuadWithTexture(texId: Int, vBuf: FloatBuffer, enablePremulBlend: Boolean) {
+            if (enablePremulBlend) {
+                GLES20.glEnable(GLES20.GL_BLEND)
+                GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+            } else {
+                GLES20.glDisable(GLES20.GL_BLEND)
+            }
+            GLES20.glUseProgram(overlayProgramId)
+            val ovPos = GLES20.glGetAttribLocation(overlayProgramId, "aPos")
+            val ovTex = GLES20.glGetAttribLocation(overlayProgramId, "aTex")
+            vBuf.position(0)
+            GLES20.glVertexAttribPointer(ovPos, 2, GLES20.GL_FLOAT, false, 16, vBuf)
+            GLES20.glEnableVertexAttribArray(ovPos)
+            vBuf.position(2)
+            GLES20.glVertexAttribPointer(ovTex, 2, GLES20.GL_FLOAT, false, 16, vBuf)
+            GLES20.glEnableVertexAttribArray(ovTex)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texId)
+            GLES20.glUniform1i(uLoc(overlayProgramId, "sTex"), 0)
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+            if (enablePremulBlend) {
+                GLES20.glDisable(GLES20.GL_BLEND)
+            }
+        }
+
+        private fun runGpuBlendPass(baseTexId: Int, srcTexId: Int, targetFboId: Int, blendMode: String, opacity: Float = 1.0f) {
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, targetFboId)
+            GLES20.glViewport(0, 0, width, height)
+            GLES20.glDisable(GLES20.GL_BLEND)
+            GLES20.glUseProgram(blendProgramId)
+            val aPos = GLES20.glGetAttribLocation(blendProgramId, "aPos")
+            val aTex = GLES20.glGetAttribLocation(blendProgramId, "aTex")
+            fullScreenVertexBuffer.position(0)
+            GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 16, fullScreenVertexBuffer)
+            GLES20.glEnableVertexAttribArray(aPos)
+            fullScreenVertexBuffer.position(2)
+            GLES20.glVertexAttribPointer(aTex, 2, GLES20.GL_FLOAT, false, 16, fullScreenVertexBuffer)
+            GLES20.glEnableVertexAttribArray(aTex)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, baseTexId)
+            GLES20.glUniform1i(uLoc(blendProgramId, "uBaseTex"), 0)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, srcTexId)
+            GLES20.glUniform1i(uLoc(blendProgramId, "uSrcTex"), 1)
+            GLES20.glUniform1i(uLoc(blendProgramId, "uBlendMode"), GpuBlendModeEngine.toShaderModeInt(blendMode))
+            GLES20.glUniform1f(uLoc(blendProgramId, "uOpacity"), opacity.coerceIn(0f, 1f))
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         }
 
         private var overlayBmpW: Int = 0
@@ -2726,6 +2828,27 @@ object StudioExportEngine {
         }
 
         private fun renderOverlayFrame(canvas: Canvas, w: Int, h: Int, globalTimeMs: Long) {
+            renderEffectsBasePass(canvas, w, h, globalTimeMs, skipBlendedOverlays = false)
+            if (state.pipClips.isNotEmpty()) {
+                PipLayerRenderer.drawPipClips(
+                    canvas = canvas,
+                    context = context,
+                    pipClips = state.pipClips,
+                    globalTimeMs = globalTimeMs,
+                    stageW = w.toFloat(),
+                    stageH = h.toFloat()
+                )
+            }
+            renderForegroundTextPass(canvas, w, h, globalTimeMs)
+        }
+
+        private fun renderEffectsBasePass(
+            canvas: Canvas,
+            w: Int,
+            h: Int,
+            globalTimeMs: Long,
+            skipBlendedOverlays: Boolean
+        ) {
             canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
             val activeCleanCutout = if (hasEffectsPlan) {
                 state.activeEffectsPlan?.cutoutReveals?.lastOrNull { cut ->
@@ -2793,21 +2916,14 @@ object StudioExportEngine {
                     h = h.toFloat(),
                     plan = state.activeEffectsPlan,
                     globalTimeMs = globalTimeMs,
-                    behindTextClips = behindTexts
+                    behindTextClips = behindTexts,
+                    skipBlendedOverlays = skipBlendedOverlays
                 )
             }
+        }
 
-            if (state.pipClips.isNotEmpty()) {
-                PipLayerRenderer.drawPipClips(
-                    canvas = canvas,
-                    context = context,
-                    pipClips = state.pipClips,
-                    globalTimeMs = globalTimeMs,
-                    stageW = w.toFloat(),
-                    stageH = h.toFloat()
-                )
-            }
-
+        private fun renderForegroundTextPass(canvas: Canvas, w: Int, h: Int, globalTimeMs: Long) {
+            val hasDepthCutouts = hasEffectsPlan && (state.activeEffectsPlan?.cutoutReveals?.isNotEmpty() == true)
             if (state.captionText.isNotBlank()) {
                 val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = Color.WHITE
@@ -2930,6 +3046,11 @@ object StudioExportEngine {
         }
 
         fun drawFrame(stMatrix: FloatArray, globalTimeMs: Long = 0L, photoBitmap: Bitmap? = null, external2dTexId: Int = 0, stab: StabilizeFrameTransform = StabilizeFrameTransform.IDENTITY) {
+            val useGpuBlendFbo = blendFboReady && overlayBitmap != null && overlayCanvas != null && overlayVertexBuffer != null && overlayTextureId != 0
+            if (useGpuBlendFbo) {
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, blendFboIds[0])
+                GLES20.glViewport(0, 0, width, height)
+            }
             if (state.canvasBgMode == "solid_color") {
                 val c = state.canvasBgColorHex.toInt()
                 GLES20.glClearColor(
@@ -3197,7 +3318,93 @@ object StudioExportEngine {
             }
 
             val ovBuf = overlayVertexBuffer
-            if (overlayTextureId != 0 && overlayProgramId != 0 && ovBuf != null) {
+            if (useGpuBlendFbo && ovBuf != null) {
+                val bmp = overlayBitmap!!
+                val cvs = overlayCanvas!!
+                var curIdx = 0
+
+                // Pass 1: Effects canvas layers excluding true-blended overlays
+                if (hasEffectsPlan) {
+                    renderEffectsBasePass(cvs, bmp.width, bmp.height, globalTimeMs, skipBlendedOverlays = true)
+                    GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, overlayTextureId)
+                    GLUtils.texSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, bmp)
+                    GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, blendFboIds[curIdx])
+                    GLES20.glViewport(0, 0, width, height)
+                    drawQuadWithTexture(overlayTextureId, ovBuf, enablePremulBlend = true)
+
+                    // Pass 2: True GPU Shader Blend for each active blended overlay layer
+                    val blendedOvs = EffectsMotionEngine.collectActiveBlendedOverlays(state.activeEffectsPlan, globalTimeMs)
+                    if (blendedOvs.isNotEmpty()) {
+                        val beatPulse = ProceduralOverlayRenderer.computeBeatPulseForPlan(state.activeEffectsPlan, globalTimeMs)
+                        for (ov in blendedOvs) {
+                            cvs.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+                            val drew = ProceduralOverlayRenderer.drawSingleOverlayLayer(
+                                canvas = cvs,
+                                layer = ov,
+                                beatPulse = beatPulse,
+                                globalTimeMs = globalTimeMs,
+                                w = bmp.width.toFloat(),
+                                h = bmp.height.toFloat(),
+                                forceNormalBlend = true
+                            )
+                            if (drew) {
+                                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, overlayTextureId)
+                                GLUtils.texSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, bmp)
+                                val nextIdx = 1 - curIdx
+                                runGpuBlendPass(blendFboTexIds[curIdx], overlayTextureId, blendFboIds[nextIdx], ov.blendMode, 1.0f)
+                                curIdx = nextIdx
+                            }
+                        }
+                    }
+                }
+
+                // Pass 3: PiP clips in exact Z-order (True GPU Blend shader for non-normal modes, SRC_OVER for normal)
+                for (pc in state.pipClips) {
+                    val endMs = pc.startTimeMs + pc.durationMs
+                    if (globalTimeMs !in pc.startTimeMs..endMs) continue
+                    cvs.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+                    val drew = PipLayerRenderer.drawSinglePipClip(
+                        canvas = cvs,
+                        context = context,
+                        rawClip = pc,
+                        globalTimeMs = globalTimeMs,
+                        stageW = bmp.width.toFloat(),
+                        stageH = bmp.height.toFloat(),
+                        preferCachedVideoOnly = false,
+                        forceNormalBlend = true
+                    )
+                    if (drew) {
+                        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, overlayTextureId)
+                        GLUtils.texSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, bmp)
+                        if (GpuBlendModeEngine.isTrueBlend(pc.blendMode)) {
+                            val nextIdx = 1 - curIdx
+                            runGpuBlendPass(blendFboTexIds[curIdx], overlayTextureId, blendFboIds[nextIdx], pc.blendMode, 1.0f)
+                            curIdx = nextIdx
+                        } else {
+                            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, blendFboIds[curIdx])
+                            GLES20.glViewport(0, 0, width, height)
+                            drawQuadWithTexture(overlayTextureId, ovBuf, enablePremulBlend = true)
+                        }
+                    }
+                }
+
+                // Pass 4: Foreground caption, text clips, and watermark
+                val hasFg = state.captionText.isNotBlank() || state.textClips.isNotEmpty() || state.watermarkEnabled
+                if (hasFg) {
+                    cvs.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+                    renderForegroundTextPass(cvs, bmp.width, bmp.height, globalTimeMs)
+                    GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, overlayTextureId)
+                    GLUtils.texSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, bmp)
+                    GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, blendFboIds[curIdx])
+                    GLES20.glViewport(0, 0, width, height)
+                    drawQuadWithTexture(overlayTextureId, ovBuf, enablePremulBlend = true)
+                }
+
+                // Final Blit from composited FBO to output encoder surface
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+                GLES20.glViewport(0, 0, width, height)
+                drawQuadWithTexture(blendFboTexIds[curIdx], fullScreenVertexBuffer, enablePremulBlend = false)
+            } else if (overlayTextureId != 0 && overlayProgramId != 0 && ovBuf != null) {
                 if (hasDynamicOverlay) {
                     val bmp = overlayBitmap
                     val cvs = overlayCanvas
@@ -3209,25 +3416,7 @@ object StudioExportEngine {
                         GLUtils.texSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, bmp)
                     }
                 }
-                GLES20.glEnable(GLES20.GL_BLEND)
-                GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
-                GLES20.glUseProgram(overlayProgramId)
-
-                val ovPos = GLES20.glGetAttribLocation(overlayProgramId, "aPos")
-                val ovTex = GLES20.glGetAttribLocation(overlayProgramId, "aTex")
-
-                ovBuf.position(0)
-                GLES20.glVertexAttribPointer(ovPos, 2, GLES20.GL_FLOAT, false, 16, ovBuf)
-                GLES20.glEnableVertexAttribArray(ovPos)
-
-                ovBuf.position(2)
-                GLES20.glVertexAttribPointer(ovTex, 2, GLES20.GL_FLOAT, false, 16, ovBuf)
-                GLES20.glEnableVertexAttribArray(ovTex)
-
-                GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, overlayTextureId)
-                GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
-                GLES20.glDisable(GLES20.GL_BLEND)
+                drawQuadWithTexture(overlayTextureId, ovBuf, enablePremulBlend = true)
             }
         }
 
@@ -3237,6 +3426,17 @@ object StudioExportEngine {
             overlayCanvas = null
             watermarkLogo?.recycle()
             watermarkLogo = null
+            if (blendFboReady) {
+                GLES20.glDeleteFramebuffers(2, blendFboIds, 0)
+                GLES20.glDeleteTextures(2, blendFboTexIds, 0)
+                blendFboIds[0] = 0; blendFboIds[1] = 0
+                blendFboTexIds[0] = 0; blendFboTexIds[1] = 0
+                blendFboReady = false
+            }
+            if (blendProgramId != 0) {
+                GLES20.glDeleteProgram(blendProgramId)
+                blendProgramId = 0
+            }
             if (lutTexId != 0) {
                 GLES20.glDeleteTextures(1, intArrayOf(lutTexId), 0)
                 lutTexId = 0

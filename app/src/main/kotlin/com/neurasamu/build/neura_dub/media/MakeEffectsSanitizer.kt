@@ -581,8 +581,7 @@ object MakeEffectsSanitizer {
                     autoRoutedOverlays += EffectsOverlayLayer(
                         id = "ov_auto_$fxIdPre",
                         type = routedOverlay,
-                        blendMode = normalizeToken(o.strAny("blend_mode", "blendMode", "blend") ?: "screen")
-                            .let { if (it in ProceduralOverlayRenderer.SUPPORTED_BLEND_MODES) it else "screen" },
+                        blendMode = GpuBlendModeEngine.normalize(o.strAny("blend_mode", "blendMode", "blend"), fallback = "screen"),
                         startMs = startMs,
                         durationMs = durMs,
                         opacity = normAmpPre,
@@ -1129,8 +1128,7 @@ object MakeEffectsSanitizer {
                 return@forEach
             }
             if (mappedType != rawType) warnings += "Auto-mapped overlay '$rawType' -> '$mappedType'."
-            val rawBlend = normalizeToken(o.strAny("blend_mode", "blendMode", "blend") ?: "screen")
-            val blend = if (rawBlend in ProceduralOverlayRenderer.SUPPORTED_BLEND_MODES) rawBlend else "screen"
+            val blend = GpuBlendModeEngine.normalize(o.strAny("blend_mode", "blendMode", "blend"), fallback = "screen")
             val st = (o.longAny("start_ms", "startMs", "at_ms") ?: 0L).coerceIn(0L, 3_600_000L)
             val endOpt = o.longAny("end_ms", "endMs")
             val dur = (o.longAny("duration_ms", "durationMs") ?: if (endOpt != null) (endOpt - st) else 2_000L)
@@ -1286,8 +1284,8 @@ object MakeEffectsSanitizer {
             val o = el as? JsonObject ?: return@forEach
             val pipIdx = (o.intAny("pip_index", "pipIndex", "index") ?: 0).coerceIn(0, 32)
             val pipId = o.strAny("pip_id", "pipId", "id")?.take(64) ?: ""
-            val blend = normalizeToken(o.strAny("blend_mode", "blendMode", "blend") ?: "")
-                .let { if (it in setOf("normal", "lighten", "screen", "multiply", "overlay", "add")) it else "" }
+            val rawPipBlend = o.strAny("blend_mode", "blendMode", "blend")
+            val blend = if (!rawPipBlend.isNullOrBlank()) GpuBlendModeEngine.normalize(rawPipBlend, fallback = "normal") else ""
             val blurVal = o.floatAny("blur_radius", "blurRadius", "blur")?.coerceIn(0f, 100f)
             val channels = parseKeyframeChannels(
                 arr = o.arrAny("keyframes", "keyframe_channels", "kf"),

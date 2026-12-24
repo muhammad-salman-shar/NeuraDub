@@ -75,6 +75,8 @@ object StudioContractRegistry {
         "corner_flash_box"
     )
 
+    val BLEND_MODES = listOf("normal", "screen", "add", "multiply", "overlay", "soft_light", "lighten", "darken")
+
     val CANVAS_BG_MODES = listOf("black", "solid_color", "gradient", "blur", "image")
 
     fun findUnknownTopLevelKeys(keys: Set<String>): List<String> {
@@ -90,7 +92,8 @@ object StudioContractRegistry {
 - Idempotent Cuts & Reset: Set "reset_timeline": true (or timeline_op "reset_timeline") to restore the single uncut source clip before applying fresh cuts. Existing boundaries within 150ms are never double-cut.
 - Clip-Linked Binding (ALL Layers): You may pass "clip_index": N (0-based) inside visual_effects, combo_animations, transitions, adjustment_layers, overlay_layers, subject_fx_layers, and mask_layers so effects stay locked to that clip even after duplicate/reorder.
 - Cinematic Split-Toning in adjustment_layers: Supports exposure, brightness, contrast, highlights, shadows, saturation, vibrance, temperature, tint, hue_shift (-1..1), shadow_color ("#00B4D8"), highlight_color ("#FF4D8D"), split_tone_strength (0..1), sharpen, clarity, vignette, fade, grain, selective_color ("none"|"bw"|"bw_red"|"bw_blue"|"bw_gold").
-- Corner Flash Box in overlay_layers: Use "type": "corner_flash_box" with independent "x" (0..1), "y" (0..1), "width" (0.05..1), "height" (0.05..1), "corner_radius" (0..0.5), "color" ("#FFFFFF"), "blend_mode" ("add"|"screen"|"normal").
+- True GPU Blend Modes (PiP & Overlays): Both `pip_keyframes`/`pip_ops` and `overlay_layers` execute real GPU fragment shader blending in Preview + OpenGL Export: `blend_mode` = ${BLEND_MODES.joinToString("|")} (+ `opacity`: 0..1; works cleanly with or without Chroma Key).
+- Corner Flash Box in overlay_layers: Use "type": "corner_flash_box" with independent "x" (0..1), "y" (0..1), "width" (0.05..1), "height" (0.05..1), "corner_radius" (0..0.5), "color" ("#FFFFFF"), "blend_mode" ("add"|"screen"|"normal"|"overlay"|"soft_light").
 - Canvas Ops v4: Supports aspect_ratio, fit_mode ("fit"|"fill"), bg_mode (${CANVAS_BG_MODES.joinToString("|")}), bg_color, bg_gradient_end, zoom, pan_x, pan_y, rotation_deg, flip_horizontal, and crop { "left": 0..1, "top": 0..1, "right": 0..1, "bottom": 0..1 }.
 - Timeline Ops: ${TIMELINE_OPS.joinToString(", ")}.
 - Audio Ops: ${AUDIO_OPS.joinToString(", ")}.

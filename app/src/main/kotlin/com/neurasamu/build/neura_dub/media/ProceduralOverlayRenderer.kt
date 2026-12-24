@@ -33,93 +33,89 @@ object ProceduralOverlayRenderer {
         "bokeh_orbs", "vignette_pulse", "solid_color", "gradient_wash", "corner_flash_box"
     )
 
-    val SUPPORTED_BLEND_MODES = setOf(
-        "normal", "screen", "add", "overlay", "multiply", "difference"
-    )
+    val SUPPORTED_BLEND_MODES = GpuBlendModeEngine.SUPPORTED_BLEND_MODES
+
+    fun computeBeatPulseForPlan(plan: CompiledEffectsPlan?, globalTimeMs: Long): Float {
+        if (plan == null) return 0f
+        return computeBeatPulse(plan.detectedBeatMs, globalTimeMs)
+    }
 
     fun drawOverlayLayers(
         canvas: Canvas,
         plan: CompiledEffectsPlan,
         globalTimeMs: Long,
         w: Float,
-        h: Float
+        h: Float,
+        skipBlended: Boolean = false
     ) {
         if (plan.overlayLayers.isEmpty() || w <= 2f || h <= 2f) return
-
         val beatPulse = computeBeatPulse(plan.detectedBeatMs, globalTimeMs)
-
         for (layer in plan.overlayLayers) {
-            val endMs = layer.startMs + layer.durationMs
-            if (globalTimeMs !in layer.startMs..endMs) continue
-            val elapsed = (globalTimeMs - layer.startMs).coerceAtLeast(0L)
-            val remaining = (endMs - globalTimeMs).coerceAtLeast(0L)
-            val dur = layer.durationMs.coerceAtLeast(1L).toFloat()
-            val u = (elapsed / dur).coerceIn(0f, 1f)
-
-            val fadeIn = if (layer.fadeInMs > 0L) (elapsed.toFloat() / layer.fadeInMs.toFloat()).coerceIn(0f, 1f) else 1f
-            val fadeOut = if (layer.fadeOutMs > 0L) (remaining.toFloat() / layer.fadeOutMs.toFloat()).coerceIn(0f, 1f) else 1f
-            val beatBoost = if (layer.syncToBeats) (0.55f + 0.65f * beatPulse) else 1.0f
-            val effAlpha = (layer.opacity * fadeIn * fadeOut * beatBoost).coerceIn(0f, 1f)
-            if (effAlpha <= 0.01f) continue
-
-            val t = (globalTimeMs / 1000f) * layer.speed.coerceIn(0.1f, 4.0f)
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-            applyBlendMode(paint, layer.blendMode)
-
-            canvas.save()
-            try {
-                val cx = layer.x.coerceIn(-0.5f, 1.5f) * w
-                val cy = layer.y.coerceIn(-0.5f, 1.5f) * h
-                if (layer.rotationDeg != 0f || layer.scale != 1.0f) {
-                    canvas.translate(cx, cy)
-                    if (layer.rotationDeg != 0f) canvas.rotate(layer.rotationDeg)
-                    val s = layer.scale.coerceIn(0.2f, 4.0f)
-                    if (s != 1.0f) canvas.scale(s, s)
-                    canvas.translate(-cx, -cy)
-                }
-
-                when (layer.type) {
-                    "smoke" -> drawSmoke(canvas, paint, w, h, t, effAlpha, layer.colorHex)
-                    "film_burn" -> drawFilmBurn(canvas, paint, w, h, u, t, effAlpha, layer.colorHex)
-                    "anime_speedlines" -> drawAnimeSpeedlines(canvas, paint, w, h, cx, cy, t, effAlpha, layer.colorHex)
-                    "paper_tear" -> drawPaperTear(canvas, paint, w, h, u, effAlpha, layer.colorHex)
-                    "flash_flare" -> drawFlashFlare(canvas, paint, w, h, cx, cy, u, t, effAlpha, layer.colorHex)
-                    "red_eye_flare" -> drawRedEyeFlare(canvas, paint, w, h, cx, cy, t, effAlpha, layer.colorHex)
-                    "light_leak_gold" -> drawLightLeak(canvas, paint, w, h, u, t, effAlpha, 0xFFFFB74D, 0xFFFF5722)
-                    "light_leak_crimson" -> drawLightLeak(canvas, paint, w, h, u, t, effAlpha, 0xFFFF1744, 0xFFB71C1C)
-                    "bokeh_orbs" -> drawBokehOrbs(canvas, paint, w, h, t, effAlpha, layer.colorHex)
-                    "vignette_pulse" -> drawVignettePulse(canvas, paint, w, h, t, effAlpha, layer.colorHex)
-                    "solid_color" -> drawSolidColor(canvas, paint, w, h, effAlpha, layer.colorHex)
-                    "gradient_wash" -> drawGradientWash(canvas, paint, w, h, t, effAlpha, layer.colorHex)
-                    "corner_flash_box" -> drawCornerFlashBox(canvas, paint, w, h, cx, cy, layer, effAlpha)
-                }
-            } finally {
-                canvas.restore()
-            }
+            if (skipBlended && GpuBlendModeEngine.isTrueBlend(layer.blendMode)) continue
+            drawSingleOverlayLayer(canvas, layer, beatPulse, globalTimeMs, w, h, forceNormalBlend = false)
         }
     }
 
-    private fun applyBlendMode(paint: Paint, mode: String) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            paint.blendMode = when (mode) {
-                "screen" -> BlendMode.SCREEN
-                "add" -> BlendMode.PLUS
-                "overlay" -> BlendMode.OVERLAY
-                "multiply" -> BlendMode.MULTIPLY
-                "difference" -> BlendMode.DIFFERENCE
-                else -> BlendMode.SRC_OVER
-            }
-        } else {
-            val pd = when (mode) {
-                "screen" -> PorterDuff.Mode.SCREEN
-                "add" -> PorterDuff.Mode.ADD
-                "overlay" -> PorterDuff.Mode.OVERLAY
-                "multiply" -> PorterDuff.Mode.MULTIPLY
-                "difference" -> PorterDuff.Mode.XOR
-                else -> null
-            }
-            if (pd != null) paint.xfermode = PorterDuffXfermode(pd)
+    fun drawSingleOverlayLayer(
+        canvas: Canvas,
+        layer: EffectsOverlayLayer,
+        beatPulse: Float,
+        globalTimeMs: Long,
+        w: Float,
+        h: Float,
+        forceNormalBlend: Boolean = false
+    ): Boolean {
+        if (w <= 2f || h <= 2f) return false
+        val endMs = layer.startMs + layer.durationMs
+        if (globalTimeMs !in layer.startMs..endMs) return false
+        val elapsed = (globalTimeMs - layer.startMs).coerceAtLeast(0L)
+        val remaining = (endMs - globalTimeMs).coerceAtLeast(0L)
+        val dur = layer.durationMs.coerceAtLeast(1L).toFloat()
+        val u = (elapsed / dur).coerceIn(0f, 1f)
+
+        val fadeIn = if (layer.fadeInMs > 0L) (elapsed.toFloat() / layer.fadeInMs.toFloat()).coerceIn(0f, 1f) else 1f
+        val fadeOut = if (layer.fadeOutMs > 0L) (remaining.toFloat() / layer.fadeOutMs.toFloat()).coerceIn(0f, 1f) else 1f
+        val beatBoost = if (layer.syncToBeats) (0.55f + 0.65f * beatPulse) else 1.0f
+        val effAlpha = (layer.opacity * fadeIn * fadeOut * beatBoost).coerceIn(0f, 1f)
+        if (effAlpha <= 0.01f) return false
+
+        val t = (globalTimeMs / 1000f) * layer.speed.coerceIn(0.1f, 4.0f)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        if (!forceNormalBlend) {
+            GpuBlendModeEngine.applyToPaint(paint, layer.blendMode)
         }
+
+        canvas.save()
+        try {
+            val cx = layer.x.coerceIn(-0.5f, 1.5f) * w
+            val cy = layer.y.coerceIn(-0.5f, 1.5f) * h
+            if (layer.rotationDeg != 0f || layer.scale != 1.0f) {
+                canvas.translate(cx, cy)
+                if (layer.rotationDeg != 0f) canvas.rotate(layer.rotationDeg)
+                val s = layer.scale.coerceIn(0.2f, 4.0f)
+                if (s != 1.0f) canvas.scale(s, s)
+                canvas.translate(-cx, -cy)
+            }
+
+            when (layer.type) {
+                "smoke" -> drawSmoke(canvas, paint, w, h, t, effAlpha, layer.colorHex)
+                "film_burn" -> drawFilmBurn(canvas, paint, w, h, u, t, effAlpha, layer.colorHex)
+                "anime_speedlines" -> drawAnimeSpeedlines(canvas, paint, w, h, cx, cy, t, effAlpha, layer.colorHex)
+                "paper_tear" -> drawPaperTear(canvas, paint, w, h, u, effAlpha, layer.colorHex)
+                "flash_flare" -> drawFlashFlare(canvas, paint, w, h, cx, cy, u, t, effAlpha, layer.colorHex)
+                "red_eye_flare" -> drawRedEyeFlare(canvas, paint, w, h, cx, cy, t, effAlpha, layer.colorHex)
+                "light_leak_gold" -> drawLightLeak(canvas, paint, w, h, u, t, effAlpha, 0xFFFFB74D, 0xFFFF5722)
+                "light_leak_crimson" -> drawLightLeak(canvas, paint, w, h, u, t, effAlpha, 0xFFFF1744, 0xFFB71C1C)
+                "bokeh_orbs" -> drawBokehOrbs(canvas, paint, w, h, t, effAlpha, layer.colorHex)
+                "vignette_pulse" -> drawVignettePulse(canvas, paint, w, h, t, effAlpha, layer.colorHex)
+                "solid_color" -> drawSolidColor(canvas, paint, w, h, effAlpha, layer.colorHex)
+                "gradient_wash" -> drawGradientWash(canvas, paint, w, h, t, effAlpha, layer.colorHex)
+                "corner_flash_box" -> drawCornerFlashBox(canvas, paint, w, h, cx, cy, layer, effAlpha)
+            }
+        } finally {
+            canvas.restore()
+        }
+        return true
     }
 
     private fun computeBeatPulse(beats: List<Long>, nowMs: Long): Float {

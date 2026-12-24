@@ -928,6 +928,34 @@ object EffectsMotionEngine {
      * Unified overlay pass: Collage Cards -> Subject Cutout Reveals -> Particles -> Motion Graphics -> Flash.
      * Shared 1:1 between Live Preview and MP4 Export.
      */
+    fun collectActiveBlendedOverlays(
+        plan: CompiledEffectsPlan?,
+        globalTimeMs: Long
+    ): List<com.neurasamu.build.neura_dub.model.EffectsOverlayLayer> {
+        if (plan == null) return emptyList()
+        val out = ArrayList<com.neurasamu.build.neura_dub.model.EffectsOverlayLayer>()
+        for (layer in plan.overlayLayers) {
+            if (GpuBlendModeEngine.isTrueBlend(layer.blendMode) && globalTimeMs in layer.startMs..(layer.startMs + layer.durationMs)) {
+                out += layer
+            }
+        }
+        for (fx in plan.visualEffects) {
+            if (fx.compoundOverlays.isNotEmpty() && globalTimeMs in fx.startMs..(fx.startMs + fx.durationMs)) {
+                val pScale = (fx.intensity / 65f).coerceIn(0.25f, 1.5f)
+                for (ov in fx.compoundOverlays) {
+                    if (GpuBlendModeEngine.isTrueBlend(ov.blendMode)) {
+                        out += ov.copy(
+                            startMs = fx.startMs,
+                            durationMs = fx.durationMs,
+                            opacity = (ov.opacity * pScale).coerceIn(0.05f, 1f)
+                        )
+                    }
+                }
+            }
+        }
+        return out
+    }
+
     fun drawEffectsCanvasOverlay(
         canvas: Canvas,
         eval: FrameEffectEval,
@@ -935,7 +963,8 @@ object EffectsMotionEngine {
         h: Float,
         plan: CompiledEffectsPlan? = null,
         globalTimeMs: Long = (eval.timeSec * 1000f).toLong(),
-        behindTextClips: List<TextClipItem> = emptyList()
+        behindTextClips: List<TextClipItem> = emptyList(),
+        skipBlendedOverlays: Boolean = false
     ) {
         val prePaint = Paint(Paint.ANTI_ALIAS_FLAG)
         val tPre = eval.timeSec
@@ -1081,7 +1110,7 @@ object EffectsMotionEngine {
         // 5. Procedural Motion Graphics, Offline Character Subject FX & Single-Clip Compound Overlays
         if (plan != null) {
             CapCutLayerRenderer.drawMotionGraphics(canvas, plan, globalTimeMs, w, h)
-            ProceduralOverlayRenderer.drawOverlayLayers(canvas, plan, globalTimeMs, w, h)
+            ProceduralOverlayRenderer.drawOverlayLayers(canvas, plan, globalTimeMs, w, h, skipBlended = skipBlendedOverlays)
             // Draw any overlays & Subject FX embedded inside Single-Clip Compound visualEffects
             val embeddedOverlays = ArrayList<com.neurasamu.build.neura_dub.model.EffectsOverlayLayer>()
             for (fx in plan.visualEffects) {
@@ -1107,7 +1136,8 @@ object EffectsMotionEngine {
                     plan = plan.copy(overlayLayers = embeddedOverlays),
                     globalTimeMs = globalTimeMs,
                     w = w,
-                    h = h
+                    h = h,
+                    skipBlended = skipBlendedOverlays
                 )
             }
             ParametricMaskRenderer.drawMaskLayers(canvas, plan, globalTimeMs, w, h)
