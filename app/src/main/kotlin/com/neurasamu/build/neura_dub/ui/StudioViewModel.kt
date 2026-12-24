@@ -1,5 +1,9 @@
 package com.neurasamu.build.neura_dub.ui
 
+import com.neurasamu.build.neura_dub.data.AiProviderRepository
+import com.neurasamu.build.neura_dub.model.AiProviderType
+import com.neurasamu.build.neura_dub.model.AiProviderUiState
+
 import com.neurasamu.build.neura_dub.data.VirtualStorageRepository
 import com.neurasamu.build.neura_dub.model.VirtualFolder
 import com.neurasamu.build.neura_dub.model.VirtualStorageItem
@@ -94,7 +98,8 @@ class StudioViewModel @Inject constructor(
     private val draftRepository: DraftRepository,
     private val musicLibraryRepository: MusicLibraryRepository,
     private val effectsPresetRepository: EffectsPresetRepository,
-    private val virtualStorageRepository: VirtualStorageRepository
+    private val virtualStorageRepository: VirtualStorageRepository,
+    private val aiProviderRepository: AiProviderRepository
 ) : ViewModel() {
 
     companion object {
@@ -112,10 +117,51 @@ class StudioViewModel @Inject constructor(
     val masterAudioEngine = MasterAudioMixerEngine(appContext)
     val playbackController = VideoPlaybackController()
     val virtualStorageItems: StateFlow<List<VirtualStorageItem>> = virtualStorageRepository.items
+    val aiProviderState: StateFlow<AiProviderUiState> = aiProviderRepository.uiState
 
     init {
         viewModelScope.launch {
             virtualStorageRepository.load()
+            aiProviderRepository.load()
+        }
+    }
+
+    fun saveAndDiscoverAiProvider(
+        profileId: String?,
+        name: String,
+        providerType: AiProviderType,
+        baseUrl: String,
+        rawApiKey: String
+    ) {
+        viewModelScope.launch {
+            val res = aiProviderRepository.saveProfileAndDiscover(
+                profileId = profileId,
+                name = name,
+                providerType = providerType,
+                baseUrl = baseUrl,
+                rawApiKeyInput = rawApiKey
+            )
+            showBanner(res.message)
+        }
+    }
+
+    fun selectAiProviderProfile(profileId: String) {
+        viewModelScope.launch {
+            aiProviderRepository.selectProfile(profileId)
+        }
+    }
+
+    fun deleteAiProviderProfile(profileId: String) {
+        viewModelScope.launch {
+            aiProviderRepository.deleteProfile(profileId)
+            showBanner("Removed AI provider profile")
+        }
+    }
+
+    fun selectAiModel(modelId: String) {
+        viewModelScope.launch {
+            aiProviderRepository.selectModel(modelId)
+            showBanner("Active AI model: $modelId")
         }
     }
 

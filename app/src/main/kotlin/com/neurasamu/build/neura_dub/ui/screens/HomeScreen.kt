@@ -1,5 +1,8 @@
 package com.neurasamu.build.neura_dub.ui.screens
 
+import com.neurasamu.build.neura_dub.model.AiProviderType
+import com.neurasamu.build.neura_dub.model.AiProviderUiState
+
 import com.neurasamu.build.neura_dub.model.VirtualFolder
 import com.neurasamu.build.neura_dub.model.VirtualStorageItem
 import com.neurasamu.build.neura_dub.ui.components.VirtualStorageWorkspaceScreen
@@ -92,7 +95,12 @@ fun HomeScreen(
     onImportVirtualStorageMedia: (VirtualFolder, List<DeviceMediaItem>) -> Unit = { _, _ -> },
     onImportVirtualStorageUris: (VirtualFolder, List<Uri>) -> Unit = { _, _ -> },
     onRemoveVirtualStorageItem: (String) -> Unit = {},
-    onClearVirtualStorageFolder: (VirtualFolder) -> Unit = {}
+    onClearVirtualStorageFolder: (VirtualFolder) -> Unit = {},
+    aiProviderState: AiProviderUiState = AiProviderUiState(),
+    onSaveAndDiscoverAiProvider: (String?, String, AiProviderType, String, String) -> Unit = { _, _, _, _, _ -> },
+    onSelectAiProviderProfile: (String) -> Unit = {},
+    onDeleteAiProviderProfile: (String) -> Unit = {},
+    onSelectAiModel: (String) -> Unit = {}
 ) {
     var pickerMode by remember { mutableStateOf<ProjectMode?>(null) }
     var isVirtualStorageOpen by remember { mutableStateOf(false) }
@@ -104,6 +112,11 @@ fun HomeScreen(
             onImportDocumentUris = onImportVirtualStorageUris,
             onRemoveItem = onRemoveVirtualStorageItem,
             onClearFolder = onClearVirtualStorageFolder,
+            aiProviderState = aiProviderState,
+            onSaveAndDiscoverAiProvider = onSaveAndDiscoverAiProvider,
+            onSelectAiProviderProfile = onSelectAiProviderProfile,
+            onDeleteAiProviderProfile = onDeleteAiProviderProfile,
+            onSelectAiModel = onSelectAiModel,
             onBack = { isVirtualStorageOpen = false }
         )
         return

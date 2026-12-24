@@ -1,5 +1,8 @@
 package com.neurasamu.build.neura_dub.ui.components
 
+import com.neurasamu.build.neura_dub.model.AiProviderType
+import com.neurasamu.build.neura_dub.model.AiProviderUiState
+
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -69,9 +72,15 @@ fun VirtualStorageWorkspaceScreen(
     onImportDocumentUris: (VirtualFolder, List<Uri>) -> Unit,
     onRemoveItem: (String) -> Unit,
     onClearFolder: (VirtualFolder) -> Unit,
+    aiProviderState: AiProviderUiState = AiProviderUiState(),
+    onSaveAndDiscoverAiProvider: (String?, String, AiProviderType, String, String) -> Unit = { _, _, _, _, _ -> },
+    onSelectAiProviderProfile: (String) -> Unit = {},
+    onDeleteAiProviderProfile: (String) -> Unit = {},
+    onSelectAiModel: (String) -> Unit = {},
     onBack: () -> Unit
 ) {
-    var activeFolder by remember { mutableStateOf(VirtualFolder.MY) }
+    var activeTab by remember { mutableStateOf(0) } // 0 = My Folder, 1 = Reference, 2 = AI Models
+    val activeFolder = if (activeTab == 1) VirtualFolder.REFERENCE else VirtualFolder.MY
     var showInAppPickerForFolder by remember { mutableStateOf<VirtualFolder?>(null) }
     var copiedNotice by remember { mutableStateOf<String?>(null) }
     val clipboard = LocalClipboardManager.current
@@ -155,7 +164,7 @@ fun VirtualStorageWorkspaceScreen(
                     color = TextSecondary
                 )
             }
-            if (visibleItems.isNotEmpty()) {
+            if (activeTab != 2 && visibleItems.isNotEmpty()) {
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
@@ -169,39 +178,57 @@ fun VirtualStorageWorkspaceScreen(
             }
         }
 
-        // Folder Tabs: My Folder | Reference Folder
+        // 3 Workspace Tabs: My Folder | Reference | AI Models (BYOK)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            val activeModelShort = if (!aiProviderState.activeProfile?.selectedModelId.isNullOrBlank()) "●" else ""
             listOf(
-                Triple(VirtualFolder.MY, "My Folder (${myItems.size})", StudioCyan),
-                Triple(VirtualFolder.REFERENCE, "Reference (${refItems.size})", StudioViolet)
-            ).forEach { (folder, label, accent) ->
-                val selected = activeFolder == folder
+                Triple(0, "My (${myItems.size})", StudioCyan),
+                Triple(1, "Ref (${refItems.size})", StudioViolet),
+                Triple(2, "AI API $activeModelShort".trim(), StudioGreen)
+            ).forEach { (tabIdx, label, accent) ->
+                val selected = activeTab == tabIdx
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(11.dp))
                         .background(if (selected) accent.copy(alpha = 0.18f) else StudioSurface)
-                        .border(1.dp, if (selected) accent else StudioBorder, RoundedCornerShape(12.dp))
-                        .clickable { activeFolder = folder }
-                        .padding(vertical = 10.dp),
+                        .border(1.dp, if (selected) accent else StudioBorder, RoundedCornerShape(11.dp))
+                        .clickable { activeTab = tabIdx }
+                        .padding(vertical = 9.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = label,
                         color = if (selected) accent else TextSecondary,
-                        fontSize = 13.sp,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                        fontSize = 12.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
         }
 
         Spacer(modifier = Modifier.height(10.dp))
+
+        if (activeTab == 2) {
+            AiProviderConfigPanel(
+                state = aiProviderState,
+                onSaveAndDiscover = onSaveAndDiscoverAiProvider,
+                onSelectProfile = onSelectAiProviderProfile,
+                onDeleteProfile = onDeleteAiProviderProfile,
+                onSelectModel = onSelectAiModel,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+            )
+            return
+        }
 
         // Action Buttons: Add from Gallery (Multi) + System File Picker (SAF)
         Row(
