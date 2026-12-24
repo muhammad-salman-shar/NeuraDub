@@ -60,7 +60,7 @@ class GpuBlendModeEngineTest {
             }
         """.trimIndent()
 
-        val res = MakeEffectsSanitizer.sanitize(raw)
+        val res = MakeEffectsSanitizer.parseAndSanitize(raw)
         assertTrue(res is SanitizeResult.Success)
         val spec = (res as SanitizeResult.Success).spec
 
@@ -75,9 +75,15 @@ class GpuBlendModeEngineTest {
                 PipClipItem(id = "p1", uriString = "content://test/1", durationMs = 3000L)
             )
         )
-        val compiled = MakeEffectsCompiler.apply(baseState, spec, videoDurationMs = 5000L)
-        assertEquals("soft_light", compiled.newState.pipClips[0].blendMode)
-        assertEquals("darken", compiled.newState.pipClips[1].blendMode)
+        val compiled = MakeEffectsCompiler.compile(
+            current = baseState,
+            spec = spec,
+            rawJson = raw,
+            detectedBeatsMs = emptyList(),
+            totalDurationMs = 5000L
+        )
+        assertEquals("soft_light", compiled.updatedSnapshot.pipClips[0].blendMode)
+        assertEquals("darken", compiled.updatedSnapshot.pipClips[1].blendMode)
         assertTrue(StudioContractRegistry.BLEND_MODES.contains("soft_light"))
         assertTrue(StudioContractRegistry.buildAutoContractAddendum().contains("soft_light"))
     }
