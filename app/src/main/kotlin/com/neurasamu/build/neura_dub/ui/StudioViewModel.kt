@@ -1,5 +1,27 @@
 package com.neurasamu.build.neura_dub.ui
 
+import com.neurasamu.build.neura_dub.media.AiProjectInspector
+import com.neurasamu.build.neura_dub.media.ai.AgentConversationTurn
+import com.neurasamu.build.neura_dub.media.ai.McpAgentRunner
+import com.neurasamu.build.neura_dub.media.ai.McpToolRegistry
+import com.neurasamu.build.neura_dub.media.ai.McpVisualBridge
+import com.neurasamu.build.neura_dub.model.AiErrorKind
+import com.neurasamu.build.neura_dub.model.McpAgentUiState
+import com.neurasamu.build.neura_dub.model.McpChatMessage
+import com.neurasamu.build.neura_dub.model.McpChatRole
+import com.neurasamu.build.neura_dub.model.McpToolCall
+import com.neurasamu.build.neura_dub.model.McpToolExecutionResult
+import com.neurasamu.build.neura_dub.model.VirtualMediaKind
+import com.neurasamu.build.neura_dub.model.VirtualStorageUriResolver
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+
 import com.neurasamu.build.neura_dub.data.AiProviderRepository
 import com.neurasamu.build.neura_dub.model.AiProviderType
 import com.neurasamu.build.neura_dub.model.AiProviderUiState
@@ -165,6 +187,556 @@ class StudioViewModel @Inject constructor(
         }
     }
 
+    fun setMcpMaxSteps(steps: Int) {
+        _mcpAgentState.value = _mcpAgentState.value.copy(maxSteps = steps.coerceIn(3, 25))
+    }
+
+    fun clearMcpChat() {
+        mcpAgentJob?.cancel()
+        mcpAgentJob = null
+        mcpConversationHistory.clear()
+        _mcpAgentState.value = McpAgentUiState(maxSteps = _mcpAgentState.value.maxSteps)
+    }
+
+    fun stopMcpAgent() {
+        mcpAgentJob?.cancel()
+        mcpAgentJob = null
+        _mcpAgentState.value = _mcpAgentState.value.copy(
+            isRunning = false,
+            activeStepStatus = "",
+            liveSteps = emptyList()
+        )
+        showBanner("AI Agent stopped")
+    }
+
+    fun sendMcpUserMessage(rawText: String) {
+        val prompt = rawText.trim()
+        if (prompt.isEmpty()) return
+
+        val provState = aiProviderRepository.uiState.value
+        val activeProfile = provState.activeProfile
+        val apiKey = aiProviderRepository.readActiveApiKey()
+        if (activeProfile == null || apiKey.isBlank() || activeProfile.selectedModelId.isBlank()) {
+            val err = "Connect a provider and select a live model in the AI API tab first."
+            _mcpAgentState.value = _mcpAgentState.value.copy(
+                messages = _mcpAgentState.value.messages + McpChatMessage(
+                    id = "err_${System.currentTimeMillis()}",
+                    role = McpChatRole.SYSTEM_ERROR,
+                    text = err,
+                    errorKind = AiErrorKind.MISSING_KEY_OR_URL
+                ),
+                lastError = err
+            )
+            return
+        }
+
+        val userMsg = McpChatMessage(
+            id = "u_${System.currentTimeMillis()}",
+            role = McpChatRole.USER,
+            text = prompt
+        )
+        _mcpAgentState.value = _mcpAgentState.value.copy(
+            messages = _mcpAgentState.value.messages + userMsg,
+            isRunning = true,
+            activeStepStatus = "Connecting to ${activeProfile.selectedModelId}...",
+            currentStepIndex = 0,
+            liveSteps = emptyList(),
+            lastError = null
+        )
+
+        val selectedModelMeta = provState.discoveredModels.firstOrNull { it.id == activeProfile.selectedModelId }
+        val allowVision = selectedModelMeta?.supportsVision ?: true
+        val maxSteps = _mcpAgentState.value.maxSteps
+
+        mcpAgentJob?.cancel()
+        mcpAgentJob = viewModelScope.launch {
+            val storageList = virtualStorageRepository.items.value
+            val myCount = storageList.count { it.folder == VirtualFolder.MY }
+            val refCount = storageList.count { it.folder == VirtualFolder.REFERENCE }
+            val proj = _activeProject.value
+            val workspaceHint = buildString {
+                append("Active Project: ")
+                if (proj != null) {
+                    append("${proj.title} (${proj.effectiveVideoClips().size} clips, ${proj.effectiveTotalDurationMs()}ms, aspect=${proj.editState.aspectRatio})")
+                } else {
+                    append("None open yet")
+                }
+                append("
+Virtual Storage: My Folder=$myCount files, Reference Folder=$refCount files.")
+            }
+
+            val runResult = McpAgentRunner.runAgentTurn(
+                providerType = activeProfile.providerType,
+                baseUrl = activeProfile.baseUrl,
+                apiKey = apiKey,
+                modelId = activeProfile.selectedModelId,
+                allowVisionImages = allowVision,
+                workspaceHint = workspaceHint,
+                priorHistory = mcpConversationHistory.toList(),
+                userMessage = prompt,
+                maxSteps = maxSteps,
+                onStatusUpdate = { stepIdx, status ->
+                    _mcpAgentState.value = _mcpAgentState.value.copy(
+                        currentStepIndex = stepIdx,
+                        activeStepStatus = status
+                    )
+                },
+                onStepRecorded = { step ->
+                    _mcpAgentState.value = _mcpAgentState.value.copy(
+                        liveSteps = _mcpAgentState.value.liveSteps + step
+                    )
+                },
+                toolExecutor = { tc -> executeMcpToolCall(tc) }
+            )
+
+            mcpConversationHistory.clear()
+            mcpConversationHistory.addAll(runResult.updatedHistory.takeLast(48))
+
+            val replyMsg = McpChatMessage(
+                id = "a_${System.currentTimeMillis()}",
+                role = if (runResult.success) McpChatRole.ASSISTANT else McpChatRole.SYSTEM_ERROR,
+                text = runResult.finalText,
+                steps = runResult.steps,
+                errorKind = runResult.errorKind
+            )
+            _mcpAgentState.value = _mcpAgentState.value.copy(
+                messages = _mcpAgentState.value.messages + replyMsg,
+                isRunning = false,
+                activeStepStatus = "",
+                liveSteps = emptyList(),
+                lastQuota = runResult.lastQuota ?: _mcpAgentState.value.lastQuota,
+                lastError = if (runResult.success) null else runResult.finalText
+            )
+        }
+    }
+
+    private suspend fun executeMcpToolCall(tc: McpToolCall): McpToolExecutionResult {
+        val t0 = System.currentTimeMillis()
+        val args = runCatching {
+            mcpJsonParser.parseToJsonElement(tc.argumentsJson.ifBlank { "{}" }) as? JsonObject
+        }.getOrNull() ?: buildJsonObject {}
+
+        fun argStr(key: String): String = (args[key] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        fun argLong(key: String, def: Long = 0L): Long = (args[key] as? JsonPrimitive)?.longOrNull ?: def
+
+        return when (tc.name) {
+            McpToolRegistry.TOOL_STORAGE_LIST -> {
+                val filter = argStr("folder").lowercase()
+                val allItems = virtualStorageRepository.items.value
+                val filtered = when (filter) {
+                    "my" -> allItems.filter { it.folder == VirtualFolder.MY }
+                    "reference", "ref" -> allItems.filter { it.folder == VirtualFolder.REFERENCE }
+                    else -> allItems
+                }
+                val outObj = buildJsonObject {
+                    put("ok", true)
+                    put("total_count", filtered.size)
+                    put("items", buildJsonArray {
+                        filtered.forEach { item ->
+                            add(buildJsonObject {
+                                put("id", item.id)
+                                put("folder", item.folder.dirName())
+                                put("name", item.name)
+                                put("storage_uri", item.storageUri())
+                                put("kind", item.kind.name.lowercase())
+                                put("duration_ms", item.durationMs)
+                                put("width", item.width)
+                                put("height", item.height)
+                            })
+                        }
+                    })
+                }
+                McpToolExecutionResult(
+                    toolCallId = tc.id,
+                    toolName = tc.name,
+                    success = true,
+                    outputJson = mcpJsonParser.encodeToString(JsonObject.serializer(), outObj),
+                    summary = "Listed ${filtered.size} file(s) in Virtual Storage",
+                    elapsedMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                )
+            }
+
+            McpToolRegistry.TOOL_STORAGE_PEEK_IMAGE -> {
+                val uri = argStr("storage_uri")
+                val timeMs = argLong("time_ms", 0L)
+                val item = virtualStorageRepository.resolveUri(uri)
+                if (item == null) {
+                    McpToolExecutionResult(
+                        toolCallId = tc.id,
+                        toolName = tc.name,
+                        success = false,
+                        outputJson = """{"ok":false,"error":"File not found in Virtual Storage: $uri"}""",
+                        summary = "Not found: $uri",
+                        elapsedMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                    )
+                } else {
+                    val img = McpVisualBridge.peekStorageItemImage(appContext, item, timeMs)
+                    if (img == null) {
+                        McpToolExecutionResult(
+                            toolCallId = tc.id,
+                            toolName = tc.name,
+                            success = false,
+                            outputJson = """{"ok":false,"error":"Could not decode visual frame from ${item.storageUri()}"}""",
+                            summary = "Decode failed: ${item.name}",
+                            elapsedMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                        )
+                    } else {
+                        val outObj = buildJsonObject {
+                            put("ok", true)
+                            put("storage_uri", item.storageUri())
+                            put("caption", img.caption)
+                        }
+                        McpToolExecutionResult(
+                            toolCallId = tc.id,
+                            toolName = tc.name,
+                            success = true,
+                            outputJson = mcpJsonParser.encodeToString(JsonObject.serializer(), outObj),
+                            summary = "Inspected frame from ${item.name}",
+                            images = listOf(img),
+                            elapsedMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                        )
+                    }
+                }
+            }
+
+            McpToolRegistry.TOOL_REFERENCE_ANALYZE -> {
+                val uri = argStr("storage_uri")
+                val item = if (uri.isNotBlank()) {
+                    virtualStorageRepository.resolveUri(uri)
+                } else {
+                    virtualStorageRepository.items.value.firstOrNull {
+                        it.folder == VirtualFolder.REFERENCE && it.kind != VirtualMediaKind.AUDIO
+                    }
+                }
+                if (item == null) {
+                    McpToolExecutionResult(
+                        toolCallId = tc.id,
+                        toolName = tc.name,
+                        success = false,
+                        outputJson = """{"ok":false,"error":"No reference video/photo found in Reference Folder."}""",
+                        summary = "Reference folder empty",
+                        elapsedMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                    )
+                } else {
+                    val analysis = McpVisualBridge.analyzeReferenceVideo(appContext, item)
+                    val outObj = buildJsonObject {
+                        put("ok", true)
+                        put("storage_uri", item.storageUri())
+                        put("name", item.name)
+                        put("duration_ms", analysis.durationMs)
+                        put("width", analysis.width)
+                        put("height", analysis.height)
+                        put("aspect_ratio", analysis.aspectRatioLabel)
+                        put("beats_ms", buildJsonArray { analysis.beatsMs.forEach { add(JsonPrimitive(it)) } })
+                        put("strong_beats_ms", buildJsonArray { analysis.strongBeatsMs.forEach { add(JsonPrimitive(it)) } })
+                        put("detected_cut_ms", buildJsonArray { analysis.detectedCutMs.forEach { add(JsonPrimitive(it)) } })
+                    }
+                    McpToolExecutionResult(
+                        toolCallId = tc.id,
+                        toolName = tc.name,
+                        success = true,
+                        outputJson = mcpJsonParser.encodeToString(JsonObject.serializer(), outObj),
+                        summary = "Analyzed ${item.name} (${analysis.beatsMs.size} beats, ${analysis.detectedCutMs.size} cuts)",
+                        images = listOfNotNull(analysis.contactSheet),
+                        elapsedMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                    )
+                }
+            }
+
+            McpToolRegistry.TOOL_PROJECT_INSPECT -> {
+                val scope = argStr("scope").ifBlank { "all" }
+                val proj = _activeProject.value
+                if (proj == null) {
+                    val myCount = virtualStorageRepository.items.value.count { it.folder == VirtualFolder.MY }
+                    val refCount = virtualStorageRepository.items.value.count { it.folder == VirtualFolder.REFERENCE }
+                    McpToolExecutionResult(
+                        toolCallId = tc.id,
+                        toolName = tc.name,
+                        success = true,
+                        outputJson = """{"ok":true,"active_project":null,"my_folder_count":$myCount,"reference_folder_count":$refCount,"hint":"Call create_project_from_storage to load clips from My Folder."}""",
+                        summary = "No active project open (My=$myCount, Ref=$refCount)",
+                        elapsedMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                    )
+                } else {
+                    val statusJson = AiProjectInspector.buildStatusJson(
+                        project = proj,
+                        currentTimeMs = _currentTimeMs.value,
+                        scopes = setOf(scope),
+                        virtualStorageItems = virtualStorageRepository.items.value
+                    )
+                    McpToolExecutionResult(
+                        toolCallId = tc.id,
+                        toolName = tc.name,
+                        success = true,
+                        outputJson = statusJson,
+                        summary = "Inspected live project ($scope)",
+                        elapsedMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                    )
+                }
+            }
+
+            McpToolRegistry.TOOL_CREATE_PROJECT -> {
+                val csv = argStr("storage_uris_csv")
+                val titleArg = argStr("title")
+                val requestedUris = csv.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                val created = createProjectFromStorageUris(requestedUris, titleArg)
+                if (created == null) {
+                    McpToolExecutionResult(
+                        toolCallId = tc.id,
+                        toolName = tc.name,
+                        success = false,
+                        outputJson = """{"ok":false,"error":"No video or photo clips found in My Folder to create a project."}""",
+                        summary = "My Folder has no video/photo clips",
+                        elapsedMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                    )
+                } else {
+                    val outObj = buildJsonObject {
+                        put("ok", true)
+                        put("project_id", created.id)
+                        put("title", created.title)
+                        put("clip_count", created.effectiveVideoClips().size)
+                        put("duration_ms", created.effectiveTotalDurationMs())
+                    }
+                    McpToolExecutionResult(
+                        toolCallId = tc.id,
+                        toolName = tc.name,
+                        success = true,
+                        outputJson = mcpJsonParser.encodeToString(JsonObject.serializer(), outObj),
+                        summary = "Opened project '${created.title}' (${created.effectiveVideoClips().size} clips)",
+                        elapsedMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                    )
+                }
+            }
+
+            McpToolRegistry.TOOL_APPLY_EDIT_PATCH -> {
+                val rawPatch = when (val pEl = args["patch_json"]) {
+                    is JsonPrimitive -> pEl.contentOrNull.orEmpty()
+                    is JsonObject -> mcpJsonParser.encodeToString(JsonObject.serializer(), pEl)
+                    else -> ""
+                }
+                val (ok, summaryText) = applyMakeEffectsJsonForAgent(rawPatch)
+                val outObj = buildJsonObject {
+                    put("ok", ok)
+                    put("summary", summaryText)
+                }
+                McpToolExecutionResult(
+                    toolCallId = tc.id,
+                    toolName = tc.name,
+                    success = ok,
+                    outputJson = mcpJsonParser.encodeToString(JsonObject.serializer(), outObj),
+                    summary = summaryText,
+                    elapsedMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                )
+            }
+
+            McpToolRegistry.TOOL_CAPTURE_PREVIEW -> {
+                val proj = _activeProject.value
+                if (proj == null) {
+                    McpToolExecutionResult(
+                        toolCallId = tc.id,
+                        toolName = tc.name,
+                        success = false,
+                        outputJson = """{"ok":false,"error":"No active project open to capture."}""",
+                        summary = "No active project to preview",
+                        elapsedMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                    )
+                } else {
+                    val sheet = McpVisualBridge.captureLivePreviewSheet(appContext, proj)
+                    if (sheet == null) {
+                        McpToolExecutionResult(
+                            toolCallId = tc.id,
+                            toolName = tc.name,
+                            success = false,
+                            outputJson = """{"ok":false,"error":"Could not render live preview frames."}""",
+                            summary = "Preview capture failed",
+                            elapsedMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                        )
+                    } else {
+                        McpToolExecutionResult(
+                            toolCallId = tc.id,
+                            toolName = tc.name,
+                            success = true,
+                            outputJson = """{"ok":true,"caption":"${sheet.caption}"}""",
+                            summary = "Captured live 2x2 timeline preview",
+                            images = listOf(sheet),
+                            elapsedMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                        )
+                    }
+                }
+            }
+
+            McpToolRegistry.TOOL_UNDO_LAST -> {
+                val hadUndo = _undoStack.value.isNotEmpty()
+                if (hadUndo) undo()
+                McpToolExecutionResult(
+                    toolCallId = tc.id,
+                    toolName = tc.name,
+                    success = hadUndo,
+                    outputJson = if (hadUndo) """{"ok":true,"message":"Reverted last edit checkpoint."}""" else """{"ok":false,"error":"Undo stack is empty."}""",
+                    summary = if (hadUndo) "Undid last edit step" else "Nothing to undo",
+                    elapsedMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                )
+            }
+
+            else -> McpToolExecutionResult(
+                toolCallId = tc.id,
+                toolName = tc.name,
+                success = false,
+                outputJson = """{"ok":false,"error":"Unknown MCP tool: ${tc.name}"}""",
+                summary = "Unknown tool: ${tc.name}",
+                elapsedMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+            )
+        }
+    }
+
+    fun createProjectFromStorageUris(storageUris: List<String> = emptyList(), title: String = ""): StudioProject? {
+        val allStorage = virtualStorageRepository.items.value
+        val chosen = if (storageUris.isNotEmpty()) {
+            storageUris.mapNotNull { VirtualStorageUriResolver.resolve(it, allStorage) }
+                .filter { it.kind != VirtualMediaKind.AUDIO }
+        } else {
+            allStorage.filter { it.folder == VirtualFolder.MY && it.kind != VirtualMediaKind.AUDIO }
+        }
+        if (chosen.isEmpty()) return null
+
+        val clips = chosen.map { item ->
+            val isPhoto = item.kind == VirtualMediaKind.PHOTO
+            val durMs = if (isPhoto) {
+                if (item.durationMs in 100L..600_000L) item.durationMs else 3_000L
+            } else {
+                item.durationMs.coerceAtLeast(500L)
+            }
+            VideoClipItem(
+                id = UUID.randomUUID().toString(),
+                uriString = item.uriString,
+                label = item.name,
+                durationMs = durMs,
+                width = if (item.width > 0) item.width else 1080,
+                height = if (item.height > 0) item.height else 1920,
+                isPhoto = isPhoto
+            )
+        }
+        val totalDur = clips.sumOf { it.visibleDurationMs() }.coerceAtLeast(1_000L)
+        val projectTitle = title.ifBlank { chosen.first().name.substringBeforeLast('.').ifBlank { "AI MCP Edit" } }
+        val project = StudioProject(
+            id = UUID.randomUUID().toString(),
+            title = projectTitle,
+            mode = ProjectMode.VIDEO,
+            mediaUri = chosen.first().uriString,
+            durationMs = totalDur,
+            editState = EditSnapshot(videoClips = clips)
+        )
+        _activeProject.value = project
+        _undoStack.value = emptyList()
+        _redoStack.value = emptyList()
+        _selectedVideoClipId.value = clips.firstOrNull()?.id
+        _isVideoClipSelected.value = true
+        _selectedAudioClipId.value = null
+        _currentTimeMs.value = 0L
+        scheduleDebouncedDraftSave(project)
+        scheduleAudioCacheRebuild(project)
+        return project
+    }
+
+    private suspend fun applyMakeEffectsJsonForAgent(rawJson: String): Pair<Boolean, String> {
+        val current = _activeProject.value ?: return false to "No active project open. Call create_project_from_storage first."
+        val sanitized = MakeEffectsSanitizer.parseAndSanitize(rawJson)
+        if (sanitized is SanitizeResult.Failure) {
+            return false to "Invalid JSON patch: ${sanitized.reason}"
+        }
+        val spec = (sanitized as SanitizeResult.Success).spec
+        val preOpDurMs = maxOf(
+            current.effectiveVideoClips().sumOf { it.visibleDurationMs() },
+            current.editState.audioClips.maxOfOrNull { it.endMs() } ?: 0L,
+            current.durationMs,
+            1000L
+        )
+        val totalDurMs = MakeEffectsSanitizer.projectEffectiveDurationMs(
+            current = current.editState.copy(videoClips = current.effectiveVideoClips()),
+            spec = spec,
+            fallbackDurationMs = preOpDurMs
+        )
+        val needsBeats = spec.beatSync.enabled ||
+            spec.visualEffects.any { it.syncToBeats } ||
+            spec.overlayLayers.any { it.syncToBeats } ||
+            spec.sfxLayers.any { it.syncToBeatIndex >= 0 } ||
+            spec.kineticTexts.any { it.syncToBeatIndex >= 0 }
+        val detectedBeats = if (needsBeats) {
+            AudioBeatDetector.detectBeatsMs(appContext, current, totalDurMs, spec.beatSync.threshold, spec.beatSync.minGapMs)
+        } else emptyList()
+
+        val videoClipsNow = current.effectiveVideoClips()
+        val collagePaths = mutableMapOf<String, String>()
+        val cutoutPaths = mutableMapOf<String, String>()
+        for (card in spec.collageLayers) {
+            val clip = videoClipsNow.getOrNull(card.clipIndex) ?: videoClipsNow.firstOrNull() ?: continue
+            SubjectCutoutEngine.extractFrameToCache(appContext, clip, card.frameMs, "${current.id}_${card.id}")
+                ?.let { collagePaths[card.id] = it }
+        }
+        for (cut in spec.cutoutReveals) {
+            val clip = videoClipsNow.getOrNull(cut.clipIndex) ?: videoClipsNow.firstOrNull() ?: continue
+            SubjectCutoutEngine.extractSubjectCutoutToCache(appContext, clip, cut.frameMs, "${current.id}_${cut.id}")
+                ?.let { cutoutPaths[cut.id] = it }
+        }
+
+        val oldSnap = current.editState
+        val timelineMediaPaths = mutableMapOf<Int, String>()
+        if (spec.timelineOps.any { it.op == "add_blank_clip" || it.op == "screenshot_at_ms" }) {
+            withContext(Dispatchers.IO) {
+                spec.timelineOps.forEachIndexed { opIdx, op ->
+                    when (op.op) {
+                        "add_blank_clip" -> {
+                            val f = com.neurasamu.build.neura_dub.media.BlankColorClipGenerator.generateBlankColorPng(appContext, op.chromaColorHex)
+                            if (f.exists()) timelineMediaPaths[opIdx] = f.absolutePath
+                        }
+                        "screenshot_at_ms" -> {
+                            com.neurasamu.build.neura_dub.media.BlankColorClipGenerator.captureFrameFromTimeline(appContext, oldSnap.videoClips, op.atMs)
+                                ?.let { timelineMediaPaths[opIdx] = it.filePath }
+                        }
+                    }
+                }
+            }
+        }
+
+        val summary = MakeEffectsCompiler.compile(
+            current = oldSnap,
+            spec = spec,
+            rawJson = rawJson,
+            detectedBeatsMs = detectedBeats,
+            totalDurationMs = totalDurMs,
+            collageImagePaths = collagePaths,
+            cutoutImagePaths = cutoutPaths,
+            timelineMediaPaths = timelineMediaPaths,
+            storageItems = virtualStorageRepository.items.value
+        )
+
+        var nextSnap = summary.updatedSnapshot
+        val reframeOp = spec.timelineOps.lastOrNull { it.op == "auto_reframe" }
+        if (reframeOp != null && nextSnap.videoClips.isNotEmpty()) {
+            val ratio = reframeOp.reframeAspectRatio.ifBlank { "9:16" }
+            MotionTrackingEngine.computeAutoReframeForTimeline(appContext, nextSnap.videoClips, ratio, reframeOp.reframeSmooth)
+                ?.let { nextSnap = MotionTrackingEngine.applyAutoReframeToEditSnapshot(nextSnap, it) }
+        }
+
+        _undoStack.value = (_undoStack.value + oldSnap).takeLast(40)
+        _redoStack.value = emptyList()
+
+        val videoDurAfter = nextSnap.videoClips.sumOf { it.visibleDurationMs() }
+        val audioDurAfter = nextSnap.audioClips.maxOfOrNull { it.endMs() } ?: 0L
+        val newDur = maxOf(videoDurAfter, audioDurAfter, if (videoDurAfter > 0L) 100L else current.durationMs)
+        val updatedProject = current.copy(
+            durationMs = newDur,
+            editState = nextSnap,
+            updatedAt = System.currentTimeMillis()
+        )
+        _activeProject.value = updatedProject
+        scheduleDebouncedDraftSave(updatedProject)
+        scheduleAudioCacheRebuild(updatedProject)
+
+        val warnNote = if (summary.warnings.isNotEmpty()) " (Warnings: ${summary.warnings.take(2).joinToString("; ")})" else ""
+        return true to "Applied ${spec.name.ifBlank { "Edit Patch" }} · ${nextSnap.videoClips.size} clips · ${newDur}ms$warnNote"
+    }
+
     fun importToVirtualStorageFromMedia(folder: VirtualFolder, mediaItems: List<DeviceMediaItem>) {
         if (mediaItems.isEmpty()) return
         viewModelScope.launch {
@@ -227,6 +799,11 @@ class StudioViewModel @Inject constructor(
     private var reverseClipJob: Job? = null
     private var stabilizeClipJob: Job? = null
     private var motionTrackJob: Job? = null
+    private var mcpAgentJob: Job? = null
+    private val _mcpAgentState = MutableStateFlow(McpAgentUiState())
+    val mcpAgentState: StateFlow<McpAgentUiState> = _mcpAgentState.asStateFlow()
+    private val mcpConversationHistory = mutableListOf<AgentConversationTurn>()
+    private val mcpJsonParser = Json { ignoreUnknownKeys = true; isLenient = true }
 
     private val _activeProject = MutableStateFlow<StudioProject?>(null)
     val activeProject: StateFlow<StudioProject?> = _activeProject.asStateFlow()
@@ -3006,6 +3583,9 @@ class StudioViewModel @Inject constructor(
         stabilizeClipJob = null
         motionTrackJob?.cancel()
         motionTrackJob = null
+        mcpAgentJob?.cancel()
+        mcpAgentJob = null
+        _mcpAgentState.value = _mcpAgentState.value.copy(isRunning = false, activeStepStatus = "")
         makeEffectsJob?.cancel()
         makeEffectsJob = null
         _effectsApplyState.value = MakeEffectsUiState()
