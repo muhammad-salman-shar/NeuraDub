@@ -1,0 +1,275 @@
+package com.neurasamu.build.neura_dub.data
+
+import android.content.Context
+import android.content.Intent
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.provider.OpenableColumns
+import com.neurasamu.build.neura_dub.media.AiProjectInspector
+import com.neurasamu.build.neura_dub.model.VirtualFolder
+import com.neurasamu.build.neura_dub.model.VirtualMediaKind
+import com.neurasamu.build.neura_dub.model.VirtualStorageItem
+import com.neurasamu.build.neura_dub.model.VirtualStorageManifest
+import com.neurasamu.build.neura_dub.model.VirtualStorageUriResolver
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.io.File
+import java.util.Locale
+import javax.inject.Inject
+import javax.inject.Singleton
+
+@Singleton
+class VirtualStorageRepository @Inject constructor(
+    @ApplicationContext private val context: Context
+) {
+    private val json = Json {
+        ignoreUnknownKeys = true
+        prettyPrint = false
+        encodeDefaults = true
+    }
+    private val mutex = Mutex()
+    private val manifestFile = File(context.filesDir, "samudub_virtual_storage_v1.json")
+
+    private val _items = MutableStateFlow<List<VirtualStorageItem>>(emptyList())
+    val items: StateFlow<List<VirtualStorageItem>> = _items.asStateFlow()
+
+    init {
+        AiProjectInspector.virtualStorageSnapshotProvider = { _items.value }
+    }
+
+    suspend fun load(): List<VirtualStorageItem> = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val loaded = if (manifestFile.exists()) {
+                runCatching {
+                    json.decodeFromString<VirtualStorageManifest>(manifestFile.readText()).items
+                }.getOrDefault(emptyList())
+            } else {
+                emptyList()
+            }
+            _items.value = loaded
+            loaded
+        }
+    }
+
+    suspend fun importDeviceMedia(
+        folder: VirtualFolder,
+        mediaItems: List<DeviceMediaItem>
+    ): List<VirtualStorageItem> = withContext(Dispatchers.IO) {
+        if (mediaItems.isEmpty()) return@withContext emptyList()
+        mutex.withLock {
+            val current = _items.value.toMutableList()
+            val added = mutableListOf<VirtualStorageItem>()
+            for (m in mediaItems) {
+                val uriStr = m.uri.toString()
+                // Avoid duplicate URI inside the same folder
+                if (current.any { it.folder == folder && it.uriString == uriStr }) continue
+                val probed = probeUriMetadata(
+                    uri = m.uri,
+                    fallbackTitle = m.title,
+                    fallbackDurationMs = m.durationMs
+                )
+                val existingNames = current.filter { it.folder == folder }.map { it.name }.toSet()
+                val uniqueName = VirtualStorageUriResolver.buildUniqueName(probed.title, probed.kind, existingNames)
+                val nextIdx = (current.count { it.folder == folder } + 1)
+                val idPrefix = if (folder == VirtualFolder.MY) "my" else "ref"
+                val item = VirtualStorageItem(
+                    id = "${idPrefix}_${System.currentTimeMillis() % 1_000_000L}_$nextIdx",
+                    folder = folder,
+                    name = uniqueName,
+                    uriString = uriStr,
+                    kind = probed.kind,
+                    durationMs = probed.durationMs,
+                    width = probed.width,
+                    height = probed.height,
+                    sizeBytes = probed.sizeBytes,
+                    addedAtMs = System.currentTimeMillis(),
+                    isInternalCopy = false
+                )
+                current += item
+                added += item
+            }
+            if (added.isNotEmpty()) {
+                persistLocked(current)
+            }
+            added
+        }
+    }
+
+    suspend fun importDocumentUris(
+        folder: VirtualFolder,
+        uris: List<Uri>
+    ): List<VirtualStorageItem> = withContext(Dispatchers.IO) {
+        if (uris.isEmpty()) return@withContext emptyList()
+        mutex.withLock {
+            val current = _items.value.toMutableList()
+            val added = mutableListOf<VirtualStorageItem>()
+            for (uri in uris) {
+                runCatching {
+                    context.contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                }
+                val uriStr = uri.toString()
+                if (current.any { it.folder == folder && it.uriString == uriStr }) continue
+                val probed = probeUriMetadata(uri = uri, fallbackTitle = "", fallbackDurationMs = 0L)
+                val existingNames = current.filter { it.folder == folder }.map { it.name }.toSet()
+                val uniqueName = VirtualStorageUriResolver.buildUniqueName(probed.title, probed.kind, existingNames)
+                val nextIdx = (current.count { it.folder == folder } + 1)
+                val idPrefix = if (folder == VirtualFolder.MY) "my" else "ref"
+                val item = VirtualStorageItem(
+                    id = "${idPrefix}_${System.currentTimeMillis() % 1_000_000L}_$nextIdx",
+                    folder = folder,
+                    name = uniqueName,
+                    uriString = uriStr,
+                    kind = probed.kind,
+                    durationMs = probed.durationMs,
+                    width = probed.width,
+                    height = probed.height,
+                    sizeBytes = probed.sizeBytes,
+                    addedAtMs = System.currentTimeMillis(),
+                    isInternalCopy = false
+                )
+                current += item
+                added += item
+            }
+            if (added.isNotEmpty()) {
+                persistLocked(current)
+            }
+            added
+        }
+    }
+
+    suspend fun removeItem(itemId: String) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val next = _items.value.filterNot { it.id == itemId }
+            if (next.size != _items.value.size) {
+                persistLocked(next)
+            }
+        }
+    }
+
+    suspend fun clearFolder(folder: VirtualFolder) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val next = _items.value.filterNot { it.folder == folder }
+            if (next.size != _items.value.size) {
+                persistLocked(next)
+            }
+        }
+    }
+
+    fun resolveUri(raw: String?): VirtualStorageItem? =
+        VirtualStorageUriResolver.resolve(raw, _items.value)
+
+    private fun persistLocked(next: List<VirtualStorageItem>) {
+        _items.value = next
+        runCatching {
+            val payload = json.encodeToString(VirtualStorageManifest(items = next))
+            val tmp = File(context.filesDir, "samudub_virtual_storage_v1.tmp")
+            tmp.writeText(payload)
+            if (!tmp.renameTo(manifestFile)) {
+                manifestFile.writeText(payload)
+                tmp.delete()
+            }
+        }
+    }
+
+    private data class ProbedMeta(
+        val title: String,
+        val kind: VirtualMediaKind,
+        val durationMs: Long,
+        val width: Int,
+        val height: Int,
+        val sizeBytes: Long
+    )
+
+    private fun probeUriMetadata(uri: Uri, fallbackTitle: String, fallbackDurationMs: Long): ProbedMeta {
+        var displayName = fallbackTitle.trim()
+        var sizeBytes = 0L
+        runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (nameIdx >= 0 && displayName.isBlank()) {
+                        displayName = cursor.getString(nameIdx).orEmpty()
+                    }
+                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                        sizeBytes = cursor.getLong(sizeIdx).coerceAtLeast(0L)
+                    }
+                }
+            }
+        }
+        val mime = runCatching { context.contentResolver.getType(uri).orEmpty().lowercase(Locale.US) }.getOrDefault("")
+        val lowerName = (displayName.ifBlank { uri.lastPathSegment.orEmpty() }).lowercase(Locale.US)
+        val kind = when {
+            mime.startsWith("image/") || lowerName.endsWith(".jpg") || lowerName.endsWith(".jpeg") ||
+                lowerName.endsWith(".png") || lowerName.endsWith(".webp") -> VirtualMediaKind.PHOTO
+            mime.startsWith("audio/") || lowerName.endsWith(".mp3") || lowerName.endsWith(".wav") ||
+                lowerName.endsWith(".m4a") || lowerName.endsWith(".aac") || lowerName.endsWith(".ogg") -> VirtualMediaKind.AUDIO
+            else -> VirtualMediaKind.VIDEO
+        }
+
+        var width = 0
+        var height = 0
+        var durMs = fallbackDurationMs.coerceAtLeast(0L)
+
+        if (kind == VirtualMediaKind.PHOTO) {
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeStream(stream, null, opts)
+                    width = opts.outWidth.coerceAtLeast(0)
+                    height = opts.outHeight.coerceAtLeast(0)
+                }
+            }
+            if (durMs <= 0L) durMs = 3_000L
+        } else {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(context, uri)
+                val d = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                if (d > 0L) durMs = d
+                if (kind == VirtualMediaKind.VIDEO) {
+                    val rw = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+                    val rh = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+                    val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                    if (rot == 90 || rot == 270) {
+                        width = rh
+                        height = rw
+                    } else {
+                        width = rw
+                        height = rh
+                    }
+                }
+            } catch (_: Throwable) {
+            } finally {
+                runCatching { retriever.release() }
+            }
+        }
+
+        return ProbedMeta(
+            title = displayName.ifBlank { "${kind.name.lowercase(Locale.US)}_file" },
+            kind = kind,
+            durationMs = durMs,
+            width = width,
+            height = height,
+            sizeBytes = sizeBytes
+        )
+    }
+}

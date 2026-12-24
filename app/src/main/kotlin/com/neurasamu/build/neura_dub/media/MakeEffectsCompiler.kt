@@ -1,5 +1,10 @@
 package com.neurasamu.build.neura_dub.media
 
+import com.neurasamu.build.neura_dub.model.PipClipItem
+import com.neurasamu.build.neura_dub.model.VirtualMediaKind
+import com.neurasamu.build.neura_dub.model.VirtualStorageItem
+import com.neurasamu.build.neura_dub.model.VirtualStorageUriResolver
+
 import com.neurasamu.build.neura_dub.model.AudioClipItem
 import com.neurasamu.build.neura_dub.model.ClipKind
 import com.neurasamu.build.neura_dub.model.CompiledEffectsPlan
@@ -47,7 +52,8 @@ object MakeEffectsCompiler {
         collageImagePaths: Map<String, String> = emptyMap(),
         cutoutImagePaths: Map<String, String> = emptyMap(),
         sfxWavPaths: Map<String, String> = emptyMap(),
-        timelineMediaPaths: Map<Int, String> = emptyMap()
+        timelineMediaPaths: Map<Int, String> = emptyMap(),
+        storageItems: List<VirtualStorageItem> = emptyList()
     ): EffectsCompileSummary {
         var next = current
         val compilerWarnings = mutableListOf<String>()
@@ -359,6 +365,31 @@ object MakeEffectsCompiler {
                             appliedTimelineOps++
                         } else {
                             compilerWarnings += "add_blank_clip skipped: failed to generate color clip or clip limit reached"
+                        }
+                    }
+                    "add_clip_from_storage" -> {
+                        val item = VirtualStorageUriResolver.resolve(op.storageUri, storageItems)
+                        if (item != null && item.kind != VirtualMediaKind.AUDIO && clips.size < 64) {
+                            val isPhotoItem = item.kind == VirtualMediaKind.PHOTO
+                            val resolvedDur = when {
+                                isPhotoItem -> op.durationMs.coerceIn(100L, 600_000L)
+                                item.durationMs > 0L -> item.durationMs.coerceIn(100L, 3_600_000L)
+                                else -> op.durationMs.coerceIn(100L, 600_000L)
+                            }
+                            val newClip = VideoClipItem(
+                                id = UUID.randomUUID().toString(),
+                                uriString = item.uriString,
+                                label = item.name,
+                                durationMs = resolvedDur,
+                                width = if (item.width > 0) item.width else 1080,
+                                height = if (item.height > 0) item.height else 1920,
+                                isPhoto = isPhotoItem
+                            )
+                            val insertIdx = if (op.clipIndex in 0..clips.size) op.clipIndex else clips.size
+                            clips.add(insertIdx, newClip)
+                            appliedTimelineOps++
+                        } else {
+                            compilerWarnings += "add_clip_from_storage('${op.storageUri}') skipped: not found in Virtual Storage or clip limit reached"
                         }
                     }
                     "screenshot_at_ms" -> {
@@ -810,6 +841,49 @@ object MakeEffectsCompiler {
                 addedTexts++
             }
             next = next.copy(textClips = mergedTexts)
+        }
+
+        // MODULE 7A-1B: Build 19 Virtual Storage PiP & Canvas Background Ops
+        val storagePipOps = spec.timelineOps.filter { it.op == "add_pip_from_storage" }
+        if (storagePipOps.isNotEmpty()) {
+            val updatedPips = next.pipClips.toMutableList()
+            for (op in storagePipOps) {
+                val item = VirtualStorageUriResolver.resolve(op.storageUri, storageItems)
+                if (item != null && item.kind != VirtualMediaKind.AUDIO && updatedPips.size < 24) {
+                    val isPhotoItem = item.kind == VirtualMediaKind.PHOTO
+                    val srcDur = if (item.durationMs > 0L) item.durationMs else op.durationMs.coerceIn(200L, 600_000L)
+                    val dur = op.durationMs.coerceIn(200L, if (isPhotoItem) 600_000L else srcDur.coerceAtLeast(200L))
+                    val ratio = if (item.width > 0 && item.height > 0) {
+                        (item.width.toFloat() / item.height.toFloat()).coerceIn(0.25f, 4.0f)
+                    } else 1.0f
+                    updatedPips += PipClipItem(
+                        id = "pip_vs_${UUID.randomUUID().toString().take(8)}",
+                        uriString = item.uriString,
+                        isPhoto = isPhotoItem,
+                        label = item.name,
+                        startTimeMs = op.startMs.coerceAtLeast(0L),
+                        durationMs = dur,
+                        sourceDurationMs = srcDur,
+                        x = op.pipX,
+                        y = op.pipY,
+                        widthFrac = op.pipWidth,
+                        aspectRatio = ratio,
+                        opacity = op.pipOpacity,
+                        blendMode = op.pipBlendMode
+                    )
+                } else {
+                    compilerWarnings += "add_pip_from_storage('${op.storageUri}') skipped: not found in Virtual Storage"
+                }
+            }
+            next = next.copy(pipClips = updatedPips)
+        }
+        spec.timelineOps.lastOrNull { it.op == "set_canvas_bg_from_storage" }?.let { bgOp ->
+            val item = VirtualStorageUriResolver.resolve(bgOp.storageUri, storageItems)
+            if (item != null && item.kind == VirtualMediaKind.PHOTO) {
+                next = next.copy(canvasBgMode = "image", canvasBgImageUri = item.uriString)
+            } else {
+                compilerWarnings += "set_canvas_bg_from_storage('${bgOp.storageUri}') skipped: photo not found in Virtual Storage"
+            }
         }
 
         // MODULE 7A-2: AI PIP Keyframes -> Apply directly onto existing PIP overlay clips

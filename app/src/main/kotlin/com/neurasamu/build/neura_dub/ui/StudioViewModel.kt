@@ -1,5 +1,9 @@
 package com.neurasamu.build.neura_dub.ui
 
+import com.neurasamu.build.neura_dub.data.VirtualStorageRepository
+import com.neurasamu.build.neura_dub.model.VirtualFolder
+import com.neurasamu.build.neura_dub.model.VirtualStorageItem
+
 import com.neurasamu.build.neura_dub.media.MotionTrackingEngine
 import com.neurasamu.build.neura_dub.model.AnimatableProperty
 import kotlin.math.roundToLong
@@ -89,7 +93,8 @@ class StudioViewModel @Inject constructor(
     @ApplicationContext private val appContext: Context,
     private val draftRepository: DraftRepository,
     private val musicLibraryRepository: MusicLibraryRepository,
-    private val effectsPresetRepository: EffectsPresetRepository
+    private val effectsPresetRepository: EffectsPresetRepository,
+    private val virtualStorageRepository: VirtualStorageRepository
 ) : ViewModel() {
 
     companion object {
@@ -106,6 +111,50 @@ class StudioViewModel @Inject constructor(
     private val audioRecorder = StudioAudioRecorder(appContext)
     val masterAudioEngine = MasterAudioMixerEngine(appContext)
     val playbackController = VideoPlaybackController()
+    val virtualStorageItems: StateFlow<List<VirtualStorageItem>> = virtualStorageRepository.items
+
+    init {
+        viewModelScope.launch {
+            virtualStorageRepository.load()
+        }
+    }
+
+    fun importToVirtualStorageFromMedia(folder: VirtualFolder, mediaItems: List<DeviceMediaItem>) {
+        if (mediaItems.isEmpty()) return
+        viewModelScope.launch {
+            val added = virtualStorageRepository.importDeviceMedia(folder, mediaItems)
+            if (added.isNotEmpty()) {
+                showBanner("Added ${added.size} file(s) to ${folder.displayTitle()}")
+            } else {
+                showBanner("Selected file(s) already in ${folder.displayTitle()}")
+            }
+        }
+    }
+
+    fun importToVirtualStorageFromUris(folder: VirtualFolder, uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            val added = virtualStorageRepository.importDocumentUris(folder, uris)
+            if (added.isNotEmpty()) {
+                showBanner("Imported ${added.size} file(s) into ${folder.displayTitle()}")
+            } else {
+                showBanner("File(s) already in ${folder.displayTitle()}")
+            }
+        }
+    }
+
+    fun removeVirtualStorageItem(itemId: String) {
+        viewModelScope.launch {
+            virtualStorageRepository.removeItem(itemId)
+        }
+    }
+
+    fun clearVirtualStorageFolder(folder: VirtualFolder) {
+        viewModelScope.launch {
+            virtualStorageRepository.clearFolder(folder)
+            showBanner("Cleared ${folder.displayTitle()}")
+        }
+    }
 
     private var activeExportJob: Job? = null
     private var debouncedDraftSaveJob: Job? = null
@@ -3230,7 +3279,8 @@ class StudioViewModel @Inject constructor(
                 collageImagePaths = collagePaths,
                 cutoutImagePaths = cutoutPaths,
                 sfxWavPaths = sfxWavPaths,
-                timelineMediaPaths = timelineMediaPaths
+                timelineMediaPaths = timelineMediaPaths,
+                storageItems = virtualStorageRepository.items.value
             )
 
             _undoStack.value = (_undoStack.value + oldSnap).takeLast(40)

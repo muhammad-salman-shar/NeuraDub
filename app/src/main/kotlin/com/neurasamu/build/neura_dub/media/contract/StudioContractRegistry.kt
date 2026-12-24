@@ -54,7 +54,8 @@ object StudioContractRegistry {
         "set_clip_speed", "reverse_clip", "auto_reframe", "motion_track",
         "set_clip_transition", "apply_all_transitions", "set_clip_volume", "set_clip_chroma_key",
         "set_clip_camera", "flip_clip_horizontal", "flip_clip_vertical",
-        "add_blank_clip", "screenshot_at_ms"
+        "add_blank_clip", "screenshot_at_ms",
+        "add_clip_from_storage", "add_pip_from_storage", "set_canvas_bg_from_storage"
     )
 
     val AUDIO_OPS = listOf(
@@ -126,6 +127,11 @@ object StudioContractRegistry {
   * Applies Stage 1 JSON first, saves a 1-tap `Revert Bake` snapshot, renders timeline (`scope: "full_timeline"` or `"clip_range"` with `start_clip_index`/`end_clip_index`) to persistent internal MP4 (`resolution_height: 1080`, `fps: 60`), reloads it as a single clean clip, optionally clears baked FX (`clear_applied_fx: true`), preserves external audio (`preserve_audio_tracks: true`), and reports `last_bake` in `inspect` for immediate Stage 2 editing.
 - Custom Procedural Clip Transitions (`custom_transitions`, `transitions`, or `set_clip_transition`/`apply_all_transitions` with `custom_transition`): Define any custom transition using `zoom_peak`, `pan_x`, `pan_y`, `rotation_deg`, `tilt_x_deg`, `rotate_y_deg`, `shake_amp`, `motion_blur`, `radial_blur`, `defocus`, `rgb_split`, `glitch`, `flash_alpha`, `flash_color`, `invert_flash`, `light_leak`, `red_light_leak`, `luma_fade`, `bloom`, `ripple`, `easing`, and `cubic_bezier`.
 - Per-Clip Flip & Fast Cuts: `flip_clip_horizontal` / `flip_clip_vertical` work per clip, `split_at_ms` supports down to 100ms cuts with exact millisecond lock, `reverse_clip` + `set_clip_order` run sequentially in one pass, and `clamp_audio_to_video` trims audio cleanly to video end.
+- Sandboxed Virtual Storage (`storage://my/<name>` & `storage://reference/<name>`, Build 19):
+  * `inspect` returns `virtual_storage` (`my_folder`, `reference_folder`, `total_count`) with exact `storage_uri`, `kind`, `duration_ms`, and dimensions.
+  * `{ "op": "add_clip_from_storage", "storage_uri": "storage://my/clip.mp4", "clip_index": -1 }` appends/inserts a video or photo from Virtual Storage onto the timeline.
+  * `{ "op": "add_pip_from_storage", "storage_uri": "storage://my/logo.png", "start_ms": 0, "duration_ms": 3000, "x": 0.5, "y": 0.5, "width": 0.44, "blend_mode": "screen", "opacity": 1.0 }` spawns a PiP layer from Virtual Storage.
+  * `{ "op": "set_canvas_bg_from_storage", "storage_uri": "storage://my/bg.jpg" }` sets the canvas image background from Virtual Storage.
 - Motion Tracking & 1-Tap Auto-Reframe (Build 18, 0 MB offline):
   * `{ "op": "auto_reframe", "aspect_ratio": "9:16", "smooth": 0.65 }` switches canvas to target ratio (`9:16`, `4:5`, `1:1`, `16:9`) in `fill` mode and generates scene-cut-aware, zero-black-bar subject-locked `camera_keyframes`.
   * `{ "op": "motion_track", "target_type": "pip"|"text"|"mask", "target_id": "id", "seed_x": 0.5, "seed_y": 0.4, "at_ms": 1000 }` tracks the object bidirectionally and compiles smooth `POS_X`/`POS_Y` `KeyframeChannel`s onto the layer.

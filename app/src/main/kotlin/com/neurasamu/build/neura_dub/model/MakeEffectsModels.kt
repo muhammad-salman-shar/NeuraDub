@@ -474,7 +474,13 @@ data class EffectsTimelineOp(
     val trackTargetType: String = "",
     val trackTargetId: String = "",
     val trackSeedX: Float = 0.5f,
-    val trackSeedY: Float = 0.5f
+    val trackSeedY: Float = 0.5f,
+    val storageUri: String = "",
+    val pipX: Float = 0.5f,
+    val pipY: Float = 0.5f,
+    val pipWidth: Float = 0.44f,
+    val pipOpacity: Float = 1.0f,
+    val pipBlendMode: String = "normal"
 )
 
 @Serializable

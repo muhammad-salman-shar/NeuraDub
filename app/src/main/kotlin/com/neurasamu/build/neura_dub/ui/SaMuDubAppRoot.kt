@@ -59,6 +59,7 @@ fun SaMuDubAppRoot(
     val exportResult by viewModel.exportResult.collectAsState()
     val exportError by viewModel.exportError.collectAsState()
     val statusBanner by viewModel.statusBanner.collectAsState()
+    val virtualStorageItems by viewModel.virtualStorageItems.collectAsState()
 
     val current = activeProject
     when {
@@ -72,7 +73,12 @@ fun SaMuDubAppRoot(
                 onStartMultiMediaProject = viewModel::startNewProjectWithMedia,
                 onOpenDraft = viewModel::openExistingDraft,
                 onDeleteDraft = viewModel::deleteDraft,
-                onRestoreVaultUri = viewModel::restoreAssetsFromVaultUri
+                onRestoreVaultUri = viewModel::restoreAssetsFromVaultUri,
+                virtualStorageItems = virtualStorageItems,
+                onImportVirtualStorageMedia = viewModel::importToVirtualStorageFromMedia,
+                onImportVirtualStorageUris = viewModel::importToVirtualStorageFromUris,
+                onRemoveVirtualStorageItem = viewModel::removeVirtualStorageItem,
+                onClearVirtualStorageFolder = viewModel::clearVirtualStorageFolder
             )
         }
         isExportScreenOpen -> {

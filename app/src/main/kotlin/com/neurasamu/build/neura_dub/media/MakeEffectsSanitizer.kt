@@ -82,7 +82,8 @@ object MakeEffectsSanitizer {
         "set_clip_transition", "apply_all_transitions", "set_clip_volume", "set_clip_chroma_key",
         "set_clip_camera", "flip_clip_horizontal", "flip_clip_vertical",
         "add_blank_clip", "screenshot_at_ms",
-        "auto_reframe", "motion_track"
+        "auto_reframe", "motion_track",
+        "add_clip_from_storage", "add_pip_from_storage", "set_canvas_bg_from_storage"
     )
 
     private val VALID_AUDIO_OPS = setOf(
@@ -415,7 +416,13 @@ object MakeEffectsSanitizer {
                 trackTargetType = normalizeToken(o.strAny("target_type", "targetType", "layer_type", "attach_to") ?: ""),
                 trackTargetId = o.strAny("target_id", "targetId", "layer_id", "id")?.take(64).orEmpty(),
                 trackSeedX = (o.floatAny("seed_x", "seedX", "track_x", "x") ?: 0.5f).coerceIn(0.02f, 0.98f),
-                trackSeedY = (o.floatAny("seed_y", "seedY", "track_y", "y") ?: 0.5f).coerceIn(0.02f, 0.98f)
+                trackSeedY = (o.floatAny("seed_y", "seedY", "track_y", "y") ?: 0.5f).coerceIn(0.02f, 0.98f),
+                storageUri = o.strAny("storage_uri", "storageUri", "uri", "file", "asset")?.trim().orEmpty().take(160),
+                pipX = (o.floatAny("x", "pos_x", "posX") ?: 0.5f).coerceIn(-0.5f, 1.5f),
+                pipY = (o.floatAny("y", "pos_y", "posY") ?: 0.5f).coerceIn(-0.5f, 1.5f),
+                pipWidth = (o.floatAny("width", "width_frac", "widthFrac", "size") ?: 0.44f).coerceIn(0.08f, 2.0f),
+                pipOpacity = (o.floatAny("opacity", "alpha") ?: 1.0f).coerceIn(0f, 1f),
+                pipBlendMode = GpuBlendModeEngine.normalize(o.strAny("blend_mode", "blendMode", "blend"), fallback = "normal")
             )
         }
 
@@ -1603,6 +1610,9 @@ object MakeEffectsSanitizer {
             raw in setOf("volume", "clip_volume", "mute_clip", "set_volume") -> "set_clip_volume"
             raw in setOf("reframe", "auto_reframe_9_16", "smart_reframe", "subject_reframe", "vertical_reframe") -> "auto_reframe"
             raw in setOf("track", "track_object", "track_point", "pin_to_object", "object_track") -> "motion_track"
+            raw in setOf("insert_storage_clip", "add_storage_clip", "import_storage_clip", "clip_from_storage") -> "add_clip_from_storage"
+            raw in setOf("add_pip", "insert_pip", "pip_from_storage", "add_storage_pip", "overlay_from_storage") -> "add_pip_from_storage"
+            raw in setOf("canvas_bg_from_storage", "set_bg_from_storage", "bg_from_storage") -> "set_canvas_bg_from_storage"
             else -> null
         }
     }

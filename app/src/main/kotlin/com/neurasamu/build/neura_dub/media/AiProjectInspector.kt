@@ -1,5 +1,8 @@
 package com.neurasamu.build.neura_dub.media
 
+import com.neurasamu.build.neura_dub.model.VirtualFolder
+import com.neurasamu.build.neura_dub.model.VirtualStorageItem
+
 import com.neurasamu.build.neura_dub.media.contract.StudioContractRegistry
 import com.neurasamu.build.neura_dub.model.StudioProject
 import com.neurasamu.build.neura_dub.model.VideoTool
@@ -19,6 +22,9 @@ import java.util.Locale
  * and engine capabilities/limits so AI never guesses unsupported types or hits silent caps.
  */
 object AiProjectInspector {
+
+    @Volatile
+    var virtualStorageSnapshotProvider: () -> List<VirtualStorageItem> = { emptyList() }
 
     private val prettyJson = Json {
         prettyPrint = true
@@ -45,7 +51,8 @@ object AiProjectInspector {
         lastStatus: String = "",
         lastWarnings: List<String> = emptyList(),
         detectedBeatsMs: List<Long> = emptyList(),
-        strongBeatsMs: List<Long> = emptyList()
+        strongBeatsMs: List<Long> = emptyList(),
+        virtualStorageItems: List<VirtualStorageItem> = virtualStorageSnapshotProvider()
     ): String? {
         val cleaned = rawInput.trim()
             .removePrefix("```json")
@@ -77,7 +84,8 @@ object AiProjectInspector {
             lastStatus = lastStatus,
             lastWarnings = lastWarnings,
             detectedBeatsMs = detectedBeatsMs,
-            strongBeatsMs = strongBeatsMs
+            strongBeatsMs = strongBeatsMs,
+            virtualStorageItems = virtualStorageItems
         )
     }
 
@@ -88,7 +96,8 @@ object AiProjectInspector {
         lastStatus: String = "",
         lastWarnings: List<String> = emptyList(),
         detectedBeatsMs: List<Long> = emptyList(),
-        strongBeatsMs: List<Long> = emptyList()
+        strongBeatsMs: List<Long> = emptyList(),
+        virtualStorageItems: List<VirtualStorageItem> = virtualStorageSnapshotProvider()
     ): String {
         val all = "all" in scopes || scopes.isEmpty()
         val state = project.editState
@@ -405,6 +414,30 @@ object AiProjectInspector {
                         }
                     })
                 }
+            }
+
+            if (all || "storage" in scopes || "virtual_storage" in scopes || "files" in scopes || "reference" in scopes) {
+                fun buildFolderArray(folder: VirtualFolder) = buildJsonArray {
+                    virtualStorageItems.filter { it.folder == folder }.forEachIndexed { idx, item ->
+                        add(buildJsonObject {
+                            put("index", idx)
+                            put("id", item.id)
+                            put("name", item.name)
+                            put("storage_uri", item.storageUri())
+                            put("kind", item.kind.name.lowercase(Locale.US))
+                            if (item.durationMs > 0L) put("duration_ms", item.durationMs)
+                            if (item.width > 0 && item.height > 0) {
+                                put("width", item.width)
+                                put("height", item.height)
+                            }
+                        })
+                    }
+                }
+                put("virtual_storage", buildJsonObject {
+                    put("my_folder", buildFolderArray(VirtualFolder.MY))
+                    put("reference_folder", buildFolderArray(VirtualFolder.REFERENCE))
+                    put("total_count", virtualStorageItems.size)
+                })
             }
 
             if (all || "tools" in scopes || "capabilities" in scopes) {

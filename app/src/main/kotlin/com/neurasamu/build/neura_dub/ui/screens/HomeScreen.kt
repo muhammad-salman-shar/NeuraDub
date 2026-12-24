@@ -1,5 +1,10 @@
 package com.neurasamu.build.neura_dub.ui.screens
 
+import com.neurasamu.build.neura_dub.model.VirtualFolder
+import com.neurasamu.build.neura_dub.model.VirtualStorageItem
+import com.neurasamu.build.neura_dub.ui.components.VirtualStorageWorkspaceScreen
+import com.neurasamu.build.neura_dub.ui.theme.StudioViolet
+
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -82,9 +87,27 @@ fun HomeScreen(
     onStartMultiMediaProject: (List<DeviceMediaItem>) -> Unit = {},
     onOpenDraft: (StudioProject) -> Unit,
     onDeleteDraft: (String) -> Unit,
-    onRestoreVaultUri: (Uri) -> Unit = {}
+    onRestoreVaultUri: (Uri) -> Unit = {},
+    virtualStorageItems: List<VirtualStorageItem> = emptyList(),
+    onImportVirtualStorageMedia: (VirtualFolder, List<DeviceMediaItem>) -> Unit = { _, _ -> },
+    onImportVirtualStorageUris: (VirtualFolder, List<Uri>) -> Unit = { _, _ -> },
+    onRemoveVirtualStorageItem: (String) -> Unit = {},
+    onClearVirtualStorageFolder: (VirtualFolder) -> Unit = {}
 ) {
     var pickerMode by remember { mutableStateOf<ProjectMode?>(null) }
+    var isVirtualStorageOpen by remember { mutableStateOf(false) }
+
+    if (isVirtualStorageOpen) {
+        VirtualStorageWorkspaceScreen(
+            items = virtualStorageItems,
+            onImportDeviceMedia = onImportVirtualStorageMedia,
+            onImportDocumentUris = onImportVirtualStorageUris,
+            onRemoveItem = onRemoveVirtualStorageItem,
+            onClearFolder = onClearVirtualStorageFolder,
+            onBack = { isVirtualStorageOpen = false }
+        )
+        return
+    }
 
     val vaultRestoreLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -212,11 +235,11 @@ fun HomeScreen(
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Minimalist 2-Tile Action Row
+            // 3-Tile Action Row: Video | Audio | AI Edit MCP (Virtual Storage Workspace)
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     MinimalActionTile(
                         modifier = Modifier.weight(1f),
@@ -238,6 +261,17 @@ fun HomeScreen(
                         ),
                         accent = StudioAmber,
                         onClick = { pickerMode = ProjectMode.AUDIO_ONLY }
+                    )
+
+                    MinimalActionTile(
+                        modifier = Modifier.weight(1f),
+                        label = if (virtualStorageItems.isEmpty()) "AI Edit MCP" else "MCP (${virtualStorageItems.size})",
+                        icon = StudioIcons.AiEditChip,
+                        gradient = Brush.linearGradient(
+                            listOf(StudioViolet.copy(alpha = 0.26f), StudioCyan.copy(alpha = 0.08f))
+                        ),
+                        accent = StudioViolet,
+                        onClick = { isVirtualStorageOpen = true }
                     )
                 }
             }
