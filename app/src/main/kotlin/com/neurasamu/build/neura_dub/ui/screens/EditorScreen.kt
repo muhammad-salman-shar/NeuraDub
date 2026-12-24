@@ -337,9 +337,48 @@ fun EditorScreen(
     var selectedEffectClipId by remember { mutableStateOf<String?>(null) }
     var isEffectPickerOpen by remember { mutableStateOf(false) }
     var isEffectDirectEditOpen by remember { mutableStateOf(false) }
+    var selectedAdjustLayerId by remember { mutableStateOf<String?>(null) }
+    var isAdjustEditorOpen by remember { mutableStateOf(false) }
+    var adjustEditBackup by remember { mutableStateOf<com.neurasamu.build.neura_dub.model.EffectsAdjustmentLayer?>(null) }
+    var adjustWasAutoCreated by remember { mutableStateOf(false) }
+    var selectedHslChannel by remember { mutableIntStateOf(0) }
+    var isHslColorPickerActive by remember { mutableStateOf(false) }
+    var hslSampledColorHex by remember { mutableStateOf<Long?>(null) }
 
     LaunchedEffect(isFilterAdjustMode) {
-        if (!isFilterAdjustMode) isCompareOriginalHeld = false
+        if (!isFilterAdjustMode) {
+            isCompareOriginalHeld = false
+            isAdjustEditorOpen = false
+            isHslColorPickerActive = false
+            adjustEditBackup = null
+            adjustWasAutoCreated = false
+            selectedAdjustLayerId = null
+        } else {
+            val existing = project.editState.activeEffectsPlan?.adjustmentLayers.orEmpty()
+            if (existing.isEmpty()) {
+                val newId = "adj_${java.util.UUID.randomUUID().toString().take(8)}"
+                val newLayer = com.neurasamu.build.neura_dub.model.EffectsAdjustmentLayer(
+                    id = newId,
+                    startMs = 0L,
+                    durationMs = totalProjectDurMs.coerceAtLeast(1000L),
+                    label = "Adjust 1"
+                )
+                onUpdateEdit { s ->
+                    val plan = s.activeEffectsPlan
+                        ?: com.neurasamu.build.neura_dub.model.CompiledEffectsPlan(schemaVersion = 4, name = "Color Grade")
+                    s.copy(activeEffectsPlan = plan.copy(adjustmentLayers = plan.adjustmentLayers + newLayer))
+                }
+                selectedAdjustLayerId = newId
+                adjustEditBackup = null
+                adjustWasAutoCreated = true
+                isAdjustEditorOpen = true
+            } else {
+                val tNow = currentTimeMsState.value
+                val atPlayhead = existing.firstOrNull { tNow in it.startMs..(it.startMs + it.durationMs) } ?: existing.first()
+                selectedAdjustLayerId = atPlayhead.id
+                isAdjustEditorOpen = false
+            }
+        }
     }
     LaunchedEffect(isTextToolMode) {
         if (!isTextToolMode) {
@@ -546,32 +585,52 @@ fun EditorScreen(
                         })
                     }
                 },
-                colorPickerTargetLabel = textColorPickerTarget?.replaceFirstChar { it.uppercase() },
-                colorPickerInitialHex = project.editState.textClips.find { it.id == selectedTextClipId }?.let { tc ->
-                    when (textColorPickerTarget) {
-                        "border" -> tc.borderColorHex
-                        "label" -> tc.labelBgColorHex
-                        else -> tc.textColorHex
-                    }
-                } ?: 0xFFFFFFFFL,
+                colorPickerTargetLabel = when {
+                    isFilterAdjustMode && isAdjustEditorOpen && isHslColorPickerActive ->
+                        "HSL · ${com.neurasamu.build.neura_dub.media.VideoAdjustEngine.HSL_CHANNEL_NAMES.getOrElse(selectedHslChannel) { "Color" }}"
+                    textColorPickerTarget != null -> textColorPickerTarget?.replaceFirstChar { it.uppercase() }
+                    else -> null
+                },
+                colorPickerInitialHex = when {
+                    isFilterAdjustMode && isAdjustEditorOpen && isHslColorPickerActive ->
+                        hslSampledColorHex ?: com.neurasamu.build.neura_dub.media.VideoAdjustEngine.HSL_CHANNEL_COLORS.getOrElse(selectedHslChannel) { 0xFFE53935L }
+                    else -> project.editState.textClips.find { it.id == selectedTextClipId }?.let { tc ->
+                        when (textColorPickerTarget) {
+                            "border" -> tc.borderColorHex
+                            "label" -> tc.labelBgColorHex
+                            else -> tc.textColorHex
+                        }
+                    } ?: 0xFFFFFFFFL
+                },
                 onColorPickerSampled = { pickedArgb ->
-                    val selId = selectedTextClipId
-                    val target = textColorPickerTarget
-                    if (selId != null && target != null) {
-                        onUpdateEdit { s ->
-                            s.copy(textClips = s.textClips.map { tc ->
-                                if (tc.id == selId) {
-                                    when (target) {
-                                        "border" -> tc.copy(borderColorHex = pickedArgb, borderWidthDp = tc.borderWidthDp.coerceAtLeast(2.2f))
-                                        "label" -> tc.copy(labelBgColorHex = (0xE6000000L or (pickedArgb and 0x00FFFFFFL)))
-                                        else -> tc.copy(textColorHex = pickedArgb, gradientEnabled = false)
-                                    }
-                                } else tc
-                            })
+                    if (isFilterAdjustMode && isAdjustEditorOpen && isHslColorPickerActive) {
+                        hslSampledColorHex = pickedArgb
+                        selectedHslChannel = com.neurasamu.build.neura_dub.media.CubeLutEngine.mapColorToHslChannelIndex(pickedArgb.toInt())
+                    } else {
+                        val selId = selectedTextClipId
+                        val target = textColorPickerTarget
+                        if (selId != null && target != null) {
+                            onUpdateEdit { s ->
+                                s.copy(textClips = s.textClips.map { tc ->
+                                    if (tc.id == selId) {
+                                        when (target) {
+                                            "border" -> tc.copy(borderColorHex = pickedArgb, borderWidthDp = tc.borderWidthDp.coerceAtLeast(2.2f))
+                                            "label" -> tc.copy(labelBgColorHex = (0xE6000000L or (pickedArgb and 0x00FFFFFFL)))
+                                            else -> tc.copy(textColorHex = pickedArgb, gradientEnabled = false)
+                                        }
+                                    } else tc
+                                })
+                            }
                         }
                     }
                 },
-                onColorPickerDismiss = { textColorPickerTarget = null },
+                onColorPickerDismiss = {
+                    if (isFilterAdjustMode && isAdjustEditorOpen && isHslColorPickerActive) {
+                        isHslColorPickerActive = false
+                    } else {
+                        textColorPickerTarget = null
+                    }
+                },
                 liveMicAmplitude = liveMicAmplitude,
                 onPlayerReadyChanged = onPlayerReadyChanged,
                 onPerfTelemetryTick = onPerfTelemetryTick,
@@ -1211,6 +1270,149 @@ fun EditorScreen(
                         onConfirmToolEditSession()
                     }
                 )
+            } else if (isFilterAdjustMode) {
+                val adjLayers = project.editState.activeEffectsPlan?.adjustmentLayers.orEmpty()
+                val selAdj = adjLayers.find { it.id == selectedAdjustLayerId }
+                if (isAdjustEditorOpen && selAdj != null) {
+                    ProColorAdjustBottomScreen(
+                        layer = selAdj,
+                        selectedHslChannel = selectedHslChannel,
+                        onSelectHslChannel = { selectedHslChannel = it },
+                        isHslPickerActive = isHslColorPickerActive,
+                        sampledHslColorHex = hslSampledColorHex,
+                        onToggleHslPicker = { isHslColorPickerActive = !isHslColorPickerActive },
+                        onDismissHslPicker = { isHslColorPickerActive = false },
+                        onUpdateLayer = { transform ->
+                            val targetId = selAdj.id
+                            onUpdateEdit { s ->
+                                val plan = s.activeEffectsPlan ?: return@onUpdateEdit s
+                                val updated = plan.adjustmentLayers.map { al ->
+                                    if (al.id == targetId) transform(al) else al
+                                }
+                                s.copy(activeEffectsPlan = plan.copy(adjustmentLayers = updated))
+                            }
+                        },
+                        onCancel = {
+                            isHslColorPickerActive = false
+                            val targetId = selAdj.id
+                            val backup = adjustEditBackup
+                            if (adjustWasAutoCreated) {
+                                onUpdateEdit { s ->
+                                    val plan = s.activeEffectsPlan ?: return@onUpdateEdit s
+                                    s.copy(activeEffectsPlan = plan.copy(adjustmentLayers = plan.adjustmentLayers.filterNot { it.id == targetId }))
+                                }
+                                isAdjustEditorOpen = false
+                                adjustWasAutoCreated = false
+                                onCancelToolEditSession()
+                            } else {
+                                if (backup != null) {
+                                    onUpdateEdit { s ->
+                                        val plan = s.activeEffectsPlan ?: return@onUpdateEdit s
+                                        s.copy(activeEffectsPlan = plan.copy(adjustmentLayers = plan.adjustmentLayers.map { if (it.id == targetId) backup else it }))
+                                    }
+                                }
+                                adjustEditBackup = null
+                                isAdjustEditorOpen = false
+                            }
+                        },
+                        onConfirm = {
+                            isHslColorPickerActive = false
+                            adjustEditBackup = null
+                            adjustWasAutoCreated = false
+                            isAdjustEditorOpen = false
+                        }
+                    )
+                } else {
+                    val canSplitAdj = selAdj != null && selAdj.durationMs >= 320L
+                    AdjustActionToolbar(
+                        hasSelectedClip = selAdj != null,
+                        canSplit = canSplitAdj,
+                        onAddAdjust = {
+                            val tNow = currentTimeMsState.value.coerceIn(0L, (totalProjectDurMs - 200L).coerceAtLeast(0L))
+                            val remMs = (totalProjectDurMs - tNow).coerceAtLeast(1000L)
+                            val durMs = remMs.coerceAtMost(4_000L).coerceAtLeast(1_000L)
+                            val newId = "adj_${java.util.UUID.randomUUID().toString().take(8)}"
+                            val nextIdx = adjLayers.size + 1
+                            val newLayer = com.neurasamu.build.neura_dub.model.EffectsAdjustmentLayer(
+                                id = newId,
+                                startMs = tNow,
+                                durationMs = durMs,
+                                label = "Adjust $nextIdx"
+                            )
+                            onUpdateEdit { s ->
+                                val plan = s.activeEffectsPlan
+                                    ?: com.neurasamu.build.neura_dub.model.CompiledEffectsPlan(schemaVersion = 4, name = "Color Grade")
+                                s.copy(activeEffectsPlan = plan.copy(adjustmentLayers = plan.adjustmentLayers + newLayer))
+                            }
+                            selectedAdjustLayerId = newId
+                            adjustEditBackup = null
+                            adjustWasAutoCreated = false
+                            isAdjustEditorOpen = true
+                        },
+                        onEditSelected = {
+                            if (selAdj != null) {
+                                adjustEditBackup = selAdj
+                                adjustWasAutoCreated = false
+                                isAdjustEditorOpen = true
+                            }
+                        },
+                        onSplitSelected = {
+                            val src = selAdj ?: return@AdjustActionToolbar
+                            val curMsNow = currentTimeMsState.value
+                            val splitAt = if (curMsNow > src.startMs + 150L && curMsNow < src.startMs + src.durationMs - 150L) {
+                                curMsNow
+                            } else {
+                                src.startMs + (src.durationMs / 2L)
+                            }
+                            val left = src.copy(durationMs = (splitAt - src.startMs).coerceAtLeast(150L))
+                            val right = src.copy(
+                                id = "adj_${java.util.UUID.randomUUID().toString().take(8)}",
+                                startMs = splitAt,
+                                durationMs = (src.startMs + src.durationMs - splitAt).coerceAtLeast(150L)
+                            )
+                            onUpdateEdit { s ->
+                                val plan = s.activeEffectsPlan ?: return@onUpdateEdit s
+                                val updated = plan.adjustmentLayers.flatMap { if (it.id == src.id) listOf(left, right) else listOf(it) }
+                                s.copy(activeEffectsPlan = plan.copy(adjustmentLayers = updated))
+                            }
+                            selectedAdjustLayerId = right.id
+                        },
+                        onDuplicateSelected = {
+                            val src = selAdj ?: return@AdjustActionToolbar
+                            val nextStart = (src.startMs + src.durationMs + 40L).coerceAtMost((totalProjectDurMs - 200L).coerceAtLeast(0L))
+                            val dup = src.copy(
+                                id = "adj_${java.util.UUID.randomUUID().toString().take(8)}",
+                                startMs = nextStart,
+                                label = "${src.label.take(18)} Copy"
+                            )
+                            onUpdateEdit { s ->
+                                val plan = s.activeEffectsPlan ?: return@onUpdateEdit s
+                                s.copy(activeEffectsPlan = plan.copy(adjustmentLayers = plan.adjustmentLayers + dup))
+                            }
+                            selectedAdjustLayerId = dup.id
+                        },
+                        onDeleteSelected = {
+                            val delId = selAdj?.id ?: return@AdjustActionToolbar
+                            onUpdateEdit { s ->
+                                val plan = s.activeEffectsPlan ?: return@onUpdateEdit s
+                                s.copy(activeEffectsPlan = plan.copy(adjustmentLayers = plan.adjustmentLayers.filterNot { it.id == delId }))
+                            }
+                            selectedAdjustLayerId = null
+                        },
+                        onCancel = {
+                            isHslColorPickerActive = false
+                            isAdjustEditorOpen = false
+                            selectedAdjustLayerId = null
+                            onCancelToolEditSession()
+                        },
+                        onConfirm = {
+                            isHslColorPickerActive = false
+                            isAdjustEditorOpen = false
+                            selectedAdjustLayerId = null
+                            onConfirmToolEditSession()
+                        }
+                    )
+                }
             } else {
                 StudioToolsRibbon(
                     dockLevel = dockLevel,
@@ -1386,6 +1588,54 @@ fun EditorScreen(
                             } else ac
                         }
                         s.copy(activeEffectsPlan = plan.copy(comboAnimations = updated))
+                    }
+                },
+                showAdjustmentLanes = isFilterAdjustMode,
+                selectedAdjustmentId = selectedAdjustLayerId,
+                onSelectAdjustment = { id -> selectedAdjustLayerId = id },
+                onEditAdjustment = { id ->
+                    val target = project.editState.activeEffectsPlan?.adjustmentLayers?.find { it.id == id }
+                    selectedAdjustLayerId = id
+                    adjustEditBackup = target
+                    adjustWasAutoCreated = false
+                    isAdjustEditorOpen = true
+                },
+                onLiveTrimAdjustmentLeft = { id, deltaMs ->
+                    onUpdateEdit { s ->
+                        val plan = s.activeEffectsPlan ?: return@onUpdateEdit s
+                        val updated = plan.adjustmentLayers.map { al ->
+                            if (al.id == id) {
+                                val endMs = al.startMs + al.durationMs
+                                val newStart = (al.startMs + deltaMs).coerceIn(0L, (endMs - 150L).coerceAtLeast(0L))
+                                al.copy(startMs = newStart, durationMs = (endMs - newStart).coerceAtLeast(150L))
+                            } else al
+                        }
+                        s.copy(activeEffectsPlan = plan.copy(adjustmentLayers = updated))
+                    }
+                },
+                onLiveTrimAdjustmentRight = { id, deltaMs ->
+                    onUpdateEdit { s ->
+                        val plan = s.activeEffectsPlan ?: return@onUpdateEdit s
+                        val updated = plan.adjustmentLayers.map { al ->
+                            if (al.id == id) {
+                                val maxDur = (totalProjectDurMs - al.startMs).coerceAtLeast(150L)
+                                val newDur = (al.durationMs + deltaMs).coerceIn(150L, maxDur)
+                                al.copy(durationMs = newDur)
+                            } else al
+                        }
+                        s.copy(activeEffectsPlan = plan.copy(adjustmentLayers = updated))
+                    }
+                },
+                onMoveAdjustment = { id, reqStartMs ->
+                    onUpdateEdit { s ->
+                        val plan = s.activeEffectsPlan ?: return@onUpdateEdit s
+                        val updated = plan.adjustmentLayers.map { al ->
+                            if (al.id == id) {
+                                val clamped = reqStartMs.coerceIn(0L, (totalProjectDurMs - al.durationMs).coerceAtLeast(0L))
+                                al.copy(startMs = clamped)
+                            } else al
+                        }
+                        s.copy(activeEffectsPlan = plan.copy(adjustmentLayers = updated))
                     }
                 },
                 showEffectLanes = isEffectToolMode && !isEffectPickerOpen,

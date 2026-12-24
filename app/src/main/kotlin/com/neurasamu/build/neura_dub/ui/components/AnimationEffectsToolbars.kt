@@ -175,6 +175,79 @@ fun EffectsActionToolbar(
 }
 
 @Composable
+fun AdjustActionToolbar(
+    hasSelectedClip: Boolean,
+    canSplit: Boolean,
+    onAddAdjust: () -> Unit,
+    onEditSelected: () -> Unit,
+    onSplitSelected: () -> Unit,
+    onDuplicateSelected: () -> Unit,
+    onDeleteSelected: () -> Unit,
+    onCancel: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color(0xFF1A1A1A))
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onCancel),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = StudioIcons.CloseCross,
+                    contentDescription = "Cancel",
+                    tint = Color(0xFFB5B5B5),
+                    modifier = Modifier.size(17.dp)
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                InlineStudioActionTile("Add Adjust", StudioIcons.Sliders, Color(0xFF14B8A6), enabled = true, onClick = onAddAdjust)
+                InlineStudioActionTile("Edit", StudioIcons.EditPencil, Color.White, enabled = hasSelectedClip, onClick = onEditSelected)
+                InlineStudioActionTile("Split", StudioIcons.Scissors, StudioCyan, enabled = canSplit, onClick = onSplitSelected)
+                InlineStudioActionTile("Duplicate", StudioIcons.Duplicate, Color.White, enabled = hasSelectedClip, onClick = onDuplicateSelected)
+                InlineStudioActionTile("Delete", StudioIcons.Trash, StudioRose, enabled = hasSelectedClip, onClick = onDeleteSelected)
+            }
+
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .background(StudioCyan)
+                    .clickable(onClick = onConfirm),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = StudioIcons.CheckMark,
+                    contentDescription = "Done",
+                    tint = StudioBg,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun InlineStudioActionTile(
     label: String,
     icon: ImageVector,

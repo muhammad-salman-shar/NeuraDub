@@ -725,7 +725,7 @@ object EffectsMotionEngine {
                     hasAdjLayer = true
                     adjBrightness += (al.brightness * 0.45f + al.exposure * 0.35f) * op
                     adjContrastMul *= (1f + (al.contrast * 0.65f + al.clarity * 0.22f) * op).coerceIn(0.3f, 2.2f)
-                    val satDelta = (al.saturation * 0.85f + al.vibrance * 0.45f) * op
+                    val satDelta = (al.saturation * 1.0f + al.vibrance * 0.45f) * op
                     adjSaturationMul *= (1f + satDelta).coerceIn(0f, 2.4f)
                     if (al.selectiveColorMode == "bw") {
                         adjSaturationMul *= (1f - op)

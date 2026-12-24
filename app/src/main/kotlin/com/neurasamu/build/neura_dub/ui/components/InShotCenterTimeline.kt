@@ -191,6 +191,13 @@ fun InShotCenterTimeline(
     onLiveTrimPipLeft: (String, Long) -> Unit = { _, _ -> },
     onLiveTrimPipRight: (String, Long) -> Unit = { _, _ -> },
     onMovePip: (String, Long) -> Unit = { _, _ -> },
+    showAdjustmentLanes: Boolean = false,
+    selectedAdjustmentId: String? = null,
+    onSelectAdjustment: (String?) -> Unit = {},
+    onEditAdjustment: (String) -> Unit = {},
+    onLiveTrimAdjustmentLeft: (String, Long) -> Unit = { _, _ -> },
+    onLiveTrimAdjustmentRight: (String, Long) -> Unit = { _, _ -> },
+    onMoveAdjustment: (String, Long) -> Unit = { _, _ -> },
     showKeyframeLanes: Boolean = false,
     selectedKeyframeId: String? = null,
     onSelectAndJumpKeyframe: (String, Long) -> Unit = { _, _ -> },
@@ -960,6 +967,34 @@ fun InShotCenterTimeline(
                                             }
                                         }
                                     }
+                                }
+                            }
+                        }
+                    } else if (showAdjustmentLanes && !isRecordMode) {
+                        val adjLayers = project.editState.activeEffectsPlan?.adjustmentLayers.orEmpty()
+                        val adjTrackH = TextTimelineConstants.TEXT_TRACK_HEIGHT_DP.dp
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(adjTrackH)
+                        ) {
+                            adjLayers.forEach { al ->
+                                key(al.id) {
+                                    AdjustmentTimelineClipBox(
+                                        layer = al,
+                                        isSelected = al.id == selectedAdjustmentId,
+                                        pxPerSec = pxPerSec,
+                                        onSelect = { onSelectAdjustment(al.id) },
+                                        onEdit = { onEditAdjustment(al.id) },
+                                        onTrimStart = {
+                                            isDraggingTrimHandle = true
+                                            onCommitTrimSnapshot()
+                                        },
+                                        onTrimEnd = { isDraggingTrimHandle = false },
+                                        onLiveTrimLeft = { dMs -> onLiveTrimAdjustmentLeft(al.id, dMs) },
+                                        onLiveTrimRight = { dMs -> onLiveTrimAdjustmentRight(al.id, dMs) },
+                                        onCommitMove = { newStartMs -> onMoveAdjustment(al.id, newStartMs) }
+                                    )
                                 }
                             }
                         }
@@ -2411,6 +2446,209 @@ private fun TextTimelineClipBox(
 
 
 @Composable
+private fun AdjustmentTimelineClipBox(
+    layer: com.neurasamu.build.neura_dub.model.EffectsAdjustmentLayer,
+    isSelected: Boolean,
+    pxPerSec: Float,
+    onSelect: () -> Unit,
+    onEdit: () -> Unit,
+    onTrimStart: () -> Unit,
+    onTrimEnd: () -> Unit,
+    onLiveTrimLeft: (Long) -> Unit,
+    onLiveTrimRight: (Long) -> Unit,
+    onCommitMove: (Long) -> Unit
+) {
+    val haptics = LocalHapticFeedback.current
+    val latestLayer by rememberUpdatedState(layer)
+    val latestOnSelect by rememberUpdatedState(onSelect)
+    val latestOnEdit by rememberUpdatedState(onEdit)
+    val latestOnTrimStart by rememberUpdatedState(onTrimStart)
+    val latestOnTrimEnd by rememberUpdatedState(onTrimEnd)
+    val latestOnTrimLeft by rememberUpdatedState(onLiveTrimLeft)
+    val latestOnTrimRight by rememberUpdatedState(onLiveTrimRight)
+    val latestOnCommitMove by rememberUpdatedState(onCommitMove)
+
+    var isDragging by remember(layer.id) { mutableStateOf(false) }
+    var dragTx by remember(layer.id) { mutableFloatStateOf(0f) }
+
+    val clipPxPerSecDp = (pxPerSec / LocalDensity.current.density.coerceAtLeast(1f)).coerceAtLeast(1f)
+    val startDp = ((layer.startMs / 1000f) * clipPxPerSecDp).dp
+    val widthDp = ((layer.durationMs / 1000f) * clipPxPerSecDp).coerceAtLeast(38f).dp
+    val handleWidthDp = 12.dp
+
+    val bgColor = if (isSelected) Color(0xFF0D9488) else Color(0xFF115E59)
+    val displayTitle = buildString {
+        append(layer.label.ifBlank { "Adjust" })
+        when {
+            !layer.lutPath.isNullOrBlank() && layer.lutName.isNotBlank() -> append(" · ${layer.lutName.take(10)}")
+            layer.filterPresetId != "original" -> append(" · ${layer.filterPresetId.replaceFirstChar { it.uppercase() }}")
+            layer.hslHue.any { kotlin.math.abs(it) > 0.01f } || layer.hslSat.any { kotlin.math.abs(it) > 0.01f } || layer.hslLum.any { kotlin.math.abs(it) > 0.01f } -> append(" · HSL")
+            com.neurasamu.build.neura_dub.media.VideoAdjustEngine.isCurveListModified(layer.curveMaster) ||
+                com.neurasamu.build.neura_dub.media.VideoAdjustEngine.isCurveListModified(layer.curveRed) ||
+                com.neurasamu.build.neura_dub.media.VideoAdjustEngine.isCurveListModified(layer.curveGreen) ||
+                com.neurasamu.build.neura_dub.media.VideoAdjustEngine.isCurveListModified(layer.curveBlue) -> append(" · Curves")
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .zIndex(if (isDragging) 30f else if (isSelected) 10f else 0f)
+            .offset(x = startDp)
+            .graphicsLayer {
+                translationX = dragTx
+                scaleX = if (isDragging) 1.03f else 1.0f
+                scaleY = if (isDragging) 1.03f else 1.0f
+            }
+            .width(widthDp)
+            .fillMaxHeight()
+            .clip(RoundedCornerShape(6.dp))
+            .background(bgColor)
+            .border(
+                width = if (isSelected) 1.8.dp else 1.dp,
+                color = if (isSelected) Color(0xFF5EEAD4) else Color(0xFF2DD4BF).copy(alpha = 0.55f),
+                shape = RoundedCornerShape(6.dp)
+            )
+            .pointerInput(layer.id, isSelected) {
+                detectTapGestures(
+                    onTap = {
+                        if (isSelected) latestOnEdit() else latestOnSelect()
+                    },
+                    onDoubleTap = {
+                        latestOnSelect()
+                        latestOnEdit()
+                    }
+                )
+            }
+            .pointerInput(layer.id, pxPerSec) {
+                detectDragGesturesAfterLongPress(
+                    onDragStart = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        latestOnSelect()
+                        latestOnTrimStart()
+                        isDragging = true
+                        dragTx = 0f
+                    },
+                    onDragEnd = {
+                        val deltaMs = ((dragTx / pxPerSec.coerceAtLeast(1f)) * 1000f).toLong()
+                        val targetMs = (latestLayer.startMs + deltaMs).coerceAtLeast(0L)
+                        isDragging = false
+                        dragTx = 0f
+                        latestOnTrimEnd()
+                        latestOnCommitMove(targetMs)
+                    },
+                    onDragCancel = {
+                        isDragging = false
+                        dragTx = 0f
+                        latestOnTrimEnd()
+                    },
+                    onDrag = { change, dragAmount ->
+                        change.consume()
+                        dragTx += dragAmount.x
+                    }
+                )
+            }
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = if (isSelected) handleWidthDp + 4.dp else 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = StudioIcons.Sliders,
+                contentDescription = null,
+                tint = Color(0xFFCCFBF1),
+                modifier = Modifier.size(12.dp)
+            )
+            Text(
+                text = displayTitle,
+                color = Color.White,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        if (isSelected) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .width(handleWidthDp)
+                    .fillMaxHeight()
+                    .background(Color(0xFF5EEAD4))
+                    .pointerInput(layer.id, pxPerSec) {
+                        var accumPx = 0f
+                        detectHorizontalDragGestures(
+                            onDragStart = {
+                                accumPx = 0f
+                                latestOnTrimStart()
+                            },
+                            onDragEnd = { latestOnTrimEnd() },
+                            onDragCancel = { latestOnTrimEnd() },
+                            onHorizontalDrag = { change, dragAmount ->
+                                change.consume()
+                                accumPx += dragAmount
+                                val dMs = ((accumPx / pxPerSec.coerceAtLeast(1f)) * 1000f).toLong()
+                                if (kotlin.math.abs(dMs) >= 15L) {
+                                    accumPx -= (dMs / 1000f) * pxPerSec
+                                    latestOnTrimLeft(dMs)
+                                }
+                            }
+                        )
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(2.5.dp)
+                        .height(14.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(Color(0xFF042F2E))
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .width(handleWidthDp)
+                    .fillMaxHeight()
+                    .background(Color(0xFF5EEAD4))
+                    .pointerInput(layer.id, pxPerSec) {
+                        var accumPx = 0f
+                        detectHorizontalDragGestures(
+                            onDragStart = {
+                                accumPx = 0f
+                                latestOnTrimStart()
+                            },
+                            onDragEnd = { latestOnTrimEnd() },
+                            onDragCancel = { latestOnTrimEnd() },
+                            onHorizontalDrag = { change, dragAmount ->
+                                change.consume()
+                                accumPx += dragAmount
+                                val dMs = ((accumPx / pxPerSec.coerceAtLeast(1f)) * 1000f).toLong()
+                                if (kotlin.math.abs(dMs) >= 15L) {
+                                    accumPx -= (dMs / 1000f) * pxPerSec
+                                    latestOnTrimRight(dMs)
+                                }
+                            }
+                        )
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(2.5.dp)
+                        .height(14.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(Color(0xFF042F2E))
+                )
+            }
+        }
+    }
+}
+
 private fun AnimationTimelineClipBox(
     clip: com.neurasamu.build.neura_dub.model.EffectsComboAnim,
     isSelected: Boolean,
