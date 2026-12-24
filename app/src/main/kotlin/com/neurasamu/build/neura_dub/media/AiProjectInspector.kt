@@ -102,8 +102,11 @@ object AiProjectInspector {
             put("engine", "NeuraDub-v4")
             put("playhead_ms", currentTimeMs.coerceAtLeast(0L))
             put("total_duration_ms", effectiveDurMs)
+            put("video_duration_ms", totalVideoDurMs)
+            put("audio_duration_ms", totalAudioEndMs)
             if (lastStatus.isNotBlank()) put("last_status", lastStatus)
             if (lastWarnings.isNotEmpty()) {
+                put("warnings", buildJsonArray { lastWarnings.forEach { add(JsonPrimitive(it)) } })
                 put("last_warnings", buildJsonArray { lastWarnings.forEach { add(JsonPrimitive(it)) } })
             }
             state.lastBakeInfo?.let { bake ->
@@ -158,6 +161,10 @@ object AiProjectInspector {
                             put("dur_ms", visDur)
                             put("size", "${c.width}x${c.height}")
                             put("speed", round2(c.speed))
+                            put("volume", round2(if (c.isMuted) 0f else c.volume))
+                            put("flipped", c.flipX)
+                            put("source_start_ms", (c.trimStartRatio.toDouble() * c.durationMs.toDouble()).toLong())
+                            put("source_end_ms", (c.trimEndRatio.toDouble() * c.durationMs.toDouble()).toLong())
                             if (c.isReversed) put("reversed", true)
                             if (c.isMuted) put("muted", true)
                             if (c.transitionOutType != "none") {
@@ -252,6 +259,7 @@ object AiProjectInspector {
                                     put("id", fx.id)
                                     put("type", fx.type)
                                     put("start_ms", fx.startMs)
+                                    put("end_ms", fx.startMs + fx.durationMs)
                                     put("dur_ms", fx.durationMs)
                                     put("intensity", fx.intensity)
                                 })
@@ -265,6 +273,7 @@ object AiProjectInspector {
                                     put("id", cut.id)
                                     put("clip_index", cut.clipIndex)
                                     put("start_ms", cut.startMs)
+                                    put("end_ms", cut.startMs + cut.durationMs)
                                     put("dur_ms", cut.durationMs)
                                     put("style", cut.revealStyle)
                                     if (cut.hasEndOffset) {
@@ -275,17 +284,53 @@ object AiProjectInspector {
                             }
                         })
                     }
-                    if (ovs.isNotEmpty()) {
-                        put("overlay_ids", buildJsonArray { ovs.forEach { add(JsonPrimitive("${it.id}:${it.type}")) } })
-                    }
                     if (adjs.isNotEmpty()) {
-                        put("adjustment_ids", buildJsonArray { adjs.forEach { add(JsonPrimitive(it.id)) } })
+                        put("adjustment_layers", buildJsonArray {
+                            adjs.take(24).forEach { a ->
+                                add(buildJsonObject {
+                                    put("id", a.id)
+                                    put("start_ms", a.startMs)
+                                    put("end_ms", a.startMs + a.durationMs)
+                                })
+                            }
+                        })
+                    }
+                    if (ovs.isNotEmpty()) {
+                        put("overlay_layers", buildJsonArray {
+                            ovs.take(24).forEach { o ->
+                                add(buildJsonObject {
+                                    put("id", o.id)
+                                    put("type", o.type)
+                                    put("start_ms", o.startMs)
+                                    put("end_ms", o.startMs + o.durationMs)
+                                })
+                            }
+                        })
                     }
                     if (masks.isNotEmpty()) {
-                        put("mask_ids", buildJsonArray { masks.forEach { add(JsonPrimitive("${it.id}:${it.shape}(channels=${it.keyframeChannels.size})")) } })
+                        put("mask_layers", buildJsonArray {
+                            masks.take(24).forEach { m ->
+                                add(buildJsonObject {
+                                    put("id", m.id)
+                                    put("shape", m.shape)
+                                    put("start_ms", m.startMs)
+                                    put("end_ms", m.startMs + m.durationMs)
+                                    put("channels", m.keyframeChannels.size)
+                                })
+                            }
+                        })
                     }
                     if (combos.isNotEmpty()) {
-                        put("combo_ids", buildJsonArray { combos.forEach { add(JsonPrimitive("${it.id}:${it.type}")) } })
+                        put("combo_animations", buildJsonArray {
+                            combos.take(24).forEach { cb ->
+                                add(buildJsonObject {
+                                    put("id", cb.id)
+                                    put("type", cb.type)
+                                    put("start_ms", cb.startMs)
+                                    put("end_ms", cb.startMs + cb.durationMs)
+                                })
+                            }
+                        })
                     }
                 })
             }
@@ -333,17 +378,16 @@ object AiProjectInspector {
                         })
                     }
                 })
-                // Smart Filter: only include beats_ms when audio exists (keeps JSON compact!)
-                if (state.audioClips.isNotEmpty() || detectedBeatsMs.isNotEmpty()) {
-                    val beatsOut = if (detectedBeatsMs.isNotEmpty()) detectedBeatsMs else plan?.detectedBeatMs.orEmpty()
-                    if (beatsOut.isNotEmpty()) {
-                        put("audio_beats", buildJsonObject {
-                            put("beats_ms", buildJsonArray { beatsOut.take(60).forEach { add(JsonPrimitive(it)) } })
-                            if (strongBeatsMs.isNotEmpty()) {
-                                put("strong_beats_ms", buildJsonArray { strongBeatsMs.take(20).forEach { add(JsonPrimitive(it)) } })
-                            }
-                        })
-                    }
+                // Expose beats from EITHER external audio tracks OR embedded video audio!
+                val beatsOut = if (detectedBeatsMs.isNotEmpty()) detectedBeatsMs else plan?.detectedBeatMs.orEmpty()
+                if (beatsOut.isNotEmpty()) {
+                    put("audio_beats", buildJsonObject {
+                        put("source", if (state.audioClips.isNotEmpty()) "audio_track" else "video_embedded")
+                        put("beats_ms", buildJsonArray { beatsOut.take(90).forEach { add(JsonPrimitive(it)) } })
+                        if (strongBeatsMs.isNotEmpty()) {
+                            put("strong_beats_ms", buildJsonArray { strongBeatsMs.take(32).forEach { add(JsonPrimitive(it)) } })
+                        }
+                    })
                 }
             }
 

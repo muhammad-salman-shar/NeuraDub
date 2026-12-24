@@ -1328,25 +1328,32 @@ fun InShotCenterTimeline(
                                     val hasTrans = cItem.transitionOutType.isNotBlank() && cItem.transitionOutType != "none"
                                     Box(
                                         modifier = Modifier
-                                            .align(Alignment.CenterStart)
-                                            .offset(x = (seamXDp - 11.dp).coerceAtLeast(0.dp))
-                                            .size(22.dp)
-                                            .clip(CircleShape)
-                                            .background(if (hasTrans) StudioCyan else Color(0xEE1F2430))
-                                            .border(
-                                                width = 1.5.dp,
-                                                color = if (hasTrans) Color.White else Color(0xCCFFFFFF),
-                                                shape = CircleShape
-                                            )
+                                            .align(Alignment.BottomStart)
+                                            .offset(x = (seamXDp - 9.dp).coerceAtLeast(0.dp), y = 1.dp)
+                                            .size(18.dp)
                                             .clickable { onTapTransitionDot(seamIdx) },
-                                        contentAlignment = Alignment.Center
+                                        contentAlignment = Alignment.BottomCenter
                                     ) {
                                         Box(
                                             modifier = Modifier
-                                                .size(if (hasTrans) 7.dp else 5.dp)
+                                                .padding(bottom = 1.dp)
+                                                .size(12.dp)
                                                 .clip(CircleShape)
-                                                .background(if (hasTrans) Color(0xFF0A0E14) else Color.White)
-                                        )
+                                                .background(if (hasTrans) StudioCyan else Color(0xEE1F2430))
+                                                .border(
+                                                    width = 1.dp,
+                                                    color = if (hasTrans) Color.White else Color(0xCCFFFFFF),
+                                                    shape = CircleShape
+                                                ),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(if (hasTrans) 4.dp else 3.dp)
+                                                    .clip(CircleShape)
+                                                    .background(if (hasTrans) Color(0xFF0A0E14) else Color.White)
+                                            )
+                                        }
                                     }
                                 }
                             }

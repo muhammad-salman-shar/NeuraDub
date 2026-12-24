@@ -116,7 +116,8 @@ data class EffectsTransitionItem(
     val atMs: Long = 0L,
     val durationMs: Long = 350L,
     val intensity: Float = 0.8f,
-    val clipIndex: Int = -1
+    val clipIndex: Int = -1,
+    val customJson: String = ""
 )
 
 @Serializable
@@ -453,7 +454,8 @@ data class EffectsTimelineOp(
     val hasCameraFlipX: Boolean = false,
     val cameraFlipX: Boolean = false,
     val hasCameraFlipY: Boolean = false,
-    val cameraFlipY: Boolean = false
+    val cameraFlipY: Boolean = false,
+    val customTransitionJson: String = ""
 )
 
 @Serializable

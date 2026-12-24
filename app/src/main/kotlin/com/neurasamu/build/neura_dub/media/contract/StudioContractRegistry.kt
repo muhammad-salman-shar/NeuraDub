@@ -28,7 +28,7 @@ object StudioContractRegistry {
         "camera_keyframes", "camerakeyframes", "keyframes",
         "combo_animations", "animations", "comboanimations",
         "visual_effects", "visualeffects", "effects", "vfx",
-        "transitions",
+        "transitions", "custom_transitions", "customtransitions",
         "color_grade", "colorgrade", "color", "adjust",
         "adjustment_layers", "adjustmentlayers", "color_layers", "colorlayers",
         "beat_sync", "beatsync",
@@ -53,13 +53,13 @@ object StudioContractRegistry {
         "copy_clip_index", "duplicate_clip_index", "reorder_clips", "set_clip_order",
         "set_clip_speed", "reverse_clip",
         "set_clip_transition", "apply_all_transitions", "set_clip_volume", "set_clip_chroma_key",
-        "set_clip_camera"
+        "set_clip_camera", "flip_clip_horizontal", "flip_clip_vertical"
     )
 
     val AUDIO_OPS = listOf(
         "split_audio_at_ms", "trim_audio", "delete_audio_range",
         "shift_audio_start_ms", "set_audio_volume", "set_audio_speed",
-        "duplicate_audio", "delete_audio_index", "sync_video_to_audio_duration"
+        "duplicate_audio", "delete_audio_index", "sync_video_to_audio_duration", "clamp_audio_to_video"
     )
 
     val MASK_SHAPES = listOf(
@@ -120,6 +120,8 @@ object StudioContractRegistry {
 - Visual Spatial Awareness: When user runs 'Scan Subject BBox', each clip in `inspect` includes `subject_bbox: [minX, minY, maxX, maxY]` and `face_center: [x, y]`. Users can also export a 1-tap `3x3 Grid PNG` Contact Sheet for fast visual verification.
 - Auto-Export & Pre-Comping (`bake_and_reload` or `pipeline_ops: [{"op":"bake_and_reload",...}]`):
   * Applies Stage 1 JSON first, saves a 1-tap `Revert Bake` snapshot, renders timeline (`scope: "full_timeline"` or `"clip_range"` with `start_clip_index`/`end_clip_index`) to persistent internal MP4 (`resolution_height: 1080`, `fps: 60`), reloads it as a single clean clip, optionally clears baked FX (`clear_applied_fx: true`), preserves external audio (`preserve_audio_tracks: true`), and reports `last_bake` in `inspect` for immediate Stage 2 editing.
+- Custom Procedural Clip Transitions (`custom_transitions`, `transitions`, or `set_clip_transition`/`apply_all_transitions` with `custom_transition`): Define any custom transition using `zoom_peak`, `pan_x`, `pan_y`, `rotation_deg`, `tilt_x_deg`, `rotate_y_deg`, `shake_amp`, `motion_blur`, `radial_blur`, `defocus`, `rgb_split`, `glitch`, `flash_alpha`, `flash_color`, `invert_flash`, `light_leak`, `red_light_leak`, `luma_fade`, `bloom`, `ripple`, `easing`, and `cubic_bezier`.
+- Per-Clip Flip & Fast Cuts: `flip_clip_horizontal` / `flip_clip_vertical` work per clip, `split_at_ms` supports down to 100ms cuts with exact millisecond lock, `reverse_clip` + `set_clip_order` run sequentially in one pass, and `clamp_audio_to_video` trims audio cleanly to video end.
 - Unknown top-level JSON keys trigger explicit warnings — use ONLY keys from this contract!
 """.trimIndent()
 }

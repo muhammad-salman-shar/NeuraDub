@@ -8,25 +8,41 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.neurasamu.build.neura_dub.media.CustomClipTransitionSpec
+import com.neurasamu.build.neura_dub.media.CustomTransitionEngine
 import com.neurasamu.build.neura_dub.ui.theme.StudioAmber
 import com.neurasamu.build.neura_dub.ui.theme.StudioBg
 import com.neurasamu.build.neura_dub.ui.theme.StudioBorder
 import com.neurasamu.build.neura_dub.ui.theme.StudioCyan
+import com.neurasamu.build.neura_dub.ui.theme.StudioRose
 import com.neurasamu.build.neura_dub.ui.theme.StudioSurfaceElevated
 import com.neurasamu.build.neura_dub.ui.theme.StudioSurfaceHighest
 import com.neurasamu.build.neura_dub.ui.theme.TextPrimary
@@ -61,22 +77,30 @@ fun ClipTransitionSheetContent(
     onApplyAllTransitions: (String, Long) -> Unit,
     onClose: () -> Unit
 ) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val safeType = currentType.trim().lowercase().ifBlank { "none" }
-    val safeDur = currentDurationMs.coerceIn(150L, 1200L)
+    val safeDur = currentDurationMs.coerceIn(120L, 1500L)
+
+    var customList by remember { mutableStateOf<List<CustomClipTransitionSpec>>(CustomTransitionEngine.loadAll(context)) }
+    var showCreateBox by remember { mutableStateOf(false) }
+    var jsonDraft by remember { mutableStateOf("") }
+    var statusMsg by remember { mutableStateOf<String?>(null) }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 8.dp)
             .padding(bottom = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "Clip Transition",
                     color = TextPrimary,
@@ -92,8 +116,25 @@ fun ClipTransitionSheetContent(
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (showCreateBox) StudioCyan else Color(0xFF7C3AED))
+                        .clickable {
+                            showCreateBox = !showCreateBox
+                            statusMsg = null
+                        }
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = if (showCreateBox) "Close" else "+ Create",
+                        color = if (showCreateBox) StudioBg else Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
@@ -122,6 +163,176 @@ fun ClipTransitionSheetContent(
                         tint = StudioCyan,
                         modifier = Modifier.size(16.dp)
                     )
+                }
+            }
+        }
+
+        if (showCreateBox) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(StudioSurfaceElevated)
+                    .border(1.dp, StudioCyan.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "AI Custom Transition",
+                        color = StudioCyan,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(StudioSurfaceHighest)
+                                .clickable {
+                                    clipboard.setText(AnnotatedString(CustomTransitionEngine.buildAiPromptTemplate()))
+                                    statusMsg = "AI Prompt copied! Paste into AI & paste JSON back."
+                                }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text("Copy Prompt", color = TextPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(StudioSurfaceHighest)
+                                .clickable {
+                                    val clipText = clipboard.getText()?.text.orEmpty()
+                                    if (clipText.isNotBlank()) {
+                                        jsonDraft = clipText
+                                        statusMsg = null
+                                    }
+                                }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text("Paste", color = StudioCyan, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = jsonDraft,
+                    onValueChange = {
+                        jsonDraft = it
+                        statusMsg = null
+                    },
+                    placeholder = {
+                        Text(
+                            "Paste AI transition JSON here...",
+                            color = TextSecondary,
+                            fontSize = 11.5.sp
+                        )
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 78.dp, max = 140.dp),
+                    shape = RoundedCornerShape(10.dp)
+                )
+
+                statusMsg?.let { msg ->
+                    Text(
+                        text = msg,
+                        color = if (msg.startsWith("Error")) StudioRose else StudioCyan,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(StudioCyan)
+                        .clickable {
+                            val parsed = CustomTransitionEngine.parseFromRawJson(jsonDraft)
+                            parsed.onSuccess { spec ->
+                                customList = CustomTransitionEngine.saveCustomTransition(context, spec)
+                                onSelectTransition("custom:${spec.id}", spec.durationMs)
+                                jsonDraft = ""
+                                showCreateBox = false
+                                statusMsg = null
+                            }.onFailure { err ->
+                                statusMsg = "Error: ${err.message ?: "Invalid JSON"}"
+                            }
+                        }
+                        .padding(vertical = 9.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Create & Apply Transition",
+                        color = StudioBg,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
+            }
+        }
+
+        if (customList.isNotEmpty()) {
+            Text(
+                text = "My Custom Transitions",
+                color = StudioCyan,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.ExtraBold
+            )
+            customList.chunked(2).forEach { pair ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    pair.forEach { spec ->
+                        val typeId = "custom:${spec.id}"
+                        val isSelected = safeType == typeId
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (isSelected) StudioCyan.copy(alpha = 0.22f) else StudioSurfaceElevated)
+                                .border(
+                                    1.dp,
+                                    if (isSelected) StudioCyan else Color(0xFF7C3AED).copy(alpha = 0.55f),
+                                    RoundedCornerShape(10.dp)
+                                )
+                                .clickable { onSelectTransition(typeId, spec.durationMs) }
+                                .padding(horizontal = 10.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = spec.name,
+                                color = if (isSelected) StudioCyan else TextPrimary,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = "×",
+                                color = TextSecondary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .padding(start = 6.dp)
+                                    .clickable {
+                                        customList = CustomTransitionEngine.deleteCustomTransition(context, spec.id)
+                                        if (isSelected) onSelectTransition("none", 350L)
+                                    }
+                            )
+                        }
+                    }
+                    if (pair.size == 1) {
+                        Box(modifier = Modifier.weight(1f))
+                    }
                 }
             }
         }
@@ -174,8 +385,8 @@ fun ClipTransitionSheetContent(
                 }
                 Slider(
                     value = safeDur.toFloat(),
-                    onValueChange = { v -> onSelectTransition(safeType, v.roundToLong().coerceIn(150L, 1200L)) },
-                    valueRange = 150f..1200f,
+                    onValueChange = { v -> onSelectTransition(safeType, v.roundToLong().coerceIn(120L, 1500L)) },
+                    valueRange = 120f..1500f,
                     colors = SliderDefaults.colors(
                         thumbColor = StudioCyan,
                         activeTrackColor = StudioCyan,

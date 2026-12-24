@@ -407,21 +407,27 @@ object MakeEffectsCompiler {
                         if (op.clipIndex in 0 until clips.lastIndex) {
                             clips[op.clipIndex] = clips[op.clipIndex].copy(
                                 transitionOutType = op.transitionType,
-                                transitionOutDurationMs = op.transitionMs.coerceIn(150L, 1200L)
+                                transitionOutDurationMs = op.transitionMs.coerceIn(120L, 1500L),
+                                transitionOutCustomJson = op.customTransitionJson
                             )
                             appliedTimelineOps++
+                        } else {
+                            compilerWarnings += "set_clip_transition(${op.clipIndex}) skipped: needs valid seam index (0..${(clips.lastIndex - 1).coerceAtLeast(0)})"
                         }
                     }
                     "apply_all_transitions" -> {
                         if (clips.size > 1) {
-                            val dur = op.transitionMs.coerceIn(150L, 1200L)
+                            val dur = op.transitionMs.coerceIn(120L, 1500L)
                             for (i in 0 until clips.lastIndex) {
                                 clips[i] = clips[i].copy(
                                     transitionOutType = op.transitionType,
-                                    transitionOutDurationMs = dur
+                                    transitionOutDurationMs = dur,
+                                    transitionOutCustomJson = op.customTransitionJson
                                 )
                             }
                             appliedTimelineOps++
+                        } else {
+                            compilerWarnings += "apply_all_transitions skipped: fewer than 2 clips"
                         }
                     }
                     "set_clip_volume" -> {

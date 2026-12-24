@@ -239,7 +239,8 @@ object EffectsMotionEngine {
                     type = tType,
                     atMs = cursorMs,
                     durationMs = clip.transitionOutDurationMs.coerceIn(120L, 1500L),
-                    intensity = 0.88f
+                    intensity = 0.88f,
+                    customJson = clip.transitionOutCustomJson
                 )
             }
         }
@@ -639,6 +640,48 @@ object EffectsMotionEngine {
                     "red_light_leak" -> {
                         redLightLeak = maxOf(redLightLeak, peak)
                         flashAlpha = maxOf(flashAlpha, peak * 0.35f)
+                    }
+                    else -> {
+                        val customSpec = if (tr.type.startsWith("custom") || tr.customJson.isNotBlank()) {
+                            CustomTransitionEngine.resolveForEval(tr.type, tr.customJson)
+                        } else null
+                        if (customSpec != null) {
+                            val eu = ease(u, customSpec.easing, customSpec.cubicBezier).coerceIn(0f, 1f)
+                            val cPeak = sin(eu * PI).toFloat().coerceIn(0f, 1f) * tr.intensity * customSpec.intensity
+                            val biDir = if (eu < 0.5f) -eu * 2f else (1f - eu) * 2f
+                            if (customSpec.zoomPeak != 0f) {
+                                scale *= (1f + customSpec.zoomPeak * cPeak).coerceIn(0.2f, 4.0f)
+                            }
+                            if (customSpec.panX != 0f) panX += biDir * customSpec.panX * tr.intensity
+                            if (customSpec.panY != 0f) panY += biDir * customSpec.panY * tr.intensity
+                            if (customSpec.rotationDeg != 0f) rotDeg += biDir * customSpec.rotationDeg * tr.intensity
+                            if (customSpec.tiltXDeg != 0f) tiltDeg += biDir * customSpec.tiltXDeg * tr.intensity
+                            if (customSpec.rotateYDeg != 0f) rotateYDeg += biDir * customSpec.rotateYDeg * tr.intensity
+                            if (customSpec.shakeAmp > 0.01f) {
+                                val phase = eu * 28.0
+                                panX += sin(phase).toFloat() * 0.045f * customSpec.shakeAmp * cPeak
+                                panY += kotlin.math.cos(phase * 1.3).toFloat() * 0.045f * customSpec.shakeAmp * cPeak
+                                rotDeg += sin(phase * 0.85).toFloat() * 5.5f * customSpec.shakeAmp * cPeak
+                            }
+                            if (customSpec.motionBlur > 0.01f) motionBlur = maxOf(motionBlur, cPeak * customSpec.motionBlur)
+                            if (customSpec.radialBlur > 0.01f) radialBlur = maxOf(radialBlur, cPeak * customSpec.radialBlur)
+                            if (customSpec.defocus > 0.01f) defocus = maxOf(defocus, cPeak * customSpec.defocus)
+                            if (customSpec.rgbSplit > 0.01f) rgbSplit = maxOf(rgbSplit, cPeak * customSpec.rgbSplit)
+                            if (customSpec.glitch > 0.01f) glitch = maxOf(glitch, cPeak * customSpec.glitch)
+                            if (customSpec.flashAlpha > 0.01f) {
+                                val fa = cPeak * customSpec.flashAlpha
+                                if (fa > flashAlpha) {
+                                    flashAlpha = fa
+                                    flashColor = customSpec.flashColorHex.toInt()
+                                }
+                            }
+                            if (customSpec.invertFlash > 0.01f) invertFlash = maxOf(invertFlash, cPeak * customSpec.invertFlash)
+                            if (customSpec.lightLeak > 0.01f) lightLeak = maxOf(lightLeak, cPeak * customSpec.lightLeak)
+                            if (customSpec.redLightLeak > 0.01f) redLightLeak = maxOf(redLightLeak, cPeak * customSpec.redLightLeak)
+                            if (customSpec.lumaFade > 0.01f) lumaFade = maxOf(lumaFade, cPeak * customSpec.lumaFade)
+                            if (customSpec.bloom > 0.01f) bloom = maxOf(bloom, cPeak * customSpec.bloom)
+                            if (customSpec.ripple > 0.01f) ripple = maxOf(ripple, cPeak * customSpec.ripple)
+                        }
                     }
                 }
             }

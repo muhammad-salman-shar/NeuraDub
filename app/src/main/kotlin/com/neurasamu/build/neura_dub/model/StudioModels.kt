@@ -103,7 +103,9 @@ data class VideoClipItem(
     val chromaKeyStrength: Float = 0.36f,
     val chromaKeyFeather: Float = 0.22f,
     val chromaKeyShadow: Float = 0.35f,
-    val chromaKeySpill: Float = 0.55f
+    val chromaKeySpill: Float = 0.55f,
+    // Optional embedded JSON for AI/User custom procedural clip transitions (Build 14B)
+    val transitionOutCustomJson: String = ""
 ) {
     fun nativeAspectRatio(): Float {
         val w = width.coerceAtLeast(1).toFloat()

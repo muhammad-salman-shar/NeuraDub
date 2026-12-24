@@ -327,6 +327,16 @@ object MakeEffectsSanitizer {
 
         // 0B. Full-Control Timeline Operations (Zero-Touch Commander)
         val timelineOps = mutableListOf<EffectsTimelineOp>()
+        // Pre-parse reusable AI custom_transitions definitions (Build 14B)
+        val definedCustomTransitions = LinkedHashMap<String, CustomClipTransitionSpec>()
+        root.arrAny("custom_transitions", "customTransitions")?.forEach { el ->
+            val o = el as? JsonObject ?: return@forEach
+            val spec = CustomTransitionEngine.parseFromJsonObject(o)
+            definedCustomTransitions[spec.id] = spec
+            definedCustomTransitions["custom:${spec.id}"] = spec
+            definedCustomTransitions[spec.name.trim().lowercase()] = spec
+        }
+
         root.arrAny("timeline_ops", "timelineOps", "clip_ops", "clipOps")?.forEach { el ->
             val o = el as? JsonObject ?: return@forEach
             val rawOp = normalizeToken(o.strAny("op", "action", "type", "command") ?: "")
@@ -337,7 +347,20 @@ object MakeEffectsSanitizer {
             }
             if (resolvedOp != rawOp) warnings += "Auto-mapped timeline_op '$rawOp' -> '$resolvedOp'."
             val rawTrans = normalizeToken(o.strAny("transition_type", "transitionType", "transition") ?: "none")
-            val safeTrans = if (rawTrans == "none") "none" else (resolveTransition(rawTrans) ?: "cross_dissolve")
+            val inlineCustomTrObj = o.objAny("custom_transition", "customTransition", "custom")
+            val resolvedCustomTrSpec: CustomClipTransitionSpec? = when {
+                inlineCustomTrObj != null -> CustomTransitionEngine.parseFromJsonObject(inlineCustomTrObj)
+                rawTrans in definedCustomTransitions -> definedCustomTransitions[rawTrans]
+                rawTrans == "custom" && CustomTransitionEngine.hasInlineCustomKeys(o) -> CustomTransitionEngine.parseFromJsonObject(o)
+                else -> null
+            }
+            val customTrJson = resolvedCustomTrSpec?.let { CustomTransitionEngine.encodeSpec(it) } ?: ""
+            val safeTrans = when {
+                resolvedCustomTrSpec != null -> "custom:${resolvedCustomTrSpec.id}"
+                rawTrans.startsWith("custom:") -> rawTrans
+                rawTrans == "none" -> "none"
+                else -> resolveTransition(rawTrans) ?: "cross_dissolve"
+            }
             val stMs = (o.timeMsAny("start_ms", "startMs", "from_ms", secKeys = arrayOf("start_sec", "from_sec")) ?: 0L).coerceIn(0L, 3_600_000L)
             val enMs = (o.timeMsAny("end_ms", "endMs", "to_ms", secKeys = arrayOf("end_sec", "to_sec")) ?: 0L).coerceIn(0L, 3_600_000L)
             val durOpMs = (o.timeMsAny("duration_ms", "durationMs", secKeys = arrayOf("duration_sec", "duration_s", "seconds")) ?: 2_000L).coerceIn(100L, 600_000L)
@@ -381,7 +404,8 @@ object MakeEffectsSanitizer {
                 hasCameraFlipX = o.boolAny("flip_x", "flipX", "flip_horizontal", "flipHorizontal", "mirror_x", "flipped", "enabled", "value") != null,
                 cameraFlipX = o.boolAny("flip_x", "flipX", "flip_horizontal", "flipHorizontal", "mirror_x", "flipped", "enabled", "value") ?: false,
                 hasCameraFlipY = o.boolAny("flip_y", "flipY", "flip_vertical", "flipVertical", "mirror_y", "flipped", "enabled", "value") != null,
-                cameraFlipY = o.boolAny("flip_y", "flipY", "flip_vertical", "flipVertical", "mirror_y", "flipped", "enabled", "value") ?: false
+                cameraFlipY = o.boolAny("flip_y", "flipY", "flip_vertical", "flipVertical", "mirror_y", "flipped", "enabled", "value") ?: false,
+                customTransitionJson = customTrJson
             )
         }
 
@@ -627,18 +651,30 @@ object MakeEffectsSanitizer {
         val transitions = mutableListOf<EffectsTransitionItem>()
         root.arrAny("transitions")?.forEach { el ->
             val o = el as? JsonObject ?: return@forEach
-            val origType = normalizeToken(o.strAny("type", "name") ?: return@forEach)
-            val rawType = resolveTransition(origType)
+            val origType = normalizeToken(o.strAny("type", "name") ?: "custom")
+            val inlineCustomObj = o.objAny("custom", "custom_transition", "customTransition")
+            val customSpec: CustomClipTransitionSpec? = when {
+                inlineCustomObj != null -> CustomTransitionEngine.parseFromJsonObject(inlineCustomObj)
+                origType in definedCustomTransitions -> definedCustomTransitions[origType]
+                origType == "custom" || origType.startsWith("custom:") || CustomTransitionEngine.hasInlineCustomKeys(o) ->
+                    if (CustomTransitionEngine.hasInlineCustomKeys(o)) CustomTransitionEngine.parseFromJsonObject(o) else null
+                else -> null
+            }
+            val rawType = when {
+                customSpec != null -> "custom:${customSpec.id}"
+                origType.startsWith("custom:") -> origType
+                else -> resolveTransition(origType)
+            }
             if (rawType == null) {
                 warnings += "Skipped unknown transition: $origType"
                 return@forEach
             }
-            if (rawType != origType && origType != "light_leak_flash") {
+            if (customSpec == null && !origType.startsWith("custom:") && rawType != origType && origType != "light_leak_flash") {
                 warnings += "Auto-mapped transition '$origType' -> '$rawType'."
             }
             val atMs = (o.longAny("at_ms", "timestamp_ms", "time_ms", "atMs") ?: 0L).coerceIn(0L, 3_600_000L)
-            val durMs = (o.longAny("duration_ms", "durationMs") ?: 350L).coerceIn(100L, 2000L)
-            val rawInt = o.floatAny("intensity", "strength") ?: 80f
+            val durMs = (o.longAny("duration_ms", "durationMs") ?: customSpec?.durationMs ?: 350L).coerceIn(100L, 2000L)
+            val rawInt = o.floatAny("intensity", "strength") ?: (customSpec?.intensity ?: 0.85f)
             val normInt = if (rawInt > 1.5f) (rawInt / 100f).coerceIn(0.1f, 1f) else rawInt.coerceIn(0.1f, 1f)
             val trId = o.strAny("id")?.take(48)?.ifBlank { null } ?: "tr_${transitions.size}"
             transitions += EffectsTransitionItem(
@@ -647,7 +683,8 @@ object MakeEffectsSanitizer {
                 atMs = atMs,
                 durationMs = durMs,
                 intensity = normInt,
-                clipIndex = (o.intAny("clip_index", "clipIndex") ?: -1).coerceIn(-1, 64)
+                clipIndex = (o.intAny("clip_index", "clipIndex") ?: -1).coerceIn(-1, 64),
+                customJson = customSpec?.let { CustomTransitionEngine.encodeSpec(it) } ?: ""
             )
         }
 

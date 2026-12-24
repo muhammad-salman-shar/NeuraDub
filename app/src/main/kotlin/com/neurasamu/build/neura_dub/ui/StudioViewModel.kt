@@ -3584,9 +3584,14 @@ class StudioViewModel @Inject constructor(
         val clips = current.effectiveVideoClips()
         if (clipIndex !in 0 until clips.lastIndex) return
         val cleanType = type.trim().lowercase().ifBlank { "none" }
-        val safeDur = durationMs.coerceIn(150L, 1200L)
+        val safeDur = durationMs.coerceIn(120L, 1500L)
+        val customJson = com.neurasamu.build.neura_dub.media.CustomTransitionEngine.getSavedJsonByType(appContext, cleanType)
         val updated = clips.mapIndexed { idx, c ->
-            if (idx == clipIndex) c.copy(transitionOutType = cleanType, transitionOutDurationMs = safeDur) else c
+            if (idx == clipIndex) c.copy(
+                transitionOutType = cleanType,
+                transitionOutDurationMs = safeDur,
+                transitionOutCustomJson = customJson
+            ) else c
         }
         updateEdit { it.copy(videoClips = updated) }
     }
@@ -3596,9 +3601,14 @@ class StudioViewModel @Inject constructor(
         val clips = current.effectiveVideoClips()
         if (clips.size < 2) return
         val cleanType = type.trim().lowercase().ifBlank { "none" }
-        val safeDur = durationMs.coerceIn(150L, 1200L)
+        val safeDur = durationMs.coerceIn(120L, 1500L)
+        val customJson = com.neurasamu.build.neura_dub.media.CustomTransitionEngine.getSavedJsonByType(appContext, cleanType)
         val updated = clips.mapIndexed { idx, c ->
-            if (idx < clips.lastIndex) c.copy(transitionOutType = cleanType, transitionOutDurationMs = safeDur) else c
+            if (idx < clips.lastIndex) c.copy(
+                transitionOutType = cleanType,
+                transitionOutDurationMs = safeDur,
+                transitionOutCustomJson = customJson
+            ) else c
         }
         updateEdit { it.copy(videoClips = updated) }
         showBanner("Applied transition to all ${clips.lastIndex} cut(s)")
