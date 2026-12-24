@@ -2443,8 +2443,14 @@ private fun StudioStagePreview(
             } else {
                 state.textClips
             }
+            val mergedStageEffectsPlan = remember(state.activeEffectsPlan, clips) {
+                com.neurasamu.build.neura_dub.media.EffectsMotionEngine.mergeClipTransitions(
+                    state.activeEffectsPlan,
+                    clips
+                )
+            }
             EffectsStageOverlay(
-                effectsPlan = state.activeEffectsPlan,
+                effectsPlan = mergedStageEffectsPlan,
                 currentTimeMsState = currentTimeMsState,
                 bypassEffects = bypassColorAdjust,
                 behindTextClips = behindSubjectTexts,

@@ -909,8 +909,11 @@ fun StudioVideoSurfacePlayer(
                 liveTimeState.longValue = tMs
             }
         }
+        val mergedEffectsPlan = remember(editState.activeEffectsPlan, clips) {
+            EffectsMotionEngine.mergeClipTransitions(editState.activeEffectsPlan, clips)
+        }
         val needsDynamicTime = !isCropToolActive && (
-            (!bypassColorAdjust && editState.activeEffectsPlan != null) ||
+            (!bypassColorAdjust && mergedEffectsPlan != null) ||
             (!activeClip.isPhoto && activeClip.stabilizeLevel != "off")
         )
         val cachedAdjustShader = remember {
@@ -947,8 +950,8 @@ fun StudioVideoSurfacePlayer(
             )
             .graphicsLayer {
                 val liveTimeMs = if (needsDynamicTime) liveTimeState.longValue else 0L
-                val fxEval = if (!bypassColorAdjust && !isCropToolActive && editState.activeEffectsPlan != null) {
-                    EffectsMotionEngine.evaluateForTimeline(editState.activeEffectsPlan, clips, liveTimeMs)
+                val fxEval = if (!bypassColorAdjust && !isCropToolActive && mergedEffectsPlan != null) {
+                    EffectsMotionEngine.evaluate(mergedEffectsPlan, liveTimeMs)
                 } else {
                     EffectsMotionEngine.NEUTRAL
                 }

@@ -404,7 +404,7 @@ fun MakeEffectsBottomSheetContent(
                         .background(if (p2Copied) StudioGreen.copy(alpha = 0.18f) else StudioCyan.copy(alpha = 0.16f))
                         .border(1.dp, if (p2Copied) StudioGreen else StudioCyan.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
                         .clickable {
-                            val refCard = MakeEffectsPrompts.PROMPT_CARDS.first()
+                            val refCard = MakeEffectsPrompts.FULL_CONTROL_CARD
                             val p2 = MakeEffectsPrompts.buildStage2JsonPrompt(
                                 card = refCard,
                                 videoDurationMs = videoDurationMs,

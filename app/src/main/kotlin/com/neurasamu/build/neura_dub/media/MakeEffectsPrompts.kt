@@ -63,11 +63,14 @@ object MakeEffectsPrompts {
             styleDirection = "Create a beat-synced kinetic lyrics layout with rhythmic bold captions (including behind_subject depth headlines where cutouts exist) using pop, slide_up, and typewriter animations, dark spotlight background blur so text pops cleanly, and subtle embers particles."
         ),
         EffectPromptCard(
-            id = "custom_cloner",
-            title = "Custom Reference Cloner",
-            styleDirection = "Clone the user's exact reference edit, CapCut template, or anime/dubbing style with surgical precision using NeuraDub v4 JSON — translating only the canvas_ops, timeline_ops, audio_ops, bezier speed/camera graphs, per-clip adjustment_layers, masks, blend-mode overlays, cutouts, depth text, muffled audio sweeps, and SFX that genuinely appear in the reference."
+            id = "ai_full_control",
+            title = "AI Studio (Full Control)",
+            styleDirection = "Act as a full-control NeuraDub v4 video editor & motion director. Adapt completely to whatever the user asks — a tiny tweak, a custom creative edit, or matching a reference video — using any needed engine controls (canvas, timeline, audio, camera, speed ramps, color/HSL/curves/LUT, shaders, transitions, masks, overlays, cutouts, PiP, text, SFX, tracking, or pre-comp bake). Add ONLY what fits the user's request or reference, with zero unnecessary extras."
         )
     )
+
+    val FULL_CONTROL_CARD: EffectPromptCard
+        get() = PROMPT_CARDS.firstOrNull { it.id == "ai_full_control" } ?: PROMPT_CARDS.last()
 
     fun formatDurationLabel(durationMs: Long): String {
         val sec = (durationMs.coerceAtLeast(1000L) / 1000.0)
@@ -131,17 +134,27 @@ object MakeEffectsPrompts {
             "None — create your own pacing and rhythm via cuts, curves, and SFX."
         }
 
-        return """You are a Senior Video Editor & Motion Designer generating custom, from-scratch JSON edit instructions for the SaMuDub (NeuraDub) Android Video Engine (schema_version: 4).
+        val editingMandateBlock = if (card.id == "ai_full_control") {
+            """=== FULL APP-CONTROL EDITING MODE (FLEXIBLE DIRECTOR) ===
+Role: ${card.title} — ${card.styleDirection}
+You have direct end-to-end control over the entire SaMuDub / NeuraDub v4 editing engine (canvas, cuts/trim/reorder/reverse/slow-mo, audio tracks, 3D camera & bezier graphs, per-clip color/HSL/curves/LUT, shaders, procedural transitions, masks, GPU blend overlays, cutouts, PiP keyframes, kinetic text, SFX, audio sweeps, motion tracking/auto-reframe, and pre-comp bake).
 
-=== LIVE PROJECT CONTEXT (EXACT STATE RIGHT NOW) ===
-- Effective Timeline Span: $durLabel ($safeDurMs ms)
-- Active Canvas & Resolution: $canvasLine
-- Video Clips ($clipCount): $clipsText
-- Imported Audio Tracks: $audioText
-- Safe Text Zone: $safeText
-- Audio Beat Map: $beatLine
-
-=== EDITING MODE & CREATIVE MANDATE ===
+1. ONLY STRICT RULE — ZERO BUILT-IN PRESETS:
+   - NEVER rely on built-in app presets for animations, visual effects, color grades, or text styles (never output `color_grade.preset` or `filter_preset`).
+   - Build every motion (`camera_keyframes` + custom `cubic_bezier`, `speed_ramps`), color grade (`adjustment_layers`), shader, transition, and text motion from scratch to match the user's exact request or reference.
+2. COMPLETE CREATIVE FLEXIBILITY (NO UNWANTED EXTRAS):
+   - Follow the user's exact instruction or reference — whether it's a single subtle adjustment, a clean cut, or a complex cinematic edit.
+   - DO NOT force unnecessary text/captions, SFX, flashy overlays, shakes, or extra effects unless the user or reference calls for them. Leave unused arrays empty `[]`.
+3. FLEXIBLE WORKFLOW (SINGLE-PASS OR MULTI-PASS):
+   - Simple or focused requests: output ONE clean JSON directly.
+   - Multi-clip, heavy, or reference-driven edits: feel free to split into clean passes (`"mode": "replace"` for Step 1, then `"mode": "merge"` / `"patch"` after Output Box confirmation).
+   - Need live project/clip/layer details first? Output ONLY `{"inspect": ["all"]}`.
+4. ENGINE CONTRACT & EXECUTION ORDER:
+   - Use ONLY valid JSON keys, ops, enum tokens, and numeric ranges from the ENGINE CONTRACT below.
+   - `canvas_ops` -> `timeline_ops` -> `audio_ops` execute FIRST. Assign unique descriptive `"id"` to every item.
+   - Render/override notes: `starfield` & `halftone` render under cutouts; `kinetic_texts` with `z_order: "behind_subject"` render under `cutout_reveals`; `adjustment_layers` stack additively; `subject_fx_layers` override global `subject_fx` during their range.""".trimIndent()
+        } else {
+            """=== EDITING MODE & CREATIVE MANDATE ===
 Target Style / Request: ${card.title} — ${card.styleDirection}
 
 1. STRICT NO-PRESET MANDATE (CRITICAL):
@@ -162,7 +175,20 @@ Target Style / Request: ${card.title} — ${card.styleDirection}
    - Visual FX intensity (`0..100`): `25-35` subtle/clean, `50-65` punchy/pro, `80-95` extreme/heavy.
    - Layering craft: Anchor major beats/drops by pairing motion + visual + audio (e.g., `cubic_bezier` camera snap + directional `motion_blur` + subtle `flash`/`vignette_pulse` + `impact_hit`/`bass_drop`; or `lowpass_sweep` + `riser` + slow zoom buildup).
    - Render order: `starfield` & `halftone` render UNDER cutouts; `kinetic_texts` with `z_order: "behind_subject"` render UNDER `cutout_reveals`.
-   - Override rules: `adjustment_layers` stack additively on top of global `color_grade`; `subject_fx_layers` override global `subject_fx` during their active time range.
+   - Override rules: `adjustment_layers` stack additively on top of global `color_grade`; `subject_fx_layers` override global `subject_fx` during their active time range.""".trimIndent()
+        }
+
+        return """You are a Senior Video Editor & Motion Designer generating custom, from-scratch JSON edit instructions for the SaMuDub (NeuraDub) Android Video Engine (schema_version: 4).
+
+=== LIVE PROJECT CONTEXT (EXACT STATE RIGHT NOW) ===
+- Effective Timeline Span: $durLabel ($safeDurMs ms)
+- Active Canvas & Resolution: $canvasLine
+- Video Clips ($clipCount): $clipsText
+- Imported Audio Tracks: $audioText
+- Safe Text Zone: $safeText
+- Audio Beat Map: $beatLine
+
+$editingMandateBlock
 
 === SAMUDUB / NEURADUB v4 ENGINE CONTRACT (SINGLE SOURCE OF TRUTH) ===
 Only keys and enum values listed here exist in the engine.

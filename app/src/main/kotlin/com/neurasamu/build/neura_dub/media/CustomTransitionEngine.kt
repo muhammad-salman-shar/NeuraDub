@@ -250,32 +250,37 @@ object CustomTransitionEngine {
     }
 
     fun buildAiPromptTemplate(): String = """
-Create a custom NeuraDub Clip Transition JSON. Output ONLY raw JSON (no markdown fences):
+Create a custom NeuraDub Clip Transition JSON matching my transition idea below.
+Rules:
+- Output ONLY one raw JSON object (no markdown fences or extra text).
+- Set "name" to a short, fitting title (2-4 words, max 28 chars) that matches the exact transition you design (NEVER copy a placeholder name).
+- Tune only the parameters needed for the requested transition; set unused effects to 0.0.
+Schema (replace example ranges with values crafted for my idea):
 {
-  "name": "Cyber Spin Flash",
+  "name": "<SHORT NAME MATCHING YOUR TRANSITION>",
   "duration_ms": 380,
-  "intensity": 0.95,
+  "intensity": 0.92,
   "easing": "ease_in_out",
   "cubic_bezier": [0.22, 1.0, 0.36, 1.0],
-  "zoom_peak": 0.65,
-  "pan_x": 0.25,
+  "zoom_peak": 0.0,
+  "pan_x": 0.0,
   "pan_y": 0.0,
-  "rotation_deg": 45.0,
+  "rotation_deg": 0.0,
   "tilt_x_deg": 0.0,
-  "rotate_y_deg": 18.0,
-  "shake_amp": 0.35,
-  "motion_blur": 0.85,
-  "radial_blur": 0.70,
+  "rotate_y_deg": 0.0,
+  "shake_amp": 0.0,
+  "motion_blur": 0.0,
+  "radial_blur": 0.0,
   "defocus": 0.0,
-  "rgb_split": 0.80,
-  "glitch": 0.35,
-  "flash_alpha": 0.55,
-  "flash_color": "#00E5FF",
+  "rgb_split": 0.0,
+  "glitch": 0.0,
+  "flash_alpha": 0.0,
+  "flash_color": "#FFFFFF",
   "invert_flash": 0.0,
-  "light_leak": 0.25,
+  "light_leak": 0.0,
   "red_light_leak": 0.0,
   "luma_fade": 0.0,
-  "bloom": 0.45,
+  "bloom": 0.0,
   "ripple": 0.0
 }
 Describe the transition style I want: [TYPE YOUR TRANSITION IDEA HERE]
