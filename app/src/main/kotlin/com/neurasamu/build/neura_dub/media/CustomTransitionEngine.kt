@@ -194,7 +194,7 @@ object CustomTransitionEngine {
             ?.takeIf { it.size == 4 }
             .orEmpty()
 
-        val rawId = str("id")?.lowercase(Locale.US)?.replace(Regex("[^a-z0-9_\-]"), "_")
+        val rawId = str("id")?.lowercase(Locale.US)?.replace(Regex("[^a-z0-9_-]"), "_")
             ?.take(36)?.ifBlank { null }
             ?: "tr_${UUID.randomUUID().toString().take(8)}"
         val rawName = str("name", "title", "label")?.take(28) ?: "AI Transition"
