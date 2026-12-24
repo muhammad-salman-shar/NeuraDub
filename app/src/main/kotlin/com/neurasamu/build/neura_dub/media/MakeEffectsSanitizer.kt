@@ -80,12 +80,13 @@ object MakeEffectsSanitizer {
         "delete_clip_index", "delete_range_ms", "copy_clip_index", "duplicate_clip_index",
         "reorder_clips", "set_clip_order", "set_clip_speed", "reverse_clip",
         "set_clip_transition", "apply_all_transitions", "set_clip_volume", "set_clip_chroma_key",
-        "set_clip_camera"
+        "set_clip_camera", "flip_clip_horizontal", "flip_clip_vertical"
     )
 
     private val VALID_AUDIO_OPS = setOf(
         "split_audio_at_ms", "trim_audio", "delete_audio_range", "shift_audio_start_ms",
-        "set_audio_volume", "set_audio_speed", "duplicate_audio", "delete_audio_index", "sync_video_to_audio_duration"
+        "set_audio_volume", "set_audio_speed", "duplicate_audio", "delete_audio_index",
+        "sync_video_to_audio_duration", "clamp_audio_to_video"
     )
 
     private val VALID_CANVAS_RATIOS = setOf(
@@ -135,8 +136,20 @@ object MakeEffectsSanitizer {
                 "trim_clip" -> {
                     if (op.clipIndex in clips.indices) {
                         val c = clips[op.clipIndex]
-                        val sR = op.startRatio.coerceIn(c.sourceMinRatio, c.sourceMaxRatio)
-                        val eR = op.endRatio.coerceIn((sR + 0.02f).coerceAtMost(c.sourceMaxRatio), c.sourceMaxRatio)
+                        val curVis = c.visibleDurationMs().coerceAtLeast(100L)
+                        val span = (c.trimEndRatio - c.trimStartRatio).coerceAtLeast(0.0005f)
+                        val sR = when {
+                            op.startRatio >= 0f -> op.startRatio.coerceIn(c.sourceMinRatio, c.sourceMaxRatio)
+                            op.startMs > 0L -> (c.trimStartRatio + span * (op.startMs.toFloat() / curVis.toFloat()).coerceIn(0f, 0.98f))
+                                .coerceIn(c.sourceMinRatio, c.sourceMaxRatio)
+                            else -> c.trimStartRatio
+                        }
+                        val eR = when {
+                            op.endRatio >= 0f -> op.endRatio.coerceIn((sR + 0.001f).coerceAtMost(c.sourceMaxRatio), c.sourceMaxRatio)
+                            op.endMs > 0L -> (c.trimStartRatio + span * (op.endMs.toFloat() / curVis.toFloat()).coerceIn(0.01f, 1f))
+                                .coerceIn((sR + 0.001f).coerceAtMost(c.sourceMaxRatio), c.sourceMaxRatio)
+                            else -> c.trimEndRatio.coerceAtLeast((sR + 0.001f).coerceAtMost(c.sourceMaxRatio))
+                        }
                         clips[op.clipIndex] = c.copy(trimStartRatio = sR, trimEndRatio = eR)
                     }
                 }
@@ -341,8 +354,8 @@ object MakeEffectsSanitizer {
                 toIndex = (o.intAny("to_index", "toIndex", "target_index") ?: 0).coerceIn(0, 64),
                 order = orderList,
                 durationMs = durOpMs,
-                startRatio = (o.floatAny("start_ratio", "startRatio", "trim_start") ?: 0f).coerceIn(0f, 0.98f),
-                endRatio = (o.floatAny("end_ratio", "endRatio", "trim_end") ?: 1f).coerceIn(0.02f, 1f),
+                startRatio = o.floatAny("start_ratio", "startRatio", "trim_start")?.coerceIn(0f, 0.995f) ?: -1f,
+                endRatio = o.floatAny("end_ratio", "endRatio", "trim_end")?.coerceIn(0.005f, 1f) ?: -1f,
                 atMs = atOpMs,
                 startMs = stMs,
                 endMs = enMs,
@@ -365,10 +378,10 @@ object MakeEffectsSanitizer {
                 cameraZoom = (o.floatAny("zoom", "scale") ?: 1.0f).coerceIn(0.1f, 5.0f),
                 hasCameraRotation = o.floatAny("rotation_deg", "rotation", "rotate", "angle") != null,
                 cameraRotationDeg = (o.floatAny("rotation_deg", "rotation", "rotate", "angle") ?: 0f).coerceIn(-180f, 180f),
-                hasCameraFlipX = o.boolAny("flip_x", "flipX", "flip_horizontal", "flipHorizontal", "mirror_x") != null,
-                cameraFlipX = o.boolAny("flip_x", "flipX", "flip_horizontal", "flipHorizontal", "mirror_x") ?: false,
-                hasCameraFlipY = o.boolAny("flip_y", "flipY", "flip_vertical", "flipVertical", "mirror_y") != null,
-                cameraFlipY = o.boolAny("flip_y", "flipY", "flip_vertical", "flipVertical", "mirror_y") ?: false
+                hasCameraFlipX = o.boolAny("flip_x", "flipX", "flip_horizontal", "flipHorizontal", "mirror_x", "flipped", "enabled", "value") != null,
+                cameraFlipX = o.boolAny("flip_x", "flipX", "flip_horizontal", "flipHorizontal", "mirror_x", "flipped", "enabled", "value") ?: false,
+                hasCameraFlipY = o.boolAny("flip_y", "flipY", "flip_vertical", "flipVertical", "mirror_y", "flipped", "enabled", "value") != null,
+                cameraFlipY = o.boolAny("flip_y", "flipY", "flip_vertical", "flipVertical", "mirror_y", "flipped", "enabled", "value") ?: false
             )
         }
 
@@ -390,7 +403,8 @@ object MakeEffectsSanitizer {
             audioOps += EffectsAudioOp(
                 op = resolvedOp,
                 trackId = o.strAny("track_id", "trackId", "clip_id", "id")?.take(64) ?: "",
-                clipIndex = (o.intAny("clip_index", "clipIndex", "track_index", "index") ?: 0).coerceIn(0, 64),
+                clipIndex = (o.intAny("clip_index", "clipIndex", "track_index", "index")
+                    ?: if (resolvedOp == "clamp_audio_to_video") -1 else 0).coerceIn(-1, 64),
                 atMs = (o.timeMsAny("at_ms", "atMs", "timestamp_ms", "time_ms", secKeys = arrayOf("at_sec", "time_sec")) ?: 0L).coerceIn(0L, 3_600_000L),
                 startMs = (o.timeMsAny("start_ms", "startMs", "in_ms", "from_ms", secKeys = arrayOf("start_sec", "from_sec")) ?: 0L).coerceIn(0L, 3_600_000L),
                 endMs = (o.timeMsAny("end_ms", "endMs", "out_ms", "to_ms", secKeys = arrayOf("end_sec", "to_sec")) ?: 0L).coerceIn(0L, 3_600_000L),
@@ -1519,7 +1533,9 @@ object MakeEffectsSanitizer {
             raw in setOf("set_order", "clip_order", "sequence_clips", "resequence_clips", "reorder_sequence", "arrange_clips") -> "set_clip_order"
             raw in setOf("reorder", "move_clip", "swap_clips") -> "reorder_clips"
             raw in setOf("chroma_key", "chroma", "green_screen", "remove_green_screen", "set_chroma_key", "key_color") -> "set_clip_chroma_key"
-            raw in setOf("camera", "set_camera", "clip_camera", "camera_transform", "set_clip_transform", "flip_clip", "mirror_clip") -> "set_clip_camera"
+            raw in setOf("camera", "set_camera", "clip_camera", "camera_transform", "set_clip_transform") -> "set_clip_camera"
+            raw in setOf("flip_clip", "mirror_clip", "flip_horizontal", "flip_h", "flip_clip_h", "mirror_horizontal", "mirror_x") -> "flip_clip_horizontal"
+            raw in setOf("flip_vertical", "flip_v", "flip_clip_v", "mirror_vertical", "mirror_y") -> "flip_clip_vertical"
             raw in setOf("speed", "clip_speed", "set_speed") -> "set_clip_speed"
             raw in setOf("reverse", "reverse_video", "invert_clip", "play_backwards") -> "reverse_clip"
             raw in setOf("transition", "clip_transition", "set_transition") -> "set_clip_transition"
@@ -1541,6 +1557,7 @@ object MakeEffectsSanitizer {
             raw in setOf("duplicate_audio_clip", "copy_audio", "clone_audio") -> "duplicate_audio"
             raw in setOf("delete_audio", "remove_audio", "delete_audio_clip", "remove_audio_index") -> "delete_audio_index"
             raw in setOf("sync_to_audio", "match_audio_duration", "extend_to_audio", "fit_video_to_audio", "match_voiceover") -> "sync_video_to_audio_duration"
+            raw in setOf("clamp_audio", "trim_audio_to_video", "fit_audio_to_video", "match_audio_to_video", "cut_audio_to_video", "auto_clamp_audio") -> "clamp_audio_to_video"
             else -> null
         }
     }

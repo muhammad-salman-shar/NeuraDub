@@ -31,7 +31,9 @@ data class EffectsCompileSummary(
     val addedSfxCount: Int = 0,
     val appliedAudioOps: Int = 0,
     val appliedCanvasOps: Boolean = false,
-    val effectiveTotalDurationMs: Long = 1000L
+    val effectiveTotalDurationMs: Long = 1000L,
+    val warnings: List<String> = emptyList(),
+    val pendingReverseClipIds: List<String> = emptyList()
 )
 
 object MakeEffectsCompiler {
@@ -47,6 +49,8 @@ object MakeEffectsCompiler {
         sfxWavPaths: Map<String, String> = emptyMap()
     ): EffectsCompileSummary {
         var next = current
+        val compilerWarnings = mutableListOf<String>()
+        val pendingReverseIds = LinkedHashSet<String>()
 
         // ------------------------------------------------------------------
         // MODULE 0A: Canvas Operations (Aspect Ratio, Background Fill, Fit/Fill/Crop)
@@ -217,49 +221,124 @@ object MakeEffectsCompiler {
                     "trim_clip" -> {
                         if (op.clipIndex in clips.indices) {
                             val c = clips[op.clipIndex]
-                            val sR = op.startRatio.coerceIn(c.sourceMinRatio, c.sourceMaxRatio)
-                            val eR = op.endRatio.coerceIn((sR + 0.02f).coerceAtMost(c.sourceMaxRatio), c.sourceMaxRatio)
-                            clips[op.clipIndex] = c.copy(trimStartRatio = sR, trimEndRatio = eR)
-                            appliedTimelineOps++
+                            val curVis = c.visibleDurationMs().coerceAtLeast(80L)
+                            val span = (c.trimEndRatio - c.trimStartRatio).coerceAtLeast(0.0005f)
+                            val sR = when {
+                                op.startRatio >= 0f -> op.startRatio.coerceIn(c.sourceMinRatio, c.sourceMaxRatio)
+                                op.startMs > 0L -> (c.trimStartRatio + span * (op.startMs.toDouble() / curVis.toDouble()).toFloat().coerceIn(0f, 0.98f))
+                                    .coerceIn(c.sourceMinRatio, c.sourceMaxRatio)
+                                else -> c.trimStartRatio
+                            }
+                            val eR = when {
+                                op.endRatio >= 0f -> op.endRatio.coerceIn((sR + 0.0005f).coerceAtMost(c.sourceMaxRatio), c.sourceMaxRatio)
+                                op.endMs > 0L -> (c.trimStartRatio + span * (op.endMs.toDouble() / curVis.toDouble()).toFloat().coerceIn(0.01f, 1f))
+                                    .coerceIn((sR + 0.0005f).coerceAtMost(c.sourceMaxRatio), c.sourceMaxRatio)
+                                else -> c.trimEndRatio.coerceAtLeast((sR + 0.0005f).coerceAtMost(c.sourceMaxRatio))
+                            }
+                            if (eR > sR + 0.0004f) {
+                                clips[op.clipIndex] = c.copy(trimStartRatio = sR, trimEndRatio = eR)
+                                appliedTimelineOps++
+                            } else {
+                                compilerWarnings += "trim_clip(${op.clipIndex}) skipped: invalid range"
+                            }
+                        } else {
+                            compilerWarnings += "trim_clip(${op.clipIndex}) skipped: clip index out of bounds (0..${clips.lastIndex})"
                         }
                     }
                     "split_at_ms" -> {
-                        val splitRes = splitVideoListAtTime(clips, op.atMs)
+                        val splitRes = splitVideoListAtTime(clips, op.atMs, pendingReverseIds)
                         if (splitRes != null) {
                             clips = splitRes.toMutableList()
                             appliedTimelineOps++
+                        } else {
+                            val totalNow = clips.sumOf { it.visibleDurationMs() }
+                            compilerWarnings += "split_at_ms(${op.atMs}) skipped: within 90ms of clip edge or outside timeline (${totalNow}ms)"
                         }
                     }
                     "delete_clip_index" -> {
                         if (clips.size > 1 && op.clipIndex in clips.indices) {
-                            clips.removeAt(op.clipIndex)
+                            val removed = clips.removeAt(op.clipIndex)
+                            pendingReverseIds.remove(removed.id)
                             appliedTimelineOps++
+                        } else {
+                            compilerWarnings += "delete_clip_index(${op.clipIndex}) skipped: invalid index or last remaining clip"
                         }
                     }
                     "delete_range_ms" -> {
                         val rangeStart = op.startMs.coerceAtLeast(0L)
                         val rangeEnd = op.endMs.coerceAtLeast(0L)
-                        if (rangeEnd > rangeStart + 100L) {
+                        if (rangeEnd > rangeStart + 80L) {
                             val res = deleteVideoRangeMs(clips, rangeStart, rangeEnd)
                             if (res != null) {
                                 clips = res.toMutableList()
                                 appliedTimelineOps++
+                            } else {
+                                compilerWarnings += "delete_range_ms(${rangeStart}..${rangeEnd}) skipped: no matching span"
                             }
+                        } else {
+                            compilerWarnings += "delete_range_ms(${rangeStart}..${rangeEnd}) skipped: span < 80ms"
                         }
                     }
                     "copy_clip_index" -> {
-                        if (op.clipIndex in clips.indices && clips.size < 40) {
-                            val copyClip = clips[op.clipIndex].copy(id = UUID.randomUUID().toString())
+                        if (op.clipIndex in clips.indices && clips.size < 64) {
+                            val srcClip = clips[op.clipIndex]
+                            val copyClip = srcClip.copy(id = UUID.randomUUID().toString())
+                            if (srcClip.id in pendingReverseIds) pendingReverseIds.add(copyClip.id)
                             clips.add(op.clipIndex + 1, copyClip)
                             appliedTimelineOps++
+                        } else {
+                            compilerWarnings += "copy_clip_index(${op.clipIndex}) skipped: index invalid or clip limit (64) reached"
                         }
                     }
                     "duplicate_clip_index" -> {
-                        if (op.clipIndex in clips.indices && clips.size < 40) {
-                            val dupClip = clips[op.clipIndex].copy(id = UUID.randomUUID().toString())
+                        if (op.clipIndex in clips.indices && clips.size < 64) {
+                            val srcClip = clips[op.clipIndex]
+                            val dupClip = srcClip.copy(id = UUID.randomUUID().toString())
+                            if (srcClip.id in pendingReverseIds) pendingReverseIds.add(dupClip.id)
                             clips.add(dupClip) // Appends duplicate at the end of all clips
                             appliedTimelineOps++
+                        } else {
+                            compilerWarnings += "duplicate_clip_index(${op.clipIndex}) skipped: index invalid or clip limit (64) reached"
                         }
+                    }
+                    "reverse_clip" -> {
+                        val targets = if (op.clipIndex < 0) clips.indices.toList()
+                        else if (op.clipIndex in clips.indices) listOf(op.clipIndex) else emptyList()
+                        var marked = 0
+                        for (idx in targets) {
+                            val c = clips[idx]
+                            if (!c.isPhoto) {
+                                if (!pendingReverseIds.add(c.id)) pendingReverseIds.remove(c.id)
+                                marked++
+                            }
+                        }
+                        if (marked > 0) {
+                            appliedTimelineOps++
+                        } else {
+                            compilerWarnings += "reverse_clip(${op.clipIndex}) skipped: invalid index or photo clip"
+                        }
+                    }
+                    "flip_clip_horizontal" -> {
+                        val targets = if (op.clipIndex < 0) clips.indices.toList()
+                        else if (op.clipIndex in clips.indices) listOf(op.clipIndex) else emptyList()
+                        for (idx in targets) {
+                            val c = clips[idx]
+                            val newFlipX = if (op.hasCameraFlipX) op.cameraFlipX else !c.flipX
+                            clips[idx] = c.copy(flipX = newFlipX)
+                        }
+                        if (targets.isNotEmpty()) appliedTimelineOps++
+                        else compilerWarnings += "flip_clip_horizontal(${op.clipIndex}) skipped: index out of bounds"
+                    }
+                    "flip_clip_vertical" -> {
+                        val targets = if (op.clipIndex < 0) clips.indices.toList()
+                        else if (op.clipIndex in clips.indices) listOf(op.clipIndex) else emptyList()
+                        for (idx in targets) {
+                            val c = clips[idx]
+                            val newFlipY = if (op.hasCameraFlipY) op.cameraFlipY else !c.flipY
+                            clips[idx] = c.copy(flipY = newFlipY)
+                        }
+                        if (targets.isNotEmpty()) appliedTimelineOps++
+                        else compilerWarnings += "flip_clip_vertical(${op.clipIndex}) skipped: index out of bounds"
                     }
                     "set_clip_order", "reorder_clips" -> {
                         if (op.order.isNotEmpty() && clips.size > 1) {
@@ -951,7 +1030,9 @@ object MakeEffectsCompiler {
             addedSfxCount = addedSfxCount,
             appliedAudioOps = appliedAudioOps,
             appliedCanvasOps = appliedCanvasOps,
-            effectiveTotalDurationMs = computeEffectiveDurationMs(next, safeTotal)
+            effectiveTotalDurationMs = computeEffectiveDurationMs(next, safeTotal),
+            warnings = compilerWarnings,
+            pendingReverseClipIds = pendingReverseIds.toList()
         )
     }
 
@@ -1206,6 +1287,43 @@ object MakeEffectsCompiler {
                         applied++
                     }
                 }
+                "clamp_audio_to_video" -> {
+                    val videoEndMs = videoClips.sumOf { it.visibleDurationMs() }.coerceAtLeast(100L)
+                    val targetIds = if (op.trackId.isNotBlank() || op.clipIndex >= 0) {
+                        findTargetIndices(op).map { audioClips[it].id }.toSet()
+                    } else {
+                        audioClips.map { it.id }.toSet()
+                    }
+                    val clampedList = mutableListOf<AudioClipItem>()
+                    var changed = false
+                    for (ac in audioClips) {
+                        if (ac.id !in targetIds) {
+                            clampedList += ac
+                            continue
+                        }
+                        if (ac.startMs >= videoEndMs - 40L) {
+                            changed = true
+                            continue
+                        }
+                        val curEnd = ac.endMs()
+                        if (curEnd > videoEndMs) {
+                            val curEff = ac.effectiveDurationMs().coerceAtLeast(80L)
+                            val desiredEff = (videoEndMs - ac.startMs).coerceAtLeast(80L)
+                            val frac = (desiredEff.toDouble() / curEff.toDouble()).coerceIn(0.002, 1.0)
+                            val newEndR = (ac.trimStartRatio.toDouble() + (ac.trimEndRatio - ac.trimStartRatio).toDouble() * frac)
+                                .toFloat()
+                                .coerceIn((ac.trimStartRatio + 0.001f).coerceAtMost(1f), 1f)
+                            clampedList += ac.copy(trimEndRatio = newEndR)
+                            changed = true
+                        } else {
+                            clampedList += ac
+                        }
+                    }
+                    if (changed) {
+                        audioClips = clampedList
+                        applied++
+                    }
+                }
                 "sync_video_to_audio_duration" -> {
                     val targetAudioDur = if (op.trackId.isNotBlank()) {
                         audioClips.firstOrNull { it.id == op.trackId }?.endMs() ?: 0L
@@ -1256,16 +1374,20 @@ object MakeEffectsCompiler {
 
     private fun splitVideoListAtTime(
         clips: List<VideoClipItem>,
-        splitGlobalMs: Long
+        splitGlobalMs: Long,
+        pendingReverseIds: MutableSet<String>? = null
     ): List<VideoClipItem>? {
         var cursorMs = 0L
+        val minSegMs = 90L
         for (idx in clips.indices) {
             val clip = clips[idx]
             val visDur = clip.visibleDurationMs()
             val endMs = cursorMs + visDur
-            if (splitGlobalMs > cursorMs + 260L && splitGlobalMs < endMs - 260L) {
-                val frac = ((splitGlobalMs - cursorMs).toFloat() / visDur.toFloat()).coerceIn(0.05f, 0.95f)
-                val splitRatio = clip.trimStartRatio + (clip.trimEndRatio - clip.trimStartRatio) * frac
+            if (splitGlobalMs >= cursorMs + minSegMs && splitGlobalMs <= endMs - minSegMs) {
+                val frac = ((splitGlobalMs - cursorMs).toDouble() / visDur.toDouble()).coerceIn(0.001, 0.999)
+                val span = (clip.trimEndRatio.toDouble() - clip.trimStartRatio.toDouble()).coerceAtLeast(0.0005)
+                val splitRatio = (clip.trimStartRatio.toDouble() + span * frac).toFloat()
+                    .coerceIn(clip.trimStartRatio + 0.0002f, clip.trimEndRatio - 0.0002f)
                 val left = clip.copy(trimEndRatio = splitRatio, sourceMaxRatio = splitRatio)
                 val right = clip.copy(
                     id = UUID.randomUUID().toString(),
@@ -1273,6 +1395,9 @@ object MakeEffectsCompiler {
                     trimStartRatio = splitRatio,
                     sourceMinRatio = splitRatio
                 )
+                if (pendingReverseIds != null && clip.id in pendingReverseIds) {
+                    pendingReverseIds.add(right.id)
+                }
                 return clips.take(idx) + listOf(left, right) + clips.drop(idx + 1)
             }
             cursorMs = endMs

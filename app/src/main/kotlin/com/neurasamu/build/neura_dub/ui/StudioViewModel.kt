@@ -2043,10 +2043,12 @@ class StudioViewModel @Inject constructor(
         updateEdit { it.copy(videoClips = updatedClips) }
         val latest = _activeProject.value
         if (latest != null) {
-            _activeProject.value = latest.copy(durationMs = newTotalDur)
+            val synced = latest.copy(durationMs = newTotalDur)
+            _activeProject.value = synced
             if (_currentTimeMs.value > newTotalDur) {
                 _currentTimeMs.value = newTotalDur
             }
+            scheduleAudioCacheRebuild(synced)
         }
     }
 
@@ -2994,12 +2996,15 @@ class StudioViewModel @Inject constructor(
             val audioDurAfter = summary.updatedSnapshot.audioClips.maxOfOrNull { it.endMs() } ?: 0L
             val newDur = maxOf(videoDurAfter, audioDurAfter, if (videoDurAfter > 0L) 100L else latestProject.durationMs)
 
-            // Phase 3: Execute on-device Reverse Clip if AI requested reverse:true or timeline_op reverse_clip
+            // Phase 3: Execute on-device Reverse Clip using exact IDs tracked sequentially during timeline_ops
             val reverseIndices = buildSet {
                 if (spec.reverse) {
                     summary.updatedSnapshot.videoClips.indices.forEach { add(it) }
                 }
-                spec.timelineOps.filter { it.op == "reverse_clip" }.forEach { add(it.clipIndex) }
+                val idSet = summary.pendingReverseClipIds.toSet()
+                summary.updatedSnapshot.videoClips.forEachIndexed { idx, clip ->
+                    if (clip.id in idSet) add(idx)
+                }
             }
             var finalSnapAfterReverse = summary.updatedSnapshot
             if (reverseIndices.isNotEmpty() && finalSnapAfterReverse.videoClips.isNotEmpty()) {
@@ -3057,7 +3062,7 @@ class StudioViewModel @Inject constructor(
 
             var finalProjectAfterBake = updatedProject
             var bakeSummaryTag: String? = null
-            val runtimeWarnings = ok.warnings.toMutableList()
+            val runtimeWarnings = (ok.warnings + summary.warnings).toMutableList()
 
             val bakeSpec = spec.bakeAndReload
             if (bakeSpec.enabled) {

@@ -115,11 +115,18 @@ object ReverseClipEngine {
             }
             val startUs = (formatDurUs * trimStart).toLong().coerceIn(0L, formatDurUs)
             val endUs = (formatDurUs * trimEnd).toLong().coerceIn(startUs + 100_000L, formatDurUs)
-            val segDurMs = ((endUs - startUs) / 1000L).coerceAtLeast(150L)
+            val expectedSegDurMs = ((trimEnd - trimStart).toDouble() * clip.durationMs.toDouble())
+                .toLong().coerceAtLeast(100L)
+            val formatSegDurMs = ((endUs - startUs) / 1000L).coerceAtLeast(100L)
+            val segDurMs = if (kotlin.math.abs(formatSegDurMs - expectedSegDurMs) <= 120L) {
+                expectedSegDurMs
+            } else {
+                formatSegDurMs
+            }
 
             val scale = (MAX_LONG_EDGE.toFloat() / max(effW, effH).coerceAtLeast(1)).coerceAtMost(1f)
-            val encW = (((effW * scale).roundToInt() + 8) / 16 * 16).coerceAtLeast(160)
-            val encH = (((effH * scale).roundToInt() + 8) / 16 * 16).coerceAtLeast(160)
+            val encW = (((effW * scale).roundToInt() / 2) * 2).coerceAtLeast(160)
+            val encH = (((effH * scale).roundToInt() / 2) * 2).coerceAtLeast(160)
 
             // Fast cache hit
             if (outFile.exists() && outFile.length() > 4096L) {

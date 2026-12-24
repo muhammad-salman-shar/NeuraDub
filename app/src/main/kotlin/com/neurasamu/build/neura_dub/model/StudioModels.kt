@@ -112,9 +112,9 @@ data class VideoClipItem(
     }
 
     fun visibleDurationMs(): Long {
-        val span = (trimEndRatio - trimStartRatio).coerceIn(0.005f, 1f)
+        val span = (trimEndRatio - trimStartRatio).coerceIn(0.0005f, 1f)
         val spd = speed.coerceIn(0.1f, 4.0f)
-        return ((durationMs.toDouble() * span.toDouble()) / spd.toDouble()).roundToLong().coerceAtLeast(100L)
+        return ((durationMs.toDouble() * span.toDouble()) / spd.toDouble()).roundToLong().coerceAtLeast(80L)
     }
 
     fun playbackSourceString(): String? {

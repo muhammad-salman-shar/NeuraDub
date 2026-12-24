@@ -652,7 +652,19 @@ fun StudioVideoSurfacePlayer(
                         mp.seekTo(targetLocalMs)
                     }
                 }
-                if (!mp.isPlaying) mp.start()
+                val initSpd = latestClipSpeed.coerceIn(0.1f, 4.0f)
+                if (initSpd >= 0.5f && abs(initSpd - 1.0f) > 0.02f) {
+                    try {
+                        val p = mp.playbackParams
+                        p.speed = initSpd
+                        mp.playbackParams = p
+                    } catch (_: Exception) {}
+                }
+                if (initSpd >= 0.5f) {
+                    if (!mp.isPlaying) mp.start()
+                } else {
+                    if (mp.isPlaying) mp.pause()
+                }
             } else {
                 if (mp.isPlaying) mp.pause()
                 // Exact-frame settle on Pause so Preview Frame === Timeline Playhead!
@@ -675,7 +687,11 @@ fun StudioVideoSurfacePlayer(
         var emaRafMs = 16.6f
         var lastPerfReportMs = 0L
         var lastHardCorrectMs = 0L
-        var lastRateApplied = latestClipSpeed
+        var lastRateApplied = -1f
+        var playbackParamsUnsupported = false
+        var lastStepSeekWallMs = 0L
+        var prevAudioClockMs = -1L
+        var curveIntegratedLocalMs = -1.0
         var consecutiveHighDriftFrames = 0
 
         while (isActive && latestIsPlaying && isPrepared) {
@@ -697,13 +713,33 @@ fun StudioVideoSurfacePlayer(
                     val audioClockGlobalMs = masterAudioEngine.currentClockTimeMs()
                     latestOnFrameTime(audioClockGlobalMs)
 
-                    // 2. Compute expected video local position from Master Audio Clock
+                    // 2. Compute expected video local position (supports constant slow-mo AND Speed Curves)
                     val offsetInClipGlobalMs = (audioClockGlobalMs - latestClipStartMs).coerceAtLeast(0L)
-                    val expectedLocalMs = (latestTrimStartMs + (offsetInClipGlobalMs * latestClipSpeed).toLong())
-                        .toInt()
-                        .coerceIn(latestTrimStartMs, latestTrimEndMs)
+                    val planNow = latestEditState.activeEffectsPlan
+                    val hasSpeedCurve = (planNow?.speedRamps?.size ?: 0) >= 2
+                    val curveMul = if (hasSpeedCurve) {
+                        EffectsMotionEngine.evaluateSpeedCurveMultiplier(planNow, audioClockGlobalMs)
+                    } else 1.0f
+                    val desiredSpeed = (latestClipSpeed * curveMul).coerceIn(0.1f, 4.0f)
 
-                    if (expectedLocalMs >= latestTrimEndMs - 25) {
+                    val expectedLocalMs = if (hasSpeedCurve) {
+                        if (prevAudioClockMs < 0L || curveIntegratedLocalMs < 0.0 || kotlin.math.abs(audioClockGlobalMs - prevAudioClockMs) > 350L) {
+                            curveIntegratedLocalMs = latestTrimStartMs.toDouble() + (offsetInClipGlobalMs.toDouble() * latestClipSpeed.toDouble())
+                        } else {
+                            val dtClock = (audioClockGlobalMs - prevAudioClockMs).coerceIn(0L, 120L)
+                            curveIntegratedLocalMs += dtClock.toDouble() * desiredSpeed.toDouble()
+                        }
+                        prevAudioClockMs = audioClockGlobalMs
+                        curveIntegratedLocalMs.toInt().coerceIn(latestTrimStartMs, latestTrimEndMs)
+                    } else {
+                        prevAudioClockMs = audioClockGlobalMs
+                        (latestTrimStartMs + (offsetInClipGlobalMs * latestClipSpeed).toLong())
+                            .toInt()
+                            .coerceIn(latestTrimStartMs, latestTrimEndMs)
+                    }
+
+                    val clipVisEndGlobalMs = latestClipStartMs + latestActiveClip.visibleDurationMs()
+                    if (expectedLocalMs >= latestTrimEndMs - 20 || audioClockGlobalMs >= clipVisEndGlobalMs - 16L) {
                         if (latestSafeIndex < latestClips.lastIndex) {
                             latestOnAdvance(latestSafeIndex + 1)
                         } else {
@@ -717,45 +753,59 @@ fun StudioVideoSurfacePlayer(
                     val driftMs = (actualVideoLocalMs - expectedLocalMs).toLong()
                     val nowMs = nowNanos / 1_000_000L
 
-                    // Ensure MediaPlayer never stalls paused mid-playback (e.g. after keyframe/seek transition)
-                    if (!mp.isPlaying) {
-                        try { mp.start() } catch (_: Exception) {}
-                    }
-                    // 3. Tightened Master-Clock drift correction (~110ms w/ 2-frame hysteresis, fast sync seek only!)
-                    val outsideClipRange = actualVideoLocalMs < (latestTrimStartMs - 90) || actualVideoLocalMs > (latestTrimEndMs + 90)
-                    if (abs(driftMs) > 110L) {
-                        consecutiveHighDriftFrames++
-                    } else {
-                        consecutiveHighDriftFrames = 0
-                    }
-                    val needsHardResync = (outsideClipRange && (nowMs - lastHardCorrectMs > 300L)) ||
-                        (offsetInClipGlobalMs > 350L &&
-                            (abs(driftMs) > 220L || (consecutiveHighDriftFrames >= 2 && abs(driftMs) > 110L)) &&
-                            (nowMs - lastHardCorrectMs > 900L))
-                    if (needsHardResync) {
-                        lastHardCorrectMs = nowMs
-                        consecutiveHighDriftFrames = 0
-                        playbackController.seekLocalMsCoalesced(expectedLocalMs, forceImmediate = false)
-                    } else {
-                        val curveMul = EffectsMotionEngine.evaluateSpeedCurveMultiplier(
-                            latestEditState.activeEffectsPlan,
-                            audioClockGlobalMs
-                        )
-                        val desiredSpeed = (latestClipSpeed * curveMul).coerceIn(0.25f, 3.0f)
-                        val targetRate = when {
-                            driftMs > SyncEngineConstants.DRIFT_NUDGE_THRESHOLD_MS ->
-                                (desiredSpeed * (1f - SyncEngineConstants.DRIFT_NUDGE_RATE_DELTA)).coerceIn(0.25f, 3.0f)
-                            driftMs < -SyncEngineConstants.DRIFT_NUDGE_THRESHOLD_MS ->
-                                (desiredSpeed * (1f + SyncEngineConstants.DRIFT_NUDGE_RATE_DELTA)).coerceIn(0.25f, 3.0f)
-                            else -> desiredSpeed
+                    // Software exact-frame stepping for extreme slow-mo (<0.5x) or devices rejecting playbackParams
+                    val useStepSlowMo = desiredSpeed < 0.5f || (playbackParamsUnsupported && kotlin.math.abs(desiredSpeed - 1.0f) > 0.08f)
+                    if (useStepSlowMo) {
+                        if (mp.isPlaying) {
+                            try { mp.pause() } catch (_: Exception) {}
                         }
-                        if (abs(targetRate - lastRateApplied) > 0.035f) {
-                            lastRateApplied = targetRate
+                        if (nowMs - lastStepSeekWallMs >= 33L && kotlin.math.abs(actualVideoLocalMs - expectedLocalMs) >= 12) {
+                            lastStepSeekWallMs = nowMs
                             try {
-                                val params = mp.playbackParams
-                                params.speed = targetRate
-                                mp.playbackParams = params
-                            } catch (_: Exception) {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                    mp.seekTo(expectedLocalMs.toLong(), MediaPlayer.SEEK_CLOSEST)
+                                } else {
+                                    mp.seekTo(expectedLocalMs)
+                                }
+                            } catch (_: Exception) {}
+                        }
+                    } else {
+                        // Hardware MediaPlayer playback (0.5x..4.0x)
+                        if (!mp.isPlaying) {
+                            try { mp.start() } catch (_: Exception) {}
+                        }
+                        val outsideClipRange = actualVideoLocalMs < (latestTrimStartMs - 90) || actualVideoLocalMs > (latestTrimEndMs + 90)
+                        if (abs(driftMs) > 110L) {
+                            consecutiveHighDriftFrames++
+                        } else {
+                            consecutiveHighDriftFrames = 0
+                        }
+                        val needsHardResync = (outsideClipRange && (nowMs - lastHardCorrectMs > 300L)) ||
+                            (offsetInClipGlobalMs > 350L &&
+                                (abs(driftMs) > 220L || (consecutiveHighDriftFrames >= 2 && abs(driftMs) > 110L)) &&
+                                (nowMs - lastHardCorrectMs > 900L))
+                        if (needsHardResync) {
+                            lastHardCorrectMs = nowMs
+                            consecutiveHighDriftFrames = 0
+                            playbackController.seekLocalMsCoalesced(expectedLocalMs, forceImmediate = false)
+                        } else {
+                            val hwDesired = desiredSpeed.coerceIn(0.5f, 3.0f)
+                            val targetRate = when {
+                                driftMs > SyncEngineConstants.DRIFT_NUDGE_THRESHOLD_MS ->
+                                    (hwDesired * (1f - SyncEngineConstants.DRIFT_NUDGE_RATE_DELTA)).coerceIn(0.5f, 3.0f)
+                                driftMs < -SyncEngineConstants.DRIFT_NUDGE_THRESHOLD_MS ->
+                                    (hwDesired * (1f + SyncEngineConstants.DRIFT_NUDGE_RATE_DELTA)).coerceIn(0.5f, 3.0f)
+                                else -> hwDesired
+                            }
+                            if (lastRateApplied < 0f || abs(targetRate - lastRateApplied) > 0.025f) {
+                                try {
+                                    val params = mp.playbackParams
+                                    params.speed = targetRate
+                                    mp.playbackParams = params
+                                    lastRateApplied = targetRate
+                                } catch (_: Exception) {
+                                    playbackParamsUnsupported = true
+                                }
                             }
                         }
                     }
