@@ -468,6 +468,7 @@ enum class VideoTool(val title: String, val subtitle: String) {
     REVERSE("Reverse", "Play selected clip backwards"),
     STABILIZE("Stabilize", "2-pass camera shake stabilizer"),
     SPLIT("Split", "Cut clip at playhead"),
+    SCREENSHOT("Screenshot", "Capture frame as photo clip"),
     COPY("Copy", "Insert copy right after clip"),
     DUPLICATE("Duplicate", "Append copy at timeline end"),
     DELETE("Delete", "Remove selected clip")

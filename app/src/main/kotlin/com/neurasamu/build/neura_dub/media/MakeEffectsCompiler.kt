@@ -46,7 +46,8 @@ object MakeEffectsCompiler {
         totalDurationMs: Long,
         collageImagePaths: Map<String, String> = emptyMap(),
         cutoutImagePaths: Map<String, String> = emptyMap(),
-        sfxWavPaths: Map<String, String> = emptyMap()
+        sfxWavPaths: Map<String, String> = emptyMap(),
+        timelineMediaPaths: Map<Int, String> = emptyMap()
     ): EffectsCompileSummary {
         var next = current
         val compilerWarnings = mutableListOf<String>()
@@ -170,7 +171,7 @@ object MakeEffectsCompiler {
         }
         if (spec.timelineOps.isNotEmpty() && next.videoClips.isNotEmpty()) {
             var clips = next.videoClips.toMutableList()
-            for (op in spec.timelineOps) {
+            spec.timelineOps.forEachIndexed { opIdx, op ->
                 when (op.op) {
                     "reset_timeline" -> {
                         if (clips.isNotEmpty()) {
@@ -339,6 +340,60 @@ object MakeEffectsCompiler {
                         }
                         if (targets.isNotEmpty()) appliedTimelineOps++
                         else compilerWarnings += "flip_clip_vertical(${op.clipIndex}) skipped: index out of bounds"
+                    }
+                    "add_blank_clip" -> {
+                        val path = timelineMediaPaths[opIdx]
+                        if (!path.isNullOrBlank() && clips.size < 64) {
+                            val hex = String.format(java.util.Locale.US, "#%06X", op.chromaColorHex and 0xFFFFFFL)
+                            val blankClip = VideoClipItem(
+                                id = UUID.randomUUID().toString(),
+                                uriString = android.net.Uri.fromFile(java.io.File(path)).toString(),
+                                label = "Blank $hex",
+                                durationMs = op.durationMs.coerceIn(100L, 600_000L),
+                                width = 1080,
+                                height = 1920,
+                                isPhoto = true
+                            )
+                            val insertIdx = if (op.clipIndex in 0..clips.size) op.clipIndex else clips.size
+                            clips.add(insertIdx, blankClip)
+                            appliedTimelineOps++
+                        } else {
+                            compilerWarnings += "add_blank_clip skipped: failed to generate color clip or clip limit reached"
+                        }
+                    }
+                    "screenshot_at_ms" -> {
+                        val path = timelineMediaPaths[opIdx]
+                        if (!path.isNullOrBlank() && clips.size < 64) {
+                            val shotClip = VideoClipItem(
+                                id = UUID.randomUUID().toString(),
+                                uriString = android.net.Uri.fromFile(java.io.File(path)).toString(),
+                                label = "Screenshot ${op.atMs}ms",
+                                durationMs = op.durationMs.coerceIn(100L, 600_000L),
+                                width = clips.firstOrNull()?.width?.coerceAtLeast(1) ?: 1080,
+                                height = clips.firstOrNull()?.height?.coerceAtLeast(1) ?: 1920,
+                                isPhoto = true
+                            )
+                            val splitRes = splitVideoListAtTime(clips, op.atMs, pendingReverseIds)
+                            if (splitRes != null) {
+                                var cur = 0L
+                                var insertAt = splitRes.size
+                                for (i in splitRes.indices) {
+                                    cur += splitRes[i].visibleDurationMs()
+                                    if (kotlin.math.abs(cur - op.atMs) <= 120L) {
+                                        insertAt = i + 1
+                                        break
+                                    }
+                                }
+                                clips = splitRes.toMutableList()
+                                clips.add(insertAt.coerceIn(0, clips.size), shotClip)
+                            } else {
+                                val insertIdx = if (op.clipIndex in 0..clips.size) op.clipIndex else clips.size
+                                clips.add(insertIdx, shotClip)
+                            }
+                            appliedTimelineOps++
+                        } else {
+                            compilerWarnings += "screenshot_at_ms(${op.atMs}) skipped: frame capture failed"
+                        }
                     }
                     "set_clip_order", "reorder_clips" -> {
                         if (op.order.isNotEmpty() && clips.size > 1) {

@@ -78,6 +78,11 @@ import com.neurasamu.build.neura_dub.ui.theme.StudioSurfaceElevated
 import com.neurasamu.build.neura_dub.ui.theme.TextMuted
 import com.neurasamu.build.neura_dub.ui.theme.TextPrimary
 import com.neurasamu.build.neura_dub.ui.theme.TextSecondary
+import androidx.compose.runtime.rememberCoroutineScope
+import com.neurasamu.build.neura_dub.media.BlankColorClipGenerator
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 
@@ -103,6 +108,11 @@ fun InAppMediaPickerWindow(
     val context = LocalContext.current
     var previewItem by remember { mutableStateOf<DeviceMediaItem?>(null) }
     var gridColumns by remember { mutableIntStateOf(3) }
+    val pickerScope = rememberCoroutineScope()
+    var showBlankCreator by remember { mutableStateOf(false) }
+    var selectedBlankColor by remember { mutableStateOf(0xFF000000L) }
+    var selectedBlankLabel by remember { mutableStateOf("Black") }
+    var selectedBlankDurMs by remember { mutableStateOf(2_000L) }
 
     // System Back button returns to main UI (or closes fullscreen preview) instead of closing app!
     BackHandler(enabled = true) {
@@ -241,6 +251,28 @@ fun InAppMediaPickerWindow(
                         }
                     }
 
+                    if (isVideoMode && !videosOnly) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (showBlankCreator) StudioCyan else StudioSurfaceElevated)
+                                .border(
+                                    1.dp,
+                                    if (showBlankCreator) StudioCyan else StudioCyan.copy(alpha = 0.55f),
+                                    RoundedCornerShape(10.dp)
+                                )
+                                .clickable { showBlankCreator = !showBlankCreator }
+                                .padding(horizontal = 10.dp, vertical = 7.dp)
+                        ) {
+                            Text(
+                                text = if (showBlankCreator) "Close" else "+ Blank",
+                                color = if (showBlankCreator) StudioBg else StudioCyan,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+                    }
+
                     if (showRecordVoiceButton) {
                         Row(
                             modifier = Modifier
@@ -299,6 +331,123 @@ fun InAppMediaPickerWindow(
                                     fontWeight = FontWeight.ExtraBold
                                 )
                             }
+                        }
+                    }
+                }
+
+                if (isVideoMode && !videosOnly && showBlankCreator) {
+                    val blankSwatches = remember {
+                        listOf(
+                            0xFF000000L to "Black",
+                            0xFFFFFFFFL to "White",
+                            0xFF00FF00L to "Green",
+                            0xFF0000FFL to "Blue",
+                            0xFF0F172AL to "Midnight",
+                            0xFFEF4444L to "Crimson",
+                            0xFF06B6D4L to "Cyan",
+                            0xFFF59E0BL to "Gold",
+                            0xFF7C3AEDL to "Violet",
+                            0xFFEC4899L to "Pink"
+                        )
+                    }
+                    val blankDurs = remember { listOf(1_000L to "1s", 2_000L to "2s", 3_000L to "3s", 5_000L to "5s") }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(StudioSurfaceElevated)
+                            .border(1.dp, StudioCyan.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Blank Color Clip ($selectedBlankLabel)",
+                                color = TextPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                blankDurs.forEach { (dMs, dLbl) ->
+                                    val sel = selectedBlankDurMs == dMs
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(if (sel) StudioCyan else StudioBg)
+                                            .clickable { selectedBlankDurMs = dMs }
+                                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                                    ) {
+                                        Text(
+                                            text = dLbl,
+                                            color = if (sel) StudioBg else TextSecondary,
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            blankSwatches.forEach { (hex, name) ->
+                                val isSel = selectedBlankColor == hex
+                                Box(
+                                    modifier = Modifier
+                                        .size(26.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(hex))
+                                        .border(
+                                            width = if (isSel) 2.5.dp else 1.dp,
+                                            color = if (isSel) StudioCyan else Color(0x88FFFFFF),
+                                            shape = CircleShape
+                                        )
+                                        .clickable {
+                                            selectedBlankColor = hex
+                                            selectedBlankLabel = name
+                                        }
+                                )
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(StudioCyan)
+                                .clickable {
+                                    val cHex = selectedBlankColor
+                                    val cLbl = "Blank $selectedBlankLabel"
+                                    val cDur = selectedBlankDurMs
+                                    pickerScope.launch {
+                                        val blankItem = withContext(Dispatchers.IO) {
+                                            BlankColorClipGenerator.createBlankMediaItem(
+                                                context = context,
+                                                colorArgb = cHex,
+                                                label = cLbl,
+                                                durationMs = cDur
+                                            )
+                                        }
+                                        showBlankCreator = false
+                                        onMediaSelected(blankItem)
+                                    }
+                                }
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Add Blank Clip (${selectedBlankDurMs / 1000L}s)",
+                                color = StudioBg,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
                         }
                     }
                 }

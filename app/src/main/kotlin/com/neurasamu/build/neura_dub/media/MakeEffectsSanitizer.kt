@@ -80,7 +80,8 @@ object MakeEffectsSanitizer {
         "delete_clip_index", "delete_range_ms", "copy_clip_index", "duplicate_clip_index",
         "reorder_clips", "set_clip_order", "set_clip_speed", "reverse_clip",
         "set_clip_transition", "apply_all_transitions", "set_clip_volume", "set_clip_chroma_key",
-        "set_clip_camera", "flip_clip_horizontal", "flip_clip_vertical"
+        "set_clip_camera", "flip_clip_horizontal", "flip_clip_vertical",
+        "add_blank_clip", "screenshot_at_ms"
     )
 
     private val VALID_AUDIO_OPS = setOf(
@@ -369,11 +370,13 @@ object MakeEffectsSanitizer {
                 ?.mapNotNull { (it as? JsonPrimitive)?.content?.toIntOrNull() }
                 ?.filter { it in 0..64 }
                 .orEmpty()
-            val ckColorHex = parseColorHex(o.strAny("color", "color_hex", "colorHex", "key_color")) ?: 0xFF00FF00L
+            val defaultOpColor = if (resolvedOp == "add_blank_clip") 0xFF000000L else 0xFF00FF00L
+            val ckColorHex = parseColorHex(o.strAny("color", "color_hex", "colorHex", "key_color")) ?: defaultOpColor
             fun normCk01(raw: Float): Float = if (raw > 1.5f) (raw / 100f).coerceIn(0f, 1f) else raw.coerceIn(0f, 1f)
             timelineOps += EffectsTimelineOp(
                 op = resolvedOp,
-                clipIndex = (o.intAny("clip_index", "clipIndex", "index", "from_index") ?: 0).coerceIn(-1, 64),
+                clipIndex = (o.intAny("clip_index", "clipIndex", "index", "from_index", "insert_index")
+                    ?: if (resolvedOp == "add_blank_clip") -1 else 0).coerceIn(-1, 64),
                 toIndex = (o.intAny("to_index", "toIndex", "target_index") ?: 0).coerceIn(0, 64),
                 order = orderList,
                 durationMs = durOpMs,
@@ -1573,6 +1576,8 @@ object MakeEffectsSanitizer {
             raw in setOf("camera", "set_camera", "clip_camera", "camera_transform", "set_clip_transform") -> "set_clip_camera"
             raw in setOf("flip_clip", "mirror_clip", "flip_horizontal", "flip_h", "flip_clip_h", "mirror_horizontal", "mirror_x") -> "flip_clip_horizontal"
             raw in setOf("flip_vertical", "flip_v", "flip_clip_v", "mirror_vertical", "mirror_y") -> "flip_clip_vertical"
+            raw in setOf("blank_clip", "add_color_clip", "color_clip", "add_solid_clip", "solid_clip", "insert_blank_clip", "add_black_clip") -> "add_blank_clip"
+            raw in setOf("screenshot", "capture_screenshot", "freeze_clip", "capture_frame", "insert_screenshot", "screenshot_clip") -> "screenshot_at_ms"
             raw in setOf("speed", "clip_speed", "set_speed") -> "set_clip_speed"
             raw in setOf("reverse", "reverse_video", "invert_clip", "play_backwards") -> "reverse_clip"
             raw in setOf("transition", "clip_transition", "set_transition") -> "set_clip_transition"

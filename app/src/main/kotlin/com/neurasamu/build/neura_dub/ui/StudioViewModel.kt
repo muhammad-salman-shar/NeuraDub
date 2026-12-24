@@ -2177,6 +2177,7 @@ class StudioViewModel @Inject constructor(
     fun selectVideoTool(tool: VideoTool) {
         when (tool) {
             VideoTool.SPLIT -> splitVideoClipAtPlayhead()
+            VideoTool.SCREENSHOT -> capturePlayheadScreenshotClip()
             VideoTool.COPY -> copySelectedVideoClip()
             VideoTool.DUPLICATE -> duplicateSelectedVideoClip()
             VideoTool.DELETE -> deleteSelectedVideoClip()
@@ -2188,6 +2189,76 @@ class StudioViewModel @Inject constructor(
                 _activeAudioTool.value = null
                 _dockLevel.value = DockLevel.TOOL_DETAIL
             }
+        }
+    }
+
+    fun capturePlayheadScreenshotClip() {
+        val proj = _activeProject.value ?: return
+        val clips = proj.effectiveVideoClips()
+        if (clips.isEmpty()) return
+        val playheadMs = _currentTimeMs.value.coerceAtLeast(0L)
+        showBanner("Capturing frame...")
+        viewModelScope.launch {
+            val captured = withContext(Dispatchers.IO) {
+                com.neurasamu.build.neura_dub.media.BlankColorClipGenerator.captureFrameFromTimeline(
+                    context = appContext,
+                    clips = clips,
+                    globalTimeMs = playheadMs
+                )
+            }
+            if (captured == null) {
+                showBanner("Could not capture frame at playhead")
+                return@launch
+            }
+            val latest = _activeProject.value ?: return@launch
+            val curClips = latest.effectiveVideoClips().toMutableList()
+            val shotClip = VideoClipItem(
+                id = UUID.randomUUID().toString(),
+                uriString = Uri.fromFile(File(captured.filePath)).toString(),
+                label = "Screenshot",
+                durationMs = 2_000L,
+                width = captured.width,
+                height = captured.height,
+                isPhoto = true
+            )
+            var cursorMs = 0L
+            var inserted = false
+            for (i in curClips.indices) {
+                val c = curClips[i]
+                val vis = c.visibleDurationMs().coerceAtLeast(80L)
+                val endMs = cursorMs + vis
+                if (playheadMs >= cursorMs + 120L && playheadMs <= endMs - 120L) {
+                    val frac = ((playheadMs - cursorMs).toDouble() / vis.toDouble()).coerceIn(0.001, 0.999)
+                    val span = (c.trimEndRatio.toDouble() - c.trimStartRatio.toDouble()).coerceAtLeast(0.0005)
+                    val splitR = (c.trimStartRatio.toDouble() + span * frac).toFloat()
+                        .coerceIn(c.trimStartRatio + 0.0002f, c.trimEndRatio - 0.0002f)
+                    val left = c.copy(trimEndRatio = splitR, sourceMaxRatio = splitR)
+                    val right = c.copy(
+                        id = UUID.randomUUID().toString(),
+                        label = "${c.label} (Cut)",
+                        trimStartRatio = splitR,
+                        sourceMinRatio = splitR
+                    )
+                    curClips[i] = left
+                    curClips.add(i + 1, shotClip)
+                    curClips.add(i + 2, right)
+                    inserted = true
+                    break
+                } else if (playheadMs <= endMs) {
+                    curClips.add((i + 1).coerceAtMost(curClips.size), shotClip)
+                    inserted = true
+                    break
+                }
+                cursorMs = endMs
+            }
+            if (!inserted) curClips.add(shotClip)
+
+            val newTotalDur = curClips.sumOf { it.visibleDurationMs() }.coerceAtLeast(1_000L)
+            updateEdit { it.copy(videoClips = curClips) }
+            _selectedVideoClipId.value = shotClip.id
+            _isVideoClipSelected.value = true
+            _activeProject.value = _activeProject.value?.copy(durationMs = newTotalDur)
+            showBanner("Screenshot freeze-frame added (2.0s)")
         }
     }
 
@@ -2978,6 +3049,30 @@ class StudioViewModel @Inject constructor(
                 preMakeEffectsSnapshot = latestProject.editState
             }
             val oldSnap = latestProject.editState
+            val timelineMediaPaths = mutableMapOf<Int, String>()
+            if (spec.timelineOps.any { it.op == "add_blank_clip" || it.op == "screenshot_at_ms" }) {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    spec.timelineOps.forEachIndexed { opIdx, op ->
+                        when (op.op) {
+                            "add_blank_clip" -> {
+                                val f = com.neurasamu.build.neura_dub.media.BlankColorClipGenerator.generateBlankColorPng(
+                                    context = appContext,
+                                    colorArgb = op.chromaColorHex
+                                )
+                                if (f.exists()) timelineMediaPaths[opIdx] = f.absolutePath
+                            }
+                            "screenshot_at_ms" -> {
+                                val cap = com.neurasamu.build.neura_dub.media.BlankColorClipGenerator.captureFrameFromTimeline(
+                                    context = appContext,
+                                    clips = oldSnap.videoClips,
+                                    globalTimeMs = op.atMs
+                                )
+                                if (cap != null) timelineMediaPaths[opIdx] = cap.filePath
+                            }
+                        }
+                    }
+                }
+            }
             val summary = MakeEffectsCompiler.compile(
                 current = oldSnap,
                 spec = spec,
@@ -2986,7 +3081,8 @@ class StudioViewModel @Inject constructor(
                 totalDurationMs = totalDurMs,
                 collageImagePaths = collagePaths,
                 cutoutImagePaths = cutoutPaths,
-                sfxWavPaths = sfxWavPaths
+                sfxWavPaths = sfxWavPaths,
+                timelineMediaPaths = timelineMediaPaths
             )
 
             _undoStack.value = (_undoStack.value + oldSnap).takeLast(40)
@@ -3346,7 +3442,11 @@ class StudioViewModel @Inject constructor(
         val clips = items.mapIndexed { idx, item ->
             MediaMetadataHelper.takePersistableReadPermission(appContext, item.uri)
             val isPhoto = item.isPhoto
-            val durMs = if (isPhoto) 3_000L else item.durationMs.coerceAtLeast(500L)
+            val durMs = if (isPhoto) {
+                if (item.durationMs in 100L..600_000L) item.durationMs else 3_000L
+            } else {
+                item.durationMs.coerceAtLeast(500L)
+            }
             VideoClipItem(
                 id = UUID.randomUUID().toString(),
                 uriString = item.uri.toString(),
@@ -3403,7 +3503,11 @@ class StudioViewModel @Inject constructor(
         val newClips = items.mapIndexed { idx, item ->
             MediaMetadataHelper.takePersistableReadPermission(appContext, item.uri)
             val isPhoto = item.isPhoto
-            val durMs = if (isPhoto) 3_000L else item.durationMs.coerceAtLeast(500L)
+            val durMs = if (isPhoto) {
+                if (item.durationMs in 100L..600_000L) item.durationMs else 3_000L
+            } else {
+                item.durationMs.coerceAtLeast(500L)
+            }
             VideoClipItem(
                 id = UUID.randomUUID().toString(),
                 uriString = item.uri.toString(),

@@ -3875,6 +3875,7 @@ private fun videoToolIcon(tool: VideoTool): ImageVector = when (tool) {
     VideoTool.STABILIZE -> StudioIcons.StabilizeGimbal
     VideoTool.DURATION -> StudioIcons.SpeedGauge
     VideoTool.SPLIT -> StudioIcons.Scissors
+    VideoTool.SCREENSHOT -> StudioIcons.CameraLens
     VideoTool.COPY -> StudioIcons.Copy
     VideoTool.DUPLICATE -> StudioIcons.Duplicate
     VideoTool.DELETE -> StudioIcons.Trash

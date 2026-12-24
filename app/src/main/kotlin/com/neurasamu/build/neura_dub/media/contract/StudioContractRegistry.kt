@@ -53,7 +53,8 @@ object StudioContractRegistry {
         "copy_clip_index", "duplicate_clip_index", "reorder_clips", "set_clip_order",
         "set_clip_speed", "reverse_clip",
         "set_clip_transition", "apply_all_transitions", "set_clip_volume", "set_clip_chroma_key",
-        "set_clip_camera", "flip_clip_horizontal", "flip_clip_vertical"
+        "set_clip_camera", "flip_clip_horizontal", "flip_clip_vertical",
+        "add_blank_clip", "screenshot_at_ms"
     )
 
     val AUDIO_OPS = listOf(
@@ -122,6 +123,9 @@ object StudioContractRegistry {
   * Applies Stage 1 JSON first, saves a 1-tap `Revert Bake` snapshot, renders timeline (`scope: "full_timeline"` or `"clip_range"` with `start_clip_index`/`end_clip_index`) to persistent internal MP4 (`resolution_height: 1080`, `fps: 60`), reloads it as a single clean clip, optionally clears baked FX (`clear_applied_fx: true`), preserves external audio (`preserve_audio_tracks: true`), and reports `last_bake` in `inspect` for immediate Stage 2 editing.
 - Custom Procedural Clip Transitions (`custom_transitions`, `transitions`, or `set_clip_transition`/`apply_all_transitions` with `custom_transition`): Define any custom transition using `zoom_peak`, `pan_x`, `pan_y`, `rotation_deg`, `tilt_x_deg`, `rotate_y_deg`, `shake_amp`, `motion_blur`, `radial_blur`, `defocus`, `rgb_split`, `glitch`, `flash_alpha`, `flash_color`, `invert_flash`, `light_leak`, `red_light_leak`, `luma_fade`, `bloom`, `ripple`, `easing`, and `cubic_bezier`.
 - Per-Clip Flip & Fast Cuts: `flip_clip_horizontal` / `flip_clip_vertical` work per clip, `split_at_ms` supports down to 100ms cuts with exact millisecond lock, `reverse_clip` + `set_clip_order` run sequentially in one pass, and `clamp_audio_to_video` trims audio cleanly to video end.
+- Blank Color Clips & Playhead Freeze-Frame Screenshots inside `timeline_ops`:
+  * `{ "op": "add_blank_clip", "color": "#000000", "duration_ms": 2000, "clip_index": -1 }` inserts a solid-color photo clip (at `clip_index`, or appends at end when `-1`).
+  * `{ "op": "screenshot_at_ms", "at_ms": 4500, "duration_ms": 2000 }` captures the exact frame at `at_ms` and inserts a crisp freeze-frame photo clip at that timestamp.
 - Unknown top-level JSON keys trigger explicit warnings — use ONLY keys from this contract!
 """.trimIndent()
 }
