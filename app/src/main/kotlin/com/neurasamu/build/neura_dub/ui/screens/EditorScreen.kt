@@ -3869,9 +3869,10 @@ private fun VideoToolDetailPanel(
             }
 
             VideoTool.FILTER -> {
+                val (proxyState, proxyU) = withPipEffectsProxyState(state, selectedPipClipId, onUpdateEdit)
                 VideoFilterBottomScreen(
-                    state = state,
-                    onUpdateEdit = onUpdateEdit,
+                    state = proxyState,
+                    onUpdateEdit = proxyU,
                     onCancel = onCancelToolDetail,
                     onConfirm = onCloseToolDetail
                 )
@@ -4632,29 +4633,44 @@ private fun withPipEffectsProxy(
     selectedPipClipId: String?,
     onUpdateEdit: ((EditSnapshot) -> EditSnapshot) -> Unit
 ): Pair<StudioProject, ((EditSnapshot) -> EditSnapshot) -> Unit> {
-    val pipId = selectedPipClipId ?: return project to onUpdateEdit
-    val pip = project.editState.pipClips.find { it.id == pipId } ?: return project to onUpdateEdit
+    val (proxyState, proxyU) = withPipEffectsProxyState(project.editState, selectedPipClipId, onUpdateEdit)
+    return project.copy(editState = proxyState) to proxyU
+}
+
+private fun withPipEffectsProxyState(
+    state: EditSnapshot,
+    selectedPipClipId: String?,
+    onUpdateEdit: ((EditSnapshot) -> EditSnapshot) -> Unit
+): Pair<EditSnapshot, ((EditSnapshot) -> EditSnapshot) -> Unit> {
+    val pipId = selectedPipClipId ?: return state to onUpdateEdit
+    val pip = state.pipClips.find { it.id == pipId } ?: return state to onUpdateEdit
     val pipPlan = pip.effectsPlan
         ?: com.neurasamu.build.neura_dub.model.CompiledEffectsPlan(schemaVersion = 4, name = "PiP Effects")
-    val proxyProject = project.copy(
-        editState = project.editState.copy(activeEffectsPlan = pipPlan)
+    val proxyState = state.copy(
+        activeEffectsPlan = pipPlan,
+        filterPresetId = pip.filterPresetId
     )
     val proxyOnUpdate: ((EditSnapshot) -> EditSnapshot) -> Unit = { transform ->
         onUpdateEdit { snap ->
             val curPip = snap.pipClips.find { it.id == pipId } ?: return@onUpdateEdit snap
             val curPlan = curPip.effectsPlan
                 ?: com.neurasamu.build.neura_dub.model.CompiledEffectsPlan(schemaVersion = 4, name = "PiP Effects")
-            val proxySnap = snap.copy(activeEffectsPlan = curPlan)
+            val proxySnap = snap.copy(
+                activeEffectsPlan = curPlan,
+                filterPresetId = curPip.filterPresetId
+            )
             val transformed = transform(proxySnap)
             val newPipPlan = transformed.activeEffectsPlan
             snap.copy(
-                activeEffectsPlan = snap.activeEffectsPlan,
                 pipClips = snap.pipClips.map { pc ->
-                    if (pc.id == pipId) pc.copy(effectsPlan = newPipPlan) else pc
+                    if (pc.id == pipId) pc.copy(
+                        effectsPlan = newPipPlan,
+                        filterPresetId = transformed.filterPresetId
+                    ) else pc
                 }
             )
         }
     }
-    return proxyProject to proxyOnUpdate
+    return proxyState to proxyOnUpdate
 }
 
