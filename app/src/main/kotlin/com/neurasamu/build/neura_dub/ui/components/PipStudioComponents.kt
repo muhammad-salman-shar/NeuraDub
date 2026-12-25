@@ -881,58 +881,7 @@ fun PipToolBottomPanel(
                         )
                     }
 
-                    PipSubPanel.CHROMA -> {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            PipChip(if (isPipChromaReticleActive) "⊕ Picking" else "⊕ Pick", isPipChromaReticleActive) {
-                                onTogglePipChromaReticle(!isPipChromaReticleActive)
-                            }
-                            PipChip(if (selectedPip.chromaKeyEnabled) "ON" else "OFF", selectedPip.chromaKeyEnabled) {
-                                updateSelected { it.copy(chromaKeyEnabled = !it.chromaKeyEnabled) }
-                            }
-                            listOf(
-                                "Green" to 0xFF00FF00L,
-                                "Studio G" to 0xFF00B140L,
-                                "Blue" to 0xFF0047ABL,
-                                "Black" to 0xFF000000L,
-                                "White" to 0xFFFFFFFFL
-                            ).forEach { (lbl, hex) ->
-                                PipChip(lbl, selectedPip.chromaKeyEnabled && selectedPip.chromaKeyColorHex == hex) {
-                                    updateSelected { it.copy(chromaKeyEnabled = true, chromaKeyColorHex = hex) }
-                                }
-                            }
-                        }
-                        Text("Intensity: ${(selectedPip.chromaKeyStrength * 100).toInt()}%", color = Color.White, fontSize = 11.sp)
-                        Slider(
-                            value = selectedPip.chromaKeyStrength.coerceIn(0f, 1f),
-                            onValueChange = { v -> updateSelected { it.copy(chromaKeyEnabled = true, chromaKeyStrength = v) } },
-                            valueRange = 0f..1f,
-                            modifier = Modifier.height(22.dp),
-                            colors = SliderDefaults.colors(thumbColor = StudioGreen, activeTrackColor = StudioGreen)
-                        )
-                        Text("Feather: ${(selectedPip.chromaKeyFeather * 100).toInt()}%  ·  Spill: ${(selectedPip.chromaKeySpill * 100).toInt()}%", color = Color.White, fontSize = 11.sp)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Slider(
-                                value = selectedPip.chromaKeyFeather.coerceIn(0f, 1f),
-                                onValueChange = { v -> updateSelected { it.copy(chromaKeyEnabled = true, chromaKeyFeather = v) } },
-                                valueRange = 0f..1f,
-                                modifier = Modifier.weight(1f).height(22.dp),
-                                colors = SliderDefaults.colors(thumbColor = StudioGreen, activeTrackColor = StudioGreen)
-                            )
-                            Slider(
-                                value = selectedPip.chromaKeySpill.coerceIn(0f, 1f),
-                                onValueChange = { v -> updateSelected { it.copy(chromaKeyEnabled = true, chromaKeySpill = v) } },
-                                valueRange = 0f..1f,
-                                modifier = Modifier.weight(1f).height(22.dp),
-                                colors = SliderDefaults.colors(thumbColor = StudioGreen, activeTrackColor = StudioGreen)
-                            )
-                        }
-                    }
-
-                    else -> {}
+else -> {}
                 }
             }
         }

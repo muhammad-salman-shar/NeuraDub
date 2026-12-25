@@ -1,5 +1,7 @@
 package com.neurasamu.build.neura_dub.ui.screens
 
+import com.neurasamu.build.neura_dub.media.PipLayerRenderer
+
 import androidx.compose.runtime.rememberUpdatedState
 
 import com.neurasamu.build.neura_dub.ui.components.StripLaneCollisionEngine
@@ -223,6 +225,8 @@ fun EditorScreen(
 
     var showJoinVideoPicker by remember { mutableStateOf(false) }
     var showExtractVideoPicker by remember { mutableStateOf(false) }
+    var showPipMediaPicker by remember { mutableStateOf(false) }
+    var pipPickerReplaceMode by remember { mutableStateOf(false) }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -241,6 +245,8 @@ fun EditorScreen(
             showJoinVideoPicker = false
         } else if (showExtractVideoPicker) {
             showExtractVideoPicker = false
+        } else if (showPipMediaPicker) {
+            showPipMediaPicker = false
         } else {
             onDockBackClick()
         }
@@ -279,6 +285,74 @@ fun EditorScreen(
             onMediaSelected = { item ->
                 showExtractVideoPicker = false
                 onExtractAudioFromExternalVideo(item.uri)
+            },
+            onRecordVoiceClick = {}
+        )
+        return
+    }
+
+    if (showPipMediaPicker) {
+        val pipPickerContext = LocalContext.current
+        val pipPickerScope = rememberCoroutineScope()
+        val projDurForPip = project.effectiveTotalDurationMs().coerceAtLeast(1000L)
+        InAppMediaPickerWindow(
+            isVideoMode = true,
+            title = if (pipPickerReplaceMode) "Replace PIP Media" else "Add PIP Video or Photo",
+            showRecordVoiceButton = false,
+            allowMultiSelect = false,
+            confirmButtonLabel = if (pipPickerReplaceMode) "Replace" else "Add PIP",
+            onDismiss = { showPipMediaPicker = false },
+            onMediaSelected = { item ->
+                val isReplace = pipPickerReplaceMode
+                showPipMediaPicker = false
+                pipPickerScope.launch {
+                    val imported = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        PipLayerRenderer.importPipMedia(pipPickerContext, item.uri)
+                    }
+                    if (imported != null) {
+                        val aspect = (imported.width.toFloat() / imported.height.coerceAtLeast(1).toFloat()).coerceIn(0.25f, 3.5f)
+                        if (isReplace && selectedPipClipId != null) {
+                            val targetId = selectedPipClipId
+                            onUpdateEdit { s ->
+                                s.copy(pipClips = s.pipClips.map { c ->
+                                    if (c.id == targetId) {
+                                        c.copy(
+                                            uriString = imported.localPathOrUri,
+                                            isPhoto = imported.isPhoto,
+                                            label = imported.label,
+                                            aspectRatio = aspect,
+                                            sourceDurationMs = imported.durationMs,
+                                            cutoutPath = null
+                                        )
+                                    } else c
+                                })
+                            }
+                        } else {
+                            val start = currentTimeMsState.value.coerceIn(0L, (projDurForPip - 300L).coerceAtLeast(0L))
+                            val dur = imported.durationMs.coerceIn(500L, (projDurForPip - start).coerceAtLeast(500L))
+                            val newId = "pip_${java.util.UUID.randomUUID().toString().take(8)}"
+                            onUpdateEdit { s ->
+                                val spans = s.pipClips.map {
+                                    StripLaneCollisionEngine.Span(it.id, it.startTimeMs, it.durationMs, it.laneIndex)
+                                }
+                                val freeLane = StripLaneCollisionEngine.findFirstFreeLane(spans, start, dur) ?: 0
+                                val newPip = PipClipItem(
+                                    id = newId,
+                                    uriString = imported.localPathOrUri,
+                                    isPhoto = imported.isPhoto,
+                                    label = imported.label,
+                                    startTimeMs = start,
+                                    durationMs = dur,
+                                    sourceDurationMs = imported.durationMs,
+                                    aspectRatio = aspect,
+                                    laneIndex = freeLane
+                                )
+                                s.copy(pipClips = s.pipClips + newPip)
+                            }
+                            selectedPipClipId = newId
+                        }
+                    }
+                }
             },
             onRecordVoiceClick = {}
         )
@@ -914,6 +988,10 @@ fun EditorScreen(
                     onSelectPip = { id -> selectedPipClipId = id },
                     isPipChromaReticleActive = isPipChromaReticleActive,
                     onTogglePipChromaReticle = { active -> isPipChromaReticleActive = active },
+                    onOpenInAppPipPicker = { isReplace ->
+                        pipPickerReplaceMode = isReplace
+                        showPipMediaPicker = true
+                    },
                     onUpdateEdit = onUpdateEdit,
                     onCancel = {
                         selectedPipClipId = null
@@ -1776,13 +1854,17 @@ fun EditorScreen(
                         s.copy(pipClips = updated)
                     }
                 },
-                onMovePip = { id, reqStartMs ->
+                onMovePip = { id, reqStartMs, reqLane ->
                     onUpdateEdit { s ->
+                        val moving = s.pipClips.find { it.id == id } ?: return@onUpdateEdit s
+                        val clamped = reqStartMs.coerceIn(0L, (totalProjectDurMs - moving.durationMs).coerceAtLeast(0L))
+                        val desiredLane = reqLane.coerceIn(0, StripLaneCollisionEngine.MAX_STRIP_LANES - 1)
+                        val spans = s.pipClips.map { StripLaneCollisionEngine.Span(it.id, it.startTimeMs, it.durationMs, it.laneIndex) }
+                        if (StripLaneCollisionEngine.hasOverlap(spans, desiredLane, clamped, moving.durationMs, excludeId = id)) {
+                            return@onUpdateEdit s
+                        }
                         val updated = s.pipClips.map { pc ->
-                            if (pc.id == id) {
-                                val clamped = reqStartMs.coerceIn(0L, (totalProjectDurMs - pc.durationMs).coerceAtLeast(0L))
-                                pc.copy(startTimeMs = clamped)
-                            } else pc
+                            if (pc.id == id) pc.copy(startTimeMs = clamped, laneIndex = desiredLane) else pc
                         }
                         s.copy(pipClips = updated)
                     }

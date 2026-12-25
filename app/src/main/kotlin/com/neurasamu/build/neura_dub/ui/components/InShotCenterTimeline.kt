@@ -195,7 +195,7 @@ fun InShotCenterTimeline(
     onSelectPip: (String?) -> Unit = {},
     onLiveTrimPipLeft: (String, Long) -> Unit = { _, _ -> },
     onLiveTrimPipRight: (String, Long) -> Unit = { _, _ -> },
-    onMovePip: (String, Long) -> Unit = { _, _ -> },
+    onMovePip: (String, Long, Int) -> Unit = { _, _, _ -> },
     showAdjustmentLanes: Boolean = false,
     selectedAdjustmentId: String? = null,
     onSelectAdjustment: (String?) -> Unit = {},
@@ -2755,6 +2755,7 @@ private fun AdjustmentTimelineClipBox(
     val haptics = LocalHapticFeedback.current
     val latestLayer by rememberUpdatedState(layer)
     val latestAllSpans by rememberUpdatedState(allSpans)
+    val latestLaneCount by rememberUpdatedState(laneCount)
     val latestOnSelect by rememberUpdatedState(onSelect)
     val latestOnEdit by rememberUpdatedState(onEdit)
     val latestOnTrimStart by rememberUpdatedState(onTrimStart)
@@ -2845,8 +2846,12 @@ private fun AdjustmentTimelineClipBox(
                     onDragEnd = {
                         val deltaMs = ((accumDx / pxPerSec.coerceAtLeast(1f)) * 1000f).toLong()
                         val targetMs = (latestLayer.startMs + deltaMs).coerceAtLeast(0L)
-                        val laneDelta = (accumDy / trackRowHeightPx.coerceAtLeast(1f)).roundToInt()
-                        val targetLane = (latestLayer.laneIndex + laneDelta).coerceIn(0, StripLaneCollisionEngine.MAX_STRIP_LANES - 1)
+                        val targetLane = StripLaneCollisionEngine.computeBottomUpTargetLane(
+                            originLane = latestLayer.laneIndex,
+                            accumDyPx = accumDy,
+                            rowHeightPx = trackRowHeightPx,
+                            laneCount = latestLaneCount
+                        )
                         val collides = StripLaneCollisionEngine.hasOverlap(
                             spans = latestAllSpans,
                             laneIndex = targetLane,
@@ -2879,8 +2884,12 @@ private fun AdjustmentTimelineClipBox(
                         dragTx = accumDx
                         dragTy = accumDy
                         val provStart = (latestLayer.startMs + ((accumDx / pxPerSec.coerceAtLeast(1f)) * 1000f).toLong()).coerceAtLeast(0L)
-                        val provLane = (latestLayer.laneIndex + (accumDy / trackRowHeightPx.coerceAtLeast(1f)).roundToInt())
-                            .coerceIn(0, StripLaneCollisionEngine.MAX_STRIP_LANES - 1)
+                        val provLane = StripLaneCollisionEngine.computeBottomUpTargetLane(
+                            originLane = latestLayer.laneIndex,
+                            accumDyPx = accumDy,
+                            rowHeightPx = trackRowHeightPx,
+                            laneCount = latestLaneCount
+                        )
                         isOverlapping = StripLaneCollisionEngine.hasOverlap(
                             spans = latestAllSpans,
                             laneIndex = provLane,
@@ -3012,6 +3021,7 @@ private fun AnimationTimelineClipBox(
     val haptics = LocalHapticFeedback.current
     val latestClip by rememberUpdatedState(clip)
     val latestAllSpans by rememberUpdatedState(allSpans)
+    val latestLaneCount by rememberUpdatedState(laneCount)
     val latestOnSelect by rememberUpdatedState(onSelect)
     val latestOnEdit by rememberUpdatedState(onEdit)
     val latestOnTrimStart by rememberUpdatedState(onTrimStart)
@@ -3084,8 +3094,12 @@ private fun AnimationTimelineClipBox(
                     onDragEnd = {
                         val dMs = ((accumDx / pxPerSec.coerceAtLeast(1f)) * 1000.0).toLong()
                         val targetStart = (latestClip.startMs + dMs).coerceAtLeast(0L)
-                        val laneDelta = (accumDy / trackRowHeightPx.coerceAtLeast(1f)).roundToInt()
-                        val targetLane = (latestClip.laneIndex + laneDelta).coerceIn(0, StripLaneCollisionEngine.MAX_STRIP_LANES - 1)
+                        val targetLane = StripLaneCollisionEngine.computeBottomUpTargetLane(
+                            originLane = latestClip.laneIndex,
+                            accumDyPx = accumDy,
+                            rowHeightPx = trackRowHeightPx,
+                            laneCount = latestLaneCount
+                        )
                         val collides = StripLaneCollisionEngine.hasOverlap(
                             spans = latestAllSpans,
                             laneIndex = targetLane,
@@ -3118,8 +3132,12 @@ private fun AnimationTimelineClipBox(
                         dragTx = accumDx
                         dragTy = accumDy
                         val provStart = (latestClip.startMs + ((accumDx / pxPerSec.coerceAtLeast(1f)) * 1000.0).toLong()).coerceAtLeast(0L)
-                        val provLane = (latestClip.laneIndex + (accumDy / trackRowHeightPx.coerceAtLeast(1f)).roundToInt())
-                            .coerceIn(0, StripLaneCollisionEngine.MAX_STRIP_LANES - 1)
+                        val provLane = StripLaneCollisionEngine.computeBottomUpTargetLane(
+                            originLane = latestClip.laneIndex,
+                            accumDyPx = accumDy,
+                            rowHeightPx = trackRowHeightPx,
+                            laneCount = latestLaneCount
+                        )
                         isOverlapping = StripLaneCollisionEngine.hasOverlap(
                             spans = latestAllSpans,
                             laneIndex = provLane,
@@ -3230,6 +3248,7 @@ private fun EffectTimelineClipBox(
     val haptics = LocalHapticFeedback.current
     val latestClip by rememberUpdatedState(clip)
     val latestAllSpans by rememberUpdatedState(allSpans)
+    val latestLaneCount by rememberUpdatedState(laneCount)
     val latestOnSelect by rememberUpdatedState(onSelect)
     val latestOnEdit by rememberUpdatedState(onEdit)
     val latestOnTrimStart by rememberUpdatedState(onTrimStart)
@@ -3306,8 +3325,12 @@ private fun EffectTimelineClipBox(
                     onDragEnd = {
                         val dMs = ((accumDx / pxPerSec.coerceAtLeast(1f)) * 1000.0).toLong()
                         val targetStart = (latestClip.startMs + dMs).coerceAtLeast(0L)
-                        val laneDelta = (accumDy / trackRowHeightPx.coerceAtLeast(1f)).roundToInt()
-                        val targetLane = (latestClip.laneIndex + laneDelta).coerceIn(0, StripLaneCollisionEngine.MAX_STRIP_LANES - 1)
+                        val targetLane = StripLaneCollisionEngine.computeBottomUpTargetLane(
+                            originLane = latestClip.laneIndex,
+                            accumDyPx = accumDy,
+                            rowHeightPx = trackRowHeightPx,
+                            laneCount = latestLaneCount
+                        )
                         val collides = StripLaneCollisionEngine.hasOverlap(
                             spans = latestAllSpans,
                             laneIndex = targetLane,
@@ -3340,8 +3363,12 @@ private fun EffectTimelineClipBox(
                         dragTx = accumDx
                         dragTy = accumDy
                         val provStart = (latestClip.startMs + ((accumDx / pxPerSec.coerceAtLeast(1f)) * 1000.0).toLong()).coerceAtLeast(0L)
-                        val provLane = (latestClip.laneIndex + (accumDy / trackRowHeightPx.coerceAtLeast(1f)).roundToInt())
-                            .coerceIn(0, StripLaneCollisionEngine.MAX_STRIP_LANES - 1)
+                        val provLane = StripLaneCollisionEngine.computeBottomUpTargetLane(
+                            originLane = latestClip.laneIndex,
+                            accumDyPx = accumDy,
+                            rowHeightPx = trackRowHeightPx,
+                            laneCount = latestLaneCount
+                        )
                         isOverlapping = StripLaneCollisionEngine.hasOverlap(
                             spans = latestAllSpans,
                             laneIndex = provLane,
