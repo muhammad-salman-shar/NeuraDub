@@ -2750,6 +2750,7 @@ private fun AdjustmentTimelineClipBox(
     onLiveTrimLeft: (Long) -> Unit,
     onLiveTrimRight: (Long) -> Unit,
     onDragActiveChanged: (Boolean) -> Unit = {},
+    laneCount: Int = 1,
     onCommitMove: (Long, Int) -> Unit
 ) {
     val haptics = LocalHapticFeedback.current
@@ -3016,6 +3017,7 @@ private fun AnimationTimelineClipBox(
     onLiveTrimLeft: (Long) -> Unit,
     onLiveTrimRight: (Long) -> Unit,
     onDragActiveChanged: (Boolean) -> Unit = {},
+    laneCount: Int = 1,
     onCommitMove: (Long, Int) -> Unit
 ) {
     val haptics = LocalHapticFeedback.current
@@ -3243,6 +3245,7 @@ private fun EffectTimelineClipBox(
     onLiveTrimLeft: (Long) -> Unit,
     onLiveTrimRight: (Long) -> Unit,
     onDragActiveChanged: (Boolean) -> Unit = {},
+    laneCount: Int = 1,
     onCommitMove: (Long, Int) -> Unit
 ) {
     val haptics = LocalHapticFeedback.current
@@ -3463,7 +3466,7 @@ private fun PipTimelineClipBox(
     onTrimEnd: () -> Unit,
     onLiveTrimLeft: (Long) -> Unit,
     onLiveTrimRight: (Long) -> Unit,
-    onCommitMove: (Long) -> Unit
+    onCommitMove: (Long, Int) -> Unit
 ) {
     val latestClip by rememberUpdatedState(clip)
     val latestOnSelect by rememberUpdatedState(onSelect)
@@ -3512,7 +3515,7 @@ private fun PipTimelineClipBox(
                         val targetStart = (latestClip.startTimeMs + deltaMs).coerceAtLeast(0L)
                         isDragging = false
                         dragTx = 0f
-                        latestOnCommitMove(targetStart)
+                        latestOnCommitMove(targetStart, 0)
                         latestOnTrimEnd()
                     },
                     onDragCancel = {
