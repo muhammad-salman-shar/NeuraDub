@@ -1,5 +1,12 @@
 package com.neurasamu.build.neura_dub.ui.components
 
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.clipRect
+import com.neurasamu.build.neura_dub.media.TextClipRenderer
+import kotlinx.coroutines.flow.StateFlow
+
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -60,22 +67,23 @@ import com.neurasamu.build.neura_dub.ui.theme.TextSecondary
 import kotlin.math.roundToInt
 
 /**
- * Live SaMuDub brand watermark rendered on top of the preview stage.
- * Left: crisp rounded app icon | Right: "SaMuDub" wordmark with soft shadow.
+ * Live text-only SaMuDub watermark with 5-second rolling-carpet ("kaleen") wrap/open loop.
+ * No app icon; zero recomposition impact on video playback.
  */
 @Composable
 fun SaMuDubWatermarkOverlay(
     state: EditSnapshot,
+    currentTimeMsState: StateFlow<Long>? = null,
     modifier: Modifier = Modifier
 ) {
     if (!state.watermarkEnabled) return
-    val context = LocalContext.current
     val density = LocalDensity.current
-    val logoBitmap = remember(context) {
-        try {
-            BitmapFactory.decodeResource(context.resources, R.mipmap.ic_launcher)?.asImageBitmap()
-        } catch (_: Exception) {
-            null
+    val liveTimeMs = remember { mutableLongStateOf(currentTimeMsState?.value ?: 0L) }
+    LaunchedEffect(currentTimeMsState) {
+        if (currentTimeMsState != null) {
+            currentTimeMsState.collect { t -> liveTimeMs.longValue = t }
+        } else {
+            liveTimeMs.longValue = 0L
         }
     }
 
@@ -86,40 +94,46 @@ fun SaMuDubWatermarkOverlay(
         var badgeSize by remember { mutableStateOf(IntSize.Zero) }
 
         val scale = state.watermarkScale.coerceIn(0.6f, 1.8f)
-        val iconDp = (18f * scale).dp
         val textSp = (12.5f * scale).sp
         val availW = (stageW - badgeSize.width - padPx * 2f).coerceAtLeast(0f)
         val availH = (stageH - badgeSize.height - padPx * 2f).coerceAtLeast(0f)
         val posX = (padPx + state.watermarkX.coerceIn(0f, 1f) * availW).roundToInt()
         val posY = (padPx + state.watermarkY.coerceIn(0f, 1f) * availH).roundToInt()
 
-        Row(
+        Box(
             modifier = Modifier
                 .offset { IntOffset(posX, posY) }
                 .onSizeChanged { badgeSize = it }
+                .drawWithContent {
+                    val reveal = TextClipRenderer.evaluateWatermarkRollReveal(liveTimeMs.longValue)
+                    if (reveal > 0.005f) {
+                        val rightPx = (size.width * reveal).coerceAtLeast(2f)
+                        clipRect(left = 0f, top = 0f, right = rightPx, bottom = size.height) {
+                            this@drawWithContent.drawContent()
+                        }
+                        if (reveal in 0.03f..0.97f) {
+                            val creaseW = (size.height * 0.14f).coerceAtLeast(2.5f)
+                            drawRect(
+                                color = Color(0xB0DCF5FF),
+                                topLeft = Offset((rightPx - creaseW).coerceAtLeast(0f), 1f),
+                                size = androidx.compose.ui.geometry.Size(creaseW, (size.height - 2f).coerceAtLeast(1f))
+                            )
+                        }
+                    }
+                }
                 .alpha(state.watermarkOpacity.coerceIn(0.2f, 1.0f))
                 .clip(RoundedCornerShape(8.dp))
-                .background(Color.Black.copy(alpha = 0.28f))
-                .padding(horizontal = (6f * scale).dp, vertical = (3.5f * scale).dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy((5f * scale).dp)
+                .background(Color.Black.copy(alpha = 0.30f))
+                .padding(horizontal = (7.5f * scale).dp, vertical = (3.5f * scale).dp),
+            contentAlignment = Alignment.Center
         ) {
-            if (logoBitmap != null) {
-                Image(
-                    bitmap = logoBitmap,
-                    contentDescription = "SaMuDub",
-                    modifier = Modifier
-                        .size(iconDp)
-                        .clip(RoundedCornerShape((4.5f * scale).dp))
-                )
-            }
             Text(
                 text = "SaMuDub",
                 style = TextStyle(
                     color = Color.White,
                     fontSize = textSp,
                     fontWeight = FontWeight.ExtraBold,
-                    letterSpacing = 0.3.sp,
+                    letterSpacing = 0.35.sp,
                     shadow = Shadow(
                         color = Color.Black.copy(alpha = 0.85f),
                         offset = Offset(1.2f, 1.2f),

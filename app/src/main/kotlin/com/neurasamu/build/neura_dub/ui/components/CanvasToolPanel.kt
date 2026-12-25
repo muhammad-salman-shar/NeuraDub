@@ -103,6 +103,7 @@ fun CanvasToolPanel(
     onAlignStartOrTop: () -> Unit,
     onAlignEndOrBottom: () -> Unit,
     onToggleFitFill: () -> Unit,
+    onToggleMirrorEdges: () -> Unit = {},
     onApplyAllClips: () -> Unit,
     hasKeyframeAtPlayhead: Boolean = false,
     keyframeCount: Int = 0,
@@ -286,6 +287,32 @@ fun CanvasToolPanel(
                     isFilled = isFilledNow,
                     tint = Color.White,
                     modifier = Modifier.size(20.dp)
+                )
+            }
+
+            // Mirror Edges (GPU Motion-Tile UV reflection fills empty animation/canvas borders)
+            val mirrorOn = state.canvasMirrorEdges
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (mirrorOn) Color(0xFF00E5FF).copy(alpha = 0.20f) else Color(0xFF2A2A2E))
+                    .border(
+                        1.dp,
+                        if (mirrorOn) Color(0xFF00E5FF) else Color(0xFF45454E),
+                        RoundedCornerShape(8.dp)
+                    )
+                    .clickable {
+                        appliedAllFlash = false
+                        onToggleMirrorEdges()
+                    }
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = if (mirrorOn) "Mirror ON" else "Mirror",
+                    color = if (mirrorOn) Color(0xFF00E5FF) else Color(0xFFD4D4DC),
+                    fontSize = 10.5.sp,
+                    fontWeight = if (mirrorOn) FontWeight.Bold else FontWeight.Medium
                 )
             }
         }

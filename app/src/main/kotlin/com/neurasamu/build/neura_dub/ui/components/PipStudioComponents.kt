@@ -1,5 +1,7 @@
 package com.neurasamu.build.neura_dub.ui.components
 
+import androidx.compose.ui.draw.clipToBounds
+
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
@@ -191,7 +193,7 @@ fun InteractivePipStageOverlay(
     var showSnapH by remember { mutableStateOf(false) }
     var showSnapV by remember { mutableStateOf(false) }
 
-    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+    BoxWithConstraints(modifier = modifier.fillMaxSize().clipToBounds()) {
         val stageW = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
         val stageH = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
         val handleR = with(density) { 12.dp.toPx() }
@@ -309,8 +311,8 @@ fun InteractivePipStageOverlay(
                             if (pressed.size >= 2) {
                                 showSnapH = false
                                 showSnapV = false
-                                rawPosX = (rawPosX + pan.x / stageW).coerceIn(-0.55f, 1.55f)
-                                rawPosY = (rawPosY + pan.y / stageH).coerceIn(-0.55f, 1.55f)
+                                rawPosX = (rawPosX + pan.x / stageW).coerceIn(-1.5f, 2.5f)
+                                rawPosY = (rawPosY + pan.y / stageH).coerceIn(-1.5f, 2.5f)
                                 latestOnUpdate(targetClipId) { prev ->
                                     prev.copy(
                                         x = rawPosX,
@@ -331,8 +333,8 @@ fun InteractivePipStageOverlay(
                                     prev.copy(widthFrac = nextWidth, rotationDeg = nextRot)
                                 }
                             } else if (dragMode == PipDragMode.MOVE && pan != Offset.Zero) {
-                                rawPosX = (rawPosX + pan.x / stageW).coerceIn(-0.55f, 1.55f)
-                                rawPosY = (rawPosY + pan.y / stageH).coerceIn(-0.55f, 1.55f)
+                                rawPosX = (rawPosX + pan.x / stageW).coerceIn(-1.5f, 2.5f)
+                                rawPosY = (rawPosY + pan.y / stageH).coerceIn(-1.5f, 2.5f)
                                 val snapV = abs(rawPosX - 0.5f) < 0.015f
                                 val snapH = abs(rawPosY - 0.5f) < 0.015f
                                 val outX = if (snapV) 0.5f else rawPosX

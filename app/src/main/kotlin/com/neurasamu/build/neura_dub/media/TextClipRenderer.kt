@@ -195,16 +195,9 @@ object TextClipRenderer {
         val boxW = contentW + padX * 2f
         val boxH = contentH + padY * 2f
 
-        val rawCx = (clip.posX + eval.offsetXFraction) * stageWidth
-        val rawCy = (clip.posY + eval.offsetYFraction) * stageHeight
-        val halfBoxW = (boxW * eval.scale) * 0.5f
-        val safeMarginX = stageWidth * 0.03f
-        val cx = if (halfBoxW + safeMarginX < stageWidth * 0.5f && kotlin.math.abs(eval.offsetXFraction) < 0.001f) {
-            rawCx.coerceIn(halfBoxW + safeMarginX, stageWidth - halfBoxW - safeMarginX)
-        } else {
-            rawCx
-        }
-        val cy = rawCy
+        // Allow full off-screen wall hiding on all 4 edges (left/right/top/bottom)
+        val cx = (clip.posX + eval.offsetXFraction) * stageWidth
+        val cy = (clip.posY + eval.offsetYFraction) * stageHeight
 
         canvas.save()
         canvas.translate(cx, cy)
@@ -322,25 +315,46 @@ object TextClipRenderer {
     }
 
     /**
-     * Draws the SaMuDub watermark (left icon + right "SaMuDub" wordmark) onto export Canvas.
+     * Pure-Kotlin 5-second rolling carpet ("kaleen") reveal curve for SaMuDub text-only watermark.
+     * Cycle (5000ms): 0..3750ms open (1.0) -> 3750..4300ms wrap-close (1->0) -> 4300..4450ms tucked (0.0) -> 4450..5000ms unroll-open (0->1).
+     */
+    fun evaluateWatermarkRollReveal(timeMs: Long): Float {
+        val phase = ((timeMs % 5000L) + 5000L) % 5000L
+        fun easeInOutCubic(t: Float): Float {
+            val c = t.coerceIn(0f, 1f)
+            return if (c < 0.5f) 4f * c * c * c else 1f - ((-2f * c + 2f) * (-2f * c + 2f) * (-2f * c + 2f)) / 2f
+        }
+        return when {
+            phase < 3750L -> 1f
+            phase < 4300L -> 1f - easeInOutCubic((phase - 3750f) / 550f)
+            phase < 4450L -> 0f
+            else -> easeInOutCubic((phase - 4450f) / 550f)
+        }
+    }
+
+    /**
+     * Draws text-only SaMuDub watermark with 5-second rolling-carpet ("kaleen") wrap/open loop onto export Canvas.
+     * No app icon; zero impact on video frames.
      */
     fun drawSaMuDubWatermark(
         canvas: Canvas,
         state: EditSnapshot,
-        logoBitmap: Bitmap?,
+        logoBitmap: Bitmap? = null,
         stageWidth: Float,
-        stageHeight: Float
+        stageHeight: Float,
+        globalTimeMs: Long = 0L
     ) {
         if (!state.watermarkEnabled) return
+        val reveal = evaluateWatermarkRollReveal(globalTimeMs)
+        if (reveal <= 0.005f) return
+
         val minDim = minOf(stageWidth, stageHeight).coerceAtLeast(120f)
         val scale = state.watermarkScale.coerceIn(0.6f, 1.8f)
         val alphaFactor = state.watermarkOpacity.coerceIn(0.2f, 1.0f)
 
-        val iconSize = minDim * 0.052f * scale
         val textSizePx = minDim * 0.036f * scale
-        val gap = minDim * 0.015f * scale
-        val padH = minDim * 0.018f * scale
-        val padV = minDim * 0.010f * scale
+        val padH = minDim * 0.020f * scale
+        val padV = minDim * 0.011f * scale
         val margin = minDim * 0.024f
 
         val textPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG or Paint.DITHER_FLAG).apply {
@@ -358,40 +372,42 @@ object TextClipRenderer {
         val fm = textPaint.fontMetrics
         val textH = fm.descent - fm.ascent
 
-        val contentW = (if (logoBitmap != null) iconSize + gap else 0f) + textW
-        val contentH = max(iconSize, textH)
-        val badgeW = contentW + padH * 2f
-        val badgeH = contentH + padV * 2f
+        val badgeW = textW + padH * 2f
+        val badgeH = textH + padV * 2f
 
         val availW = (stageWidth - badgeW - margin * 2f).coerceAtLeast(0f)
         val availH = (stageHeight - badgeH - margin * 2f).coerceAtLeast(0f)
         val left = margin + state.watermarkX.coerceIn(0f, 1f) * availW
         val top = margin + state.watermarkY.coerceIn(0f, 1f) * availH
 
+        val revealedW = (badgeW * reveal).coerceAtLeast(2f)
+        val clipRight = left + revealedW
+
+        canvas.save()
+        canvas.clipRect(left, top - 4f, clipRight, top + badgeH + 4f)
+
         val bgRect = RectF(left, top, left + badgeW, top + badgeH)
-        val corner = badgeH * 0.28f
+        val corner = badgeH * 0.30f
         val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = applyAlphaToArgb(Color.argb(72, 0, 0, 0), alphaFactor)
+            color = applyAlphaToArgb(Color.argb(78, 0, 0, 0), alphaFactor)
         }
         canvas.drawRoundRect(bgRect, corner, corner, bgPaint)
 
-        var cursorX = left + padH
-        if (logoBitmap != null && !logoBitmap.isRecycled) {
-            val iconTop = top + (badgeH - iconSize) / 2f
-            val iconRect = RectF(cursorX, iconTop, cursorX + iconSize, iconTop + iconSize)
-            val iconCorner = iconSize * 0.24f
-            canvas.save()
-            val clipPath = Path().apply { addRoundRect(iconRect, iconCorner, iconCorner, Path.Direction.CW) }
-            canvas.clipPath(clipPath)
-            val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-                alpha = (255 * alphaFactor).roundToInt().coerceIn(0, 255)
-            }
-            canvas.drawBitmap(logoBitmap, null, iconRect, bmpPaint)
-            canvas.restore()
-            cursorX += iconSize + gap
-        }
-
         val baseline = top + badgeH / 2f - (fm.ascent + fm.descent) / 2f
-        canvas.drawText("SaMuDub", cursorX, baseline, textPaint)
+        canvas.drawText("SaMuDub", left + padH, baseline, textPaint)
+
+        if (reveal in 0.03f..0.97f) {
+            val creaseW = max(2.5f, badgeH * 0.14f)
+            val creasePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = applyAlphaToArgb(Color.argb(175, 220, 245, 255), alphaFactor)
+            }
+            canvas.drawRoundRect(
+                RectF(clipRight - creaseW, top + 1f, clipRight, top + badgeH - 1f),
+                creaseW * 0.5f,
+                creaseW * 0.5f,
+                creasePaint
+            )
+        }
+        canvas.restore()
     }
 }

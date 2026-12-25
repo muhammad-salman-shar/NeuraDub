@@ -55,7 +55,24 @@ import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.ln
 
-private const val SPEED_MIN = 0.2f
+private const val SPEED_MIN = 0.1f
+
+/** Pure-Kotlin safe drag-X clamp preventing empty-range IllegalArgumentException when dots are close. */
+internal fun safeClampCurveNodeX(rawX: Float, prevX: Float, nextX: Float, minGapNorm: Float): Float {
+    val gap = minGapNorm.coerceIn(0.002f, 0.03f)
+    val minX = prevX + gap
+    val maxX = nextX - gap
+    return if (minX <= maxX) {
+        rawX.coerceIn(minX, maxX)
+    } else {
+        ((prevX + nextX) * 0.5f).coerceIn(0f, 1f)
+    }
+}
+
+internal fun computeCurveMinGapNorm(durationMs: Long): Float {
+    val safeDur = durationMs.coerceAtLeast(500L).toFloat()
+    return (160f / safeDur).coerceIn(0.004f, 0.018f)
+}
 private const val SPEED_MAX = 10.0f
 private val CurveCyan = Color(0xFF22B8EB)
 private val StandardOrange = Color(0xFFF59E42)
@@ -379,7 +396,7 @@ private fun StandardSpeedRulerPanel(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            listOf("0.2x" to 0.2f, "0.5x" to 0.5f, "1x" to 1.0f, "2x" to 2.0f, "5x" to 5.0f, "10x" to 10.0f).forEach { (lbl, v) ->
+            listOf("0.1x" to 0.1f, "0.5x" to 0.5f, "1x" to 1.0f, "2x" to 2.0f, "5x" to 5.0f, "10x" to 10.0f).forEach { (lbl, v) ->
                 val isClose = abs(speed - v) < 0.08f
                 Text(
                     text = lbl,
@@ -467,13 +484,14 @@ private fun CurveSpeedTimelinePanel(
     val playNorm = (currentTimeMs.toFloat() / safeDur.toFloat()).coerceIn(0f, 1f)
     var draggingNodeIdx by remember { mutableIntStateOf(-1) }
 
-    // Find dot closest to current playhead (within ~4.5% width)
-    val nearNodeIdx = remember(displayPoints, playNorm, draggingNodeIdx) {
+    // Find dot closest to current playhead (tight dynamic tolerance so dots can be placed ~0.25-0.4s apart)
+    val minGapNorm = remember(safeDur) { computeCurveMinGapNorm(safeDur) }
+    val nearNodeIdx = remember(displayPoints, playNorm, draggingNodeIdx, minGapNorm) {
         if (draggingNodeIdx in displayPoints.indices) {
             draggingNodeIdx
         } else {
             var bestI = -1
-            var bestD = 0.048f
+            var bestD = (minGapNorm * 1.15f).coerceIn(0.005f, 0.018f)
             displayPoints.forEachIndexed { idx, (tx, _) ->
                 val d = abs(tx - playNorm)
                 if (d < bestD) {
@@ -620,7 +638,7 @@ private fun CurveSpeedTimelinePanel(
                                             listOf(0f to 1f, 0.25f to 1f, 0.50f to 1f, 0.75f to 1f, 1f to 1f)
                                         }
                                         var bestI = -1
-                                        var bestDist = 48.dp.toPx()
+                                        var bestDist = 34.dp.toPx()
                                         pts.forEachIndexed { idx, (tx, sp) ->
                                             val px = tx * size.width
                                             val py = size.height * (1f - speedToLogNorm(sp))
@@ -658,9 +676,13 @@ private fun CurveSpeedTimelinePanel(
                                             0 -> 0f
                                             curPts.lastIndex -> 1f
                                             else -> {
-                                                val minX = curPts[idx - 1].first + 0.05f
-                                                val maxX = curPts[idx + 1].first - 0.05f
-                                                (change.position.x / size.width.coerceAtLeast(1)).coerceIn(minX, maxX)
+                                                val rawX = change.position.x / size.width.coerceAtLeast(1)
+                                                safeClampCurveNodeX(
+                                                    rawX = rawX,
+                                                    prevX = curPts[idx - 1].first,
+                                                    nextX = curPts[idx + 1].first,
+                                                    minGapNorm = computeCurveMinGapNorm(safeDur)
+                                                )
                                             }
                                         }
                                         curPts[idx] = newX to newSpd
@@ -716,14 +738,14 @@ private fun CurveSpeedTimelinePanel(
                             strokeWidth = 3f
                         )
 
-                        // Curve nodes (cyan dots, white ring around active/hovered dot)
+                        // Sleek compact curve nodes (smaller dots for tight multi-dot edits)
                         coords.forEachIndexed { idx, pt ->
                             val isActive = idx == nearNodeIdx
                             if (isActive) {
-                                drawCircle(color = Color.White, radius = 11.dp.toPx(), center = pt)
-                                drawCircle(color = CurveCyan, radius = 7.5.dp.toPx(), center = pt)
+                                drawCircle(color = Color.White, radius = 7.5.dp.toPx(), center = pt)
+                                drawCircle(color = CurveCyan, radius = 5.dp.toPx(), center = pt)
                             } else {
-                                drawCircle(color = CurveCyan, radius = 7.dp.toPx(), center = pt)
+                                drawCircle(color = CurveCyan, radius = 4.6.dp.toPx(), center = pt)
                             }
                         }
                     }
@@ -804,8 +826,8 @@ private fun CurveSpeedTimelinePanel(
                 onClick = { onSmoothSlowMoToggle(!smoothSlowMo) }
             )
 
-            // Dynamic (+) / (-) Circle Button exactly like reference video
-            val actionEnabled = if (isOnExistingDot) canDeleteDot else displayPoints.size < 12
+            // Dynamic (+) / (-) Circle Button (up to 24 tightly-spaced dots)
+            val actionEnabled = if (isOnExistingDot) canDeleteDot else displayPoints.size < 24
             Box(
                 modifier = Modifier
                     .size(44.dp)
@@ -817,7 +839,7 @@ private fun CurveSpeedTimelinePanel(
                             cur.removeAt(nearNodeIdx)
                             emitPoints(cur)
                         } else if (!isOnExistingDot) {
-                            val insertX = playNorm.coerceIn(0.03f, 0.97f)
+                            val insertX = playNorm.coerceIn(0.005f, 0.995f)
                             val insertSpd = evaluateCurveSpeedAtNorm(cur, insertX)
                             cur.add(insertX to insertSpd)
                             emitPoints(cur)

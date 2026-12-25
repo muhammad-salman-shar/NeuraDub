@@ -206,9 +206,9 @@ object EffectsMotionEngine {
 
     fun sampleSpeedRamp(ramps: List<EffectsSpeedRampPoint>, timeMs: Long): Float {
         if (ramps.isEmpty()) return 1.0f
-        if (ramps.size == 1) return ramps[0].speed.coerceIn(0.20f, 4.0f)
-        if (timeMs <= ramps.first().timeMs) return ramps.first().speed.coerceIn(0.20f, 4.0f)
-        if (timeMs >= ramps.last().timeMs) return ramps.last().speed.coerceIn(0.20f, 4.0f)
+        if (ramps.size == 1) return ramps[0].speed.coerceIn(0.10f, 4.0f)
+        if (timeMs <= ramps.first().timeMs) return ramps.first().speed.coerceIn(0.10f, 4.0f)
+        if (timeMs >= ramps.last().timeMs) return ramps.last().speed.coerceIn(0.10f, 4.0f)
 
         for (i in 0 until ramps.size - 1) {
             val a = ramps[i]
@@ -216,7 +216,7 @@ object EffectsMotionEngine {
             if (timeMs in a.timeMs..b.timeMs) {
                 val span = (b.timeMs - a.timeMs).coerceAtLeast(1L).toFloat()
                 val k = ease((timeMs - a.timeMs) / span, b.easing, b.cubicBezier)
-                return (a.speed + (b.speed - a.speed) * k).coerceIn(0.20f, 4.0f)
+                return (a.speed + (b.speed - a.speed) * k).coerceIn(0.10f, 4.0f)
             }
         }
         return 1.0f
@@ -265,10 +265,10 @@ object EffectsMotionEngine {
     fun evaluateSpeedCurveMultiplier(plan: CompiledEffectsPlan?, timeMs: Long): Float {
         val ramps = plan?.speedRamps
         if (ramps.isNullOrEmpty()) return 1.0f
-        if (ramps.size == 1) return ramps[0].speed.coerceIn(0.2f, 10.0f)
+        if (ramps.size == 1) return ramps[0].speed.coerceIn(0.1f, 10.0f)
         val sorted = ramps.sortedBy { it.timeMs }
-        if (timeMs <= sorted.first().timeMs) return sorted.first().speed.coerceIn(0.2f, 10.0f)
-        if (timeMs >= sorted.last().timeMs) return sorted.last().speed.coerceIn(0.2f, 10.0f)
+        if (timeMs <= sorted.first().timeMs) return sorted.first().speed.coerceIn(0.1f, 10.0f)
+        if (timeMs >= sorted.last().timeMs) return sorted.last().speed.coerceIn(0.1f, 10.0f)
         for (i in 0 until sorted.lastIndex) {
             val a = sorted[i]
             val b = sorted[i + 1]
@@ -276,7 +276,7 @@ object EffectsMotionEngine {
                 val span = (b.timeMs - a.timeMs).coerceAtLeast(1L).toFloat()
                 val rawT = ((timeMs - a.timeMs).toFloat() / span).coerceIn(0f, 1f)
                 val e = ease(rawT, b.easing)
-                return (a.speed + (b.speed - a.speed) * e).coerceIn(0.2f, 10.0f)
+                return (a.speed + (b.speed - a.speed) * e).coerceIn(0.1f, 10.0f)
             }
         }
         return 1.0f

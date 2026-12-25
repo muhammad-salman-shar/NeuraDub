@@ -474,8 +474,8 @@ object PipLayerRenderer {
             "slide_right" -> animDx += (1f - easeOut) * stageW * 0.38f
         }
 
-        val cx = clip.x.coerceIn(0f, 1f) * stageW + animDx
-        val cy = clip.y.coerceIn(0f, 1f) * stageH + animDy
+        val cx = clip.x.coerceIn(-1.5f, 2.5f) * stageW + animDx
+        val cy = clip.y.coerceIn(-1.5f, 2.5f) * stageH + animDy
         val finalAlpha = (clip.opacity.coerceIn(0f, 1f) * animAlpha * 255f).roundToInt().coerceIn(0, 255)
         if (finalAlpha <= 1) return false
 

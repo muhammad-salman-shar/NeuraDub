@@ -1,5 +1,7 @@
 package com.neurasamu.build.neura_dub.ui.components
 
+import androidx.compose.ui.draw.clipToBounds
+
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -80,7 +82,7 @@ fun TextStageOverlay(
     var showSnapCenterX by remember { mutableStateOf(false) }
     var showSnapCenterY by remember { mutableStateOf(false) }
 
-    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+    BoxWithConstraints(modifier = modifier.fillMaxSize().clipToBounds()) {
         val stageW = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
         val stageH = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
         val latestBoundsMap = remember { mutableMapOf<String, MeasuredTextBounds>() }
@@ -168,8 +170,8 @@ fun TextStageOverlay(
                                     if (pressed.size >= 2) {
                                         showSnapCenterX = false
                                         showSnapCenterY = false
-                                        rawPosX = (rawPosX + pan.x / stageW).coerceIn(-0.4f, 1.4f)
-                                        rawPosY = (rawPosY + pan.y / stageH).coerceIn(-0.4f, 1.4f)
+                                        rawPosX = (rawPosX + pan.x / stageW).coerceIn(-1.2f, 2.2f)
+                                        rawPosY = (rawPosY + pan.y / stageH).coerceIn(-1.2f, 2.2f)
                                         latestOnUpdate(activeTargetId) { prev ->
                                             prev.copy(
                                                 posX = rawPosX,
@@ -180,8 +182,8 @@ fun TextStageOverlay(
                                         }
                                         pressed.forEach { it.consume() }
                                     } else if (pan != Offset.Zero && movedPx > 3f) {
-                                        rawPosX = (rawPosX + pan.x / stageW).coerceIn(-0.4f, 1.4f)
-                                        rawPosY = (rawPosY + pan.y / stageH).coerceIn(-0.4f, 1.4f)
+                                        rawPosX = (rawPosX + pan.x / stageW).coerceIn(-1.2f, 2.2f)
+                                        rawPosY = (rawPosY + pan.y / stageH).coerceIn(-1.2f, 2.2f)
                                         val snapX = abs(rawPosX - 0.5f) < 0.015f
                                         val snapY = abs(rawPosY - 0.5f) < 0.015f
                                         val outX = if (snapX) 0.5f else rawPosX
@@ -256,8 +258,8 @@ fun TextStageOverlay(
                                         val rad = (cur.rotationDeg * PI / 180.0)
                                         val stageDx = (dragAmount.x * cos(rad) - dragAmount.y * sin(rad)).toFloat()
                                         val stageDy = (dragAmount.x * sin(rad) + dragAmount.y * cos(rad)).toFloat()
-                                        rawBodyX = (rawBodyX + stageDx / stageW).coerceIn(-0.4f, 1.4f)
-                                        rawBodyY = (rawBodyY + stageDy / stageH).coerceIn(-0.4f, 1.4f)
+                                        rawBodyX = (rawBodyX + stageDx / stageW).coerceIn(-1.2f, 2.2f)
+                                        rawBodyY = (rawBodyY + stageDy / stageH).coerceIn(-1.2f, 2.2f)
                                         val snapX = abs(rawBodyX - 0.5f) < 0.015f
                                         val snapY = abs(rawBodyY - 0.5f) < 0.015f
                                         val outX = if (snapX) 0.5f else rawBodyX

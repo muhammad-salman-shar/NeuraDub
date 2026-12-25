@@ -141,8 +141,8 @@ object AiProjectInspector {
                     put("bg_mode", state.canvasBgMode)
                     put("rotation_deg", state.rotationDeg)
                     put("flip_horizontal", state.flipHorizontal)
-                    put("motion_tile", plan?.motionTile == true)
-                    put("motion_tile_mirror", plan?.motionTileMirror ?: true)
+                    put("motion_tile", plan?.motionTile == true || state.canvasMirrorEdges)
+                    put("motion_tile_mirror", state.canvasMirrorEdges || (plan?.motionTileMirror ?: true))
                     put("auto_motion_blur", plan?.autoMotionBlur == true)
                     put("shutter_angle", round1(plan?.shutterAngle ?: 180f))
                     if (state.hasActiveCrop()) {

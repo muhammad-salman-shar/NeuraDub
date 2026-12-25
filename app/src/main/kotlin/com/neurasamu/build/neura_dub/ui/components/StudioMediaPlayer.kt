@@ -975,7 +975,9 @@ fun StudioVideoSurfacePlayer(
                 val transY = basePanY + cropShiftPxY
 
                 val totalRotDeg = editState.rotationDeg.toFloat() + (if (isCropToolActive) 0f else activeClip.canvasRotationDeg) + fxEval.rotationDeg + stabEval.rotDeg
-                val useAgslMotionTile = !isCropToolActive && !bypassColorAdjust && fxEval.motionTile && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                val effectiveMotionTile = fxEval.motionTile || editState.canvasMirrorEdges
+                val effectiveMotionTileMirror = editState.canvasMirrorEdges || fxEval.motionTileMirror
+                val useAgslMotionTile = !isCropToolActive && !bypassColorAdjust && effectiveMotionTile && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
                 if (useAgslMotionTile) {
                     // Fullscreen AGSL Motion Tile handles transform + mirror edges with ZERO black corners!
                     scaleX = 1f
@@ -998,7 +1000,7 @@ fun StudioVideoSurfacePlayer(
 
                 val adj = VideoAdjustEngine.resolveAtTime(editState, liveTimeMs)
                 val applyAdjust = !bypassColorAdjust && !adj.isNeutral()
-                val applyProFx = !bypassColorAdjust && fxEval.hasShaderFx()
+                val applyProFx = !bypassColorAdjust && (fxEval.hasShaderFx() || useAgslMotionTile)
                 val applyChroma = !bypassColorAdjust && !isCropToolActive && activeClip.chromaKeyEnabled
                 if ((applyChroma || applyAdjust || applyProFx) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     renderEffect = try {
@@ -1077,7 +1079,7 @@ fun StudioVideoSurfacePlayer(
                                 setFloatUniform("uSpinBlur", fxEval.spinBlur)
                                 val mtRad = Math.toRadians(totalRotDeg.toDouble())
                                 setFloatUniform("uMotionTile", if (useAgslMotionTile) 1f else 0f)
-                                setFloatUniform("uMotionTileMirror", if (fxEval.motionTileMirror) 1f else 0f)
+                                setFloatUniform("uMotionTileMirror", if (effectiveMotionTileMirror) 1f else 0f)
                                 setFloatUniform("uMtScale", finalScaleX.coerceAtLeast(0.01f), finalScaleY.coerceAtLeast(0.01f))
                                 setFloatUniform("uMtPanPx", transX, transY)
                                 setFloatUniform("uMtRotCos", kotlin.math.cos(mtRad).toFloat())

@@ -2967,9 +2967,10 @@ object StudioExportEngine {
                 TextClipRenderer.drawSaMuDubWatermark(
                     canvas = canvas,
                     state = state,
-                    logoBitmap = watermarkLogo,
+                    logoBitmap = null,
                     stageWidth = w.toFloat(),
-                    stageHeight = h.toFloat()
+                    stageHeight = h.toFloat(),
+                    globalTimeMs = globalTimeMs
                 )
             }
         }
@@ -3074,7 +3075,7 @@ object StudioExportEngine {
             val adj = if (hasTimeAdjustmentLayers) VideoAdjustEngine.resolveAtTime(state, globalTimeMs) else cachedAdj
 
             val fxPre = if (hasEffectsPlan) EffectsMotionEngine.evaluate(state.activeEffectsPlan, globalTimeMs) else EffectsMotionEngine.NEUTRAL
-            val activeVBuf = if (fxPre.motionTile) fullScreenVertexBuffer else vertexBuffer
+            val activeVBuf = if (fxPre.motionTile || state.canvasMirrorEdges) fullScreenVertexBuffer else vertexBuffer
 
             activeVBuf.position(0)
             GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 16, activeVBuf)
@@ -3180,9 +3181,9 @@ object StudioExportEngine {
             GLES20.glUniform1f(uLoc(activeProg, "uRotYCos"), cos(rotYRad).toFloat())
             GLES20.glUniform1f(uLoc(activeProg, "uRotYSin"), sin(rotYRad).toFloat())
             GLES20.glUniform1f(uLoc(activeProg, "uPerspDist"), perspDist)
-            GLES20.glUniform1f(uLoc(activeProg, "uMotionTileVs"), if (fx.motionTile) 1f else 0f)
-            GLES20.glUniform1f(uLoc(activeProg, "uMtEnabled"), if (fx.motionTile) 1f else 0f)
-            GLES20.glUniform1f(uLoc(activeProg, "uMtMirror"), if (fx.motionTileMirror) 1f else 0f)
+            GLES20.glUniform1f(uLoc(activeProg, "uMotionTileVs"), if (fx.motionTile || state.canvasMirrorEdges) 1f else 0f)
+            GLES20.glUniform1f(uLoc(activeProg, "uMtEnabled"), if (fx.motionTile || state.canvasMirrorEdges) 1f else 0f)
+            GLES20.glUniform1f(uLoc(activeProg, "uMtMirror"), if (state.canvasMirrorEdges || fx.motionTileMirror) 1f else 0f)
             GLES20.glUniformMatrix4fv(uLoc(activeProg, "uMtTexMatrix"), 1, false, stMatrix, 0)
             GLES20.glUniform1f(uLoc(activeProg, "uMtFxScale"), fxSc)
             GLES20.glUniform2f(uLoc(activeProg, "uMtFxPan"), fxPx, fxPy)

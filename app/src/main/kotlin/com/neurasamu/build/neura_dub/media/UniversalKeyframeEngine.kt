@@ -193,8 +193,8 @@ object UniversalKeyframeEngine {
         if (clip.keyframeChannels.isEmpty()) return clip
         val localMs = (globalTimeMs - clip.startMs).coerceIn(0L, clip.durationMs.coerceAtLeast(1L))
         return clip.copy(
-            posX = evalProp(clip.keyframeChannels, AnimatableProperty.POS_X, localMs, clip.posX).coerceIn(-0.5f, 1.5f),
-            posY = evalProp(clip.keyframeChannels, AnimatableProperty.POS_Y, localMs, clip.posY).coerceIn(-0.5f, 1.5f),
+            posX = evalProp(clip.keyframeChannels, AnimatableProperty.POS_X, localMs, clip.posX).coerceIn(-1.2f, 2.2f),
+            posY = evalProp(clip.keyframeChannels, AnimatableProperty.POS_Y, localMs, clip.posY).coerceIn(-1.2f, 2.2f),
             scale = evalProp(clip.keyframeChannels, AnimatableProperty.SCALE_X, localMs, clip.scale).coerceIn(0.15f, 5.0f),
             rotationDeg = evalProp(clip.keyframeChannels, AnimatableProperty.ROTATION, localMs, clip.rotationDeg),
             opacity = evalProp(clip.keyframeChannels, AnimatableProperty.OPACITY, localMs, clip.opacity).coerceIn(0f, 1f),
@@ -206,8 +206,8 @@ object UniversalKeyframeEngine {
         if (clip.keyframeChannels.isEmpty()) return clip
         val localMs = (globalTimeMs - clip.startTimeMs).coerceIn(0L, clip.durationMs.coerceAtLeast(1L))
         return clip.copy(
-            x = evalProp(clip.keyframeChannels, AnimatableProperty.POS_X, localMs, clip.x).coerceIn(-0.8f, 1.8f),
-            y = evalProp(clip.keyframeChannels, AnimatableProperty.POS_Y, localMs, clip.y).coerceIn(-0.8f, 1.8f),
+            x = evalProp(clip.keyframeChannels, AnimatableProperty.POS_X, localMs, clip.x).coerceIn(-1.5f, 2.5f),
+            y = evalProp(clip.keyframeChannels, AnimatableProperty.POS_Y, localMs, clip.y).coerceIn(-1.5f, 2.5f),
             widthFrac = evalProp(clip.keyframeChannels, AnimatableProperty.SCALE_X, localMs, clip.widthFrac).coerceIn(0.08f, 2.5f),
             rotationDeg = evalProp(clip.keyframeChannels, AnimatableProperty.ROTATION, localMs, clip.rotationDeg),
             opacity = evalProp(clip.keyframeChannels, AnimatableProperty.OPACITY, localMs, clip.opacity).coerceIn(0f, 1f),

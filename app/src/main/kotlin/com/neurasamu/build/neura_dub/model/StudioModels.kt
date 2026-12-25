@@ -344,6 +344,7 @@ data class EditSnapshot(
     val lutStrength: Float = 1.0f,
     val pipClips: List<PipClipItem> = emptyList(),
     val multiTracks: List<TimelineTrack> = emptyList(),
+    val canvasMirrorEdges: Boolean = false,
     val watermarkEnabled: Boolean = true,
     val watermarkX: Float = 0.04f,
     val watermarkY: Float = 0.04f,

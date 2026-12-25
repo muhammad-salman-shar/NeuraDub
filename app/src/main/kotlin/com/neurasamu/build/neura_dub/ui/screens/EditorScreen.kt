@@ -2477,6 +2477,7 @@ private fun StudioStagePreview(
             )
             SaMuDubWatermarkOverlay(
                 state = state,
+                currentTimeMsState = currentTimeMsState,
                 modifier = Modifier.fillMaxSize()
             )
             InteractivePipStageOverlay(
@@ -3503,6 +3504,9 @@ private fun VideoToolDetailPanel(
                                 c.copy(canvasFitMode = "fit", canvasZoom = targetZ, canvasPanX = 0f, canvasPanY = 0f)
                             }
                         }
+                    },
+                    onToggleMirrorEdges = {
+                        onUpdateEdit { s -> s.copy(canvasMirrorEdges = !s.canvasMirrorEdges) }
                     },
                     onApplyAllClips = {
                         val srcZoom = targetClip?.canvasZoom ?: 1.0f
