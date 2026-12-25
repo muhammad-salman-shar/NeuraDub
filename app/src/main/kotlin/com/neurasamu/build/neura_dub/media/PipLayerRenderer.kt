@@ -272,8 +272,7 @@ object PipLayerRenderer {
             return loaded
         }
 
-        val srcTimeMs = (clip.trimStartMs + (elapsedMs * clip.speed.coerceIn(0.25f, 4f)).toLong())
-            .coerceIn(0L, (clip.sourceDurationMs - 30L).coerceAtLeast(0L))
+        val srcTimeMs = PipEffectsRuntime.computePipSourceTimeMs(clip, globalTimeMs)
 
         // Fast-path during Export: O(1) sequential MediaCodec hardware decoder (no random keyframe seek!)
         exportSequentialDecoders[clip.id]?.let { seqDec ->
@@ -292,9 +291,7 @@ object PipLayerRenderer {
      * while IO prefetcher decodes the exact bucket in the background.
      */
     fun getCachedPipVideoFrameOrNearest(clip: PipClipItem, globalTimeMs: Long): Bitmap? {
-        val elapsedMs = (globalTimeMs - clip.startTimeMs).coerceAtLeast(0L)
-        val srcTimeMs = (clip.trimStartMs + (elapsedMs * clip.speed.coerceIn(0.25f, 4f)).toLong())
-            .coerceIn(0L, (clip.sourceDurationMs - 30L).coerceAtLeast(0L))
+        val srcTimeMs = PipEffectsRuntime.computePipSourceTimeMs(clip, globalTimeMs)
         val bucket = srcTimeMs / 80L
         val exactKey = "${clip.uriString}#$bucket"
         videoFrameCache[exactKey]?.let { if (!it.isRecycled) return it }
@@ -322,9 +319,7 @@ object PipLayerRenderer {
         if (clip.isPhoto || !clip.cutoutPath.isNullOrBlank()) return false
         val endMs = clip.startTimeMs + clip.durationMs
         if (globalTimeMs !in clip.startTimeMs..endMs) return false
-        val elapsedMs = (globalTimeMs - clip.startTimeMs).coerceAtLeast(0L)
-        val srcTimeMs = (clip.trimStartMs + (elapsedMs * clip.speed.coerceIn(0.25f, 4f)).toLong())
-            .coerceIn(0L, (clip.sourceDurationMs - 30L).coerceAtLeast(0L))
+        val srcTimeMs = PipEffectsRuntime.computePipSourceTimeMs(clip, globalTimeMs)
         val bucket = srcTimeMs / 80L
         val key = "${clip.uriString}#$bucket"
         if (videoFrameCache[key]?.let { !it.isRecycled } == true) return false
@@ -493,9 +488,13 @@ object PipLayerRenderer {
             "slide_right" -> animDx += (1f - easeOut) * stageW * 0.38f
         }
 
+        // Build 26: Evaluate PiP-scoped effects plan (Adjust, Effects, Animations, Parametric Masks)
+        val scopedPlan = clip.effectsPlan
+        val fxEval = scopedPlan?.let { EffectsMotionEngine.evaluate(it, globalTimeMs) }
+        val fxFadeAlpha = (1f - (fxEval?.fade ?: 0f).coerceIn(0f, 1f))
         val cx = clip.x.coerceIn(-1.5f, 2.5f) * stageW + animDx
         val cy = clip.y.coerceIn(-1.5f, 2.5f) * stageH + animDy
-        val finalAlpha = (clip.opacity.coerceIn(0f, 1f) * animAlpha * 255f).roundToInt().coerceIn(0, 255)
+        val finalAlpha = (clip.opacity.coerceIn(0f, 1f) * animAlpha * fxFadeAlpha * 255f).roundToInt().coerceIn(0, 255)
         if (finalAlpha <= 1) return false
 
         val srcRect = Rect(
@@ -506,22 +505,61 @@ object PipLayerRenderer {
         )
         val dstRect = RectF(-halfW, -halfH, halfW, halfH)
 
-        // Build 26A+26B-1: PiP-inside transform locals — combine manual camera + scoped effects plan
-        val fxEval = clip.effectsPlan?.let { EffectsMotionEngine.evaluate(it, globalTimeMs) }
         val camPanX = clip.canvasPanX.coerceIn(-1.5f, 1.5f) + (fxEval?.panX ?: 0f)
         val camPanY = clip.canvasPanY.coerceIn(-1.5f, 1.5f) + (fxEval?.panY ?: 0f)
         val camZoom = (clip.canvasZoom.coerceIn(0.1f, 5.0f) * (fxEval?.scale ?: 1f)).coerceIn(0.1f, 5.0f)
         val camRotDeg = clip.canvasRotationDeg + (fxEval?.rotationDeg ?: 0f)
         val hasCamera = camPanX != 0f || camPanY != 0f || camZoom != 1f || camRotDeg != 0f
 
-        val hasMask = clip.maskShape != "none" && clip.maskShape.isNotBlank()
+        val hasPlanMasks = scopedPlan?.maskLayers?.isNotEmpty() == true
+        val hasLegacyMask = clip.maskShape != "none" && clip.maskShape.isNotBlank()
+        val hasMask = hasPlanMasks || hasLegacyMask
+        val hasScopedOverlayFx = scopedPlan != null && fxEval != null && (
+            fxEval.hasOverlayFx() ||
+                scopedPlan.visualEffects.isNotEmpty() ||
+                scopedPlan.overlayLayers.isNotEmpty() ||
+                scopedPlan.motionGraphics.isNotEmpty()
+            )
         val applyCanvasBlend = !forceNormalBlend && GpuBlendModeEngine.isTrueBlend(clip.blendMode)
         val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
             alpha = finalAlpha
-            val cf = buildPipFilterMatrix(clip.filterPresetId)
+            val adjMatrix = PipEffectsRuntime.resolvePipColorMatrix(clip, globalTimeMs)
+            val legacyMatrix = if (adjMatrix == null) buildPipFilterMatrix(clip.filterPresetId) else null
+            val cf = adjMatrix ?: legacyMatrix
             if (cf != null) colorFilter = ColorMatrixColorFilter(cf)
             if (applyCanvasBlend && !hasMask) {
                 GpuBlendModeEngine.applyToPaint(this, clip.blendMode)
+            }
+        }
+
+        fun drawPipContentAndFx() {
+            if (hasCamera) {
+                canvas.save()
+                canvas.clipRect(dstRect)
+                if (camRotDeg != 0f) canvas.rotate(camRotDeg)
+                if (camZoom != 1f) canvas.scale(camZoom, camZoom)
+                if (camPanX != 0f || camPanY != 0f) canvas.translate(camPanX * boxW, camPanY * boxH)
+                canvas.drawBitmap(bmp, srcRect, dstRect, bmpPaint)
+                canvas.restore()
+            } else {
+                canvas.drawBitmap(bmp, srcRect, dstRect, bmpPaint)
+            }
+            if (hasScopedOverlayFx && scopedPlan != null && fxEval != null) {
+                canvas.save()
+                canvas.clipRect(dstRect)
+                canvas.translate(-halfW, -halfH)
+                try {
+                    EffectsMotionEngine.drawEffectsCanvasOverlay(
+                        canvas = canvas,
+                        eval = fxEval,
+                        w = boxW,
+                        h = boxH,
+                        plan = scopedPlan.copy(maskLayers = emptyList()),
+                        globalTimeMs = globalTimeMs,
+                        behindTextClips = emptyList()
+                    )
+                } catch (_: Throwable) {}
+                canvas.restore()
             }
         }
 
@@ -540,27 +578,24 @@ object PipLayerRenderer {
                 } else null
                 val layer = canvas.saveLayer(-halfW - 24f, -halfH - 24f, halfW + 24f, halfH + 24f, layerPaint)
                 try {
-                    if (hasCamera) {
+                    drawPipContentAndFx()
+                    if (hasPlanMasks && scopedPlan != null) {
                         canvas.save()
-                        canvas.clipRect(dstRect)
-                        if (camRotDeg != 0f) canvas.rotate(camRotDeg)
-                        if (camZoom != 1f) canvas.scale(camZoom, camZoom)
-                        if (camPanX != 0f || camPanY != 0f) canvas.translate(camPanX * boxW, camPanY * boxH)
-                        canvas.drawBitmap(bmp, srcRect, dstRect, bmpPaint)
+                        canvas.translate(-halfW, -halfH)
+                        ParametricMaskRenderer.applyAlphaMaskLayers(canvas, scopedPlan, globalTimeMs, boxW, boxH)
                         canvas.restore()
-                    } else {
-                        canvas.drawBitmap(bmp, srcRect, dstRect, bmpPaint)
-                    }
-                    val shapePath = ParametricMaskRenderer.buildShapePath(clip.maskShape, boxW, boxH, clip.cornerRadius)
-                    val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        color = Color.WHITE
-                        xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
-                        val blurPx = min(boxW, boxH) * 0.08f * clip.maskFeather.coerceIn(0f, 1f)
-                        if (blurPx >= 1.5f) {
-                            maskFilter = BlurMaskFilter(blurPx, BlurMaskFilter.Blur.NORMAL)
+                    } else if (hasLegacyMask) {
+                        val shapePath = ParametricMaskRenderer.buildShapePath(clip.maskShape, boxW, boxH, clip.cornerRadius)
+                        val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = Color.WHITE
+                            xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+                            val blurPx = min(boxW, boxH) * 0.08f * clip.maskFeather.coerceIn(0f, 1f)
+                            if (blurPx >= 1.5f) {
+                                maskFilter = BlurMaskFilter(blurPx, BlurMaskFilter.Blur.NORMAL)
+                            }
                         }
+                        canvas.drawPath(shapePath, maskPaint)
                     }
-                    canvas.drawPath(shapePath, maskPaint)
                 } finally {
                     canvas.restoreToCount(layer)
                 }
@@ -570,25 +605,10 @@ object PipLayerRenderer {
                 }
                 canvas.save()
                 canvas.clipPath(clipPath)
-                if (hasCamera) {
-                    if (camRotDeg != 0f) canvas.rotate(camRotDeg)
-                    if (camZoom != 1f) canvas.scale(camZoom, camZoom)
-                    if (camPanX != 0f || camPanY != 0f) canvas.translate(camPanX * boxW, camPanY * boxH)
-                }
-                canvas.drawBitmap(bmp, srcRect, dstRect, bmpPaint)
+                drawPipContentAndFx()
                 canvas.restore()
             } else {
-                if (hasCamera) {
-                    canvas.save()
-                    canvas.clipRect(dstRect)
-                    if (camRotDeg != 0f) canvas.rotate(camRotDeg)
-                    if (camZoom != 1f) canvas.scale(camZoom, camZoom)
-                    if (camPanX != 0f || camPanY != 0f) canvas.translate(camPanX * boxW, camPanY * boxH)
-                    canvas.drawBitmap(bmp, srcRect, dstRect, bmpPaint)
-                    canvas.restore()
-                } else {
-                    canvas.drawBitmap(bmp, srcRect, dstRect, bmpPaint)
-                }
+                drawPipContentAndFx()
             }
 
             if (clip.borderWidthDp > 0.2f && !hasMask) {

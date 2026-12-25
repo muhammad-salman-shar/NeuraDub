@@ -1,5 +1,13 @@
 package com.neurasamu.build.neura_dub.ui.screens
 
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import com.neurasamu.build.neura_dub.ui.components.InteractiveCropBoxOverlay
+import com.neurasamu.build.neura_dub.ui.components.InteractiveMaskStageOverlay
+
 import com.neurasamu.build.neura_dub.media.PipLayerRenderer
 
 import androidx.compose.runtime.rememberUpdatedState
@@ -227,6 +235,8 @@ fun EditorScreen(
     var showExtractVideoPicker by remember { mutableStateOf(false) }
     var showPipMediaPicker by remember { mutableStateOf(false) }
     var pipPickerReplaceMode by remember { mutableStateOf(false) }
+    var pipSubToolOwnerId by remember { mutableStateOf<String?>(null) }
+    var pipSubToolReturnSnapshot by remember { mutableStateOf<EditSnapshot?>(null) }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -247,6 +257,12 @@ fun EditorScreen(
             showExtractVideoPicker = false
         } else if (showPipMediaPicker) {
             showPipMediaPicker = false
+        } else if (pipSubToolOwnerId != null) {
+            val returnSnap = pipSubToolReturnSnapshot
+            if (returnSnap != null) onUpdateEdit { returnSnap }
+            pipSubToolOwnerId = null
+            pipSubToolReturnSnapshot = null
+            onSelectVideoTool(VideoTool.PIP)
         } else {
             onDockBackClick()
         }
@@ -436,7 +452,58 @@ fun EditorScreen(
     var isHslColorPickerActive by remember { mutableStateOf(false) }
     var hslSampledColorHex by remember { mutableStateOf<Long?>(null) }
 
-    LaunchedEffect(isFilterAdjustMode) {
+    val activePipSubToolId = pipSubToolOwnerId?.takeIf { pid ->
+        dockLevel == DockLevel.TOOL_DETAIL &&
+            activeVideoTool in setOf(
+                VideoTool.FILTER,
+                VideoTool.ANIMATION,
+                VideoTool.EFFECTS,
+                VideoTool.CROP,
+                VideoTool.MASK,
+                VideoTool.SPEED,
+                VideoTool.CAMERA
+            ) &&
+            project.editState.pipClips.any { it.id == pid }
+    }
+    val activePipSubToolTarget = activePipSubToolId?.let { pid ->
+        project.editState.pipClips.find { it.id == pid }
+    }
+    val (pipAwareProject, pipAwareOnUpdate) = withPipEffectsProxy(project, activePipSubToolId, onUpdateEdit)
+
+    fun enterPipSubTool(tool: VideoTool) {
+        val owner = selectedPipClipId ?: project.editState.pipClips.lastOrNull()?.id ?: return
+        pipSubToolOwnerId = owner
+        pipSubToolReturnSnapshot = project.editState
+        selectedPipClipId = owner
+        onSelectVideoTool(tool)
+    }
+
+    fun finishPipSubToolOrMain(confirm: Boolean) {
+        val owner = pipSubToolOwnerId
+        if (owner != null) {
+            if (!confirm) {
+                val snapBack = pipSubToolReturnSnapshot
+                if (snapBack != null) onUpdateEdit { snapBack }
+            }
+            pipSubToolOwnerId = null
+            pipSubToolReturnSnapshot = null
+            selectedPipClipId = owner
+            onSelectVideoTool(VideoTool.PIP)
+        } else if (confirm) {
+            onConfirmToolEditSession()
+        } else {
+            onCancelToolEditSession()
+        }
+    }
+
+    LaunchedEffect(activeVideoTool, dockLevel) {
+        if (dockLevel != DockLevel.TOOL_DETAIL || activeVideoTool == null) {
+            pipSubToolOwnerId = null
+            pipSubToolReturnSnapshot = null
+        }
+    }
+
+    LaunchedEffect(isFilterAdjustMode, activePipSubToolId) {
         if (!isFilterAdjustMode) {
             isCompareOriginalHeld = false
             isAdjustEditorOpen = false
@@ -445,16 +512,19 @@ fun EditorScreen(
             adjustWasAutoCreated = false
             selectedAdjustLayerId = null
         } else {
-            val existing = project.editState.activeEffectsPlan?.adjustmentLayers.orEmpty()
+            val targetPip = activePipSubToolTarget
+            val existing = pipAwareProject.editState.activeEffectsPlan?.adjustmentLayers.orEmpty()
             if (existing.isEmpty()) {
                 val newId = "adj_${java.util.UUID.randomUUID().toString().take(8)}"
+                val startMs = targetPip?.startTimeMs ?: 0L
+                val durMs = (targetPip?.durationMs ?: totalProjectDurMs).coerceAtLeast(1000L)
                 val newLayer = com.neurasamu.build.neura_dub.model.EffectsAdjustmentLayer(
                     id = newId,
-                    startMs = 0L,
-                    durationMs = totalProjectDurMs.coerceAtLeast(1000L),
+                    startMs = startMs,
+                    durationMs = durMs,
                     label = "Adjust 1"
                 )
-                onUpdateEdit { s ->
+                pipAwareOnUpdate { s ->
                     val plan = s.activeEffectsPlan
                         ?: com.neurasamu.build.neura_dub.model.CompiledEffectsPlan(schemaVersion = 4, name = "Color Grade")
                     s.copy(activeEffectsPlan = plan.copy(adjustmentLayers = plan.adjustmentLayers + newLayer))
@@ -482,13 +552,13 @@ fun EditorScreen(
             selectedTextClipId = project.editState.textClips.firstOrNull()?.id
         }
     }
-    LaunchedEffect(isAnimToolMode) {
+    LaunchedEffect(isAnimToolMode, activePipSubToolId) {
         if (!isAnimToolMode) {
             isAnimPickerOpen = false
             isAnimDirectEditOpen = false
             selectedAnimClipId = null
         } else if (selectedAnimClipId == null) {
-            selectedAnimClipId = project.editState.activeEffectsPlan?.comboAnimations?.firstOrNull()?.id
+            selectedAnimClipId = pipAwareProject.editState.activeEffectsPlan?.comboAnimations?.firstOrNull()?.id
         }
     }
     LaunchedEffect(isKeyframeToolMode) {
@@ -497,21 +567,23 @@ fun EditorScreen(
     LaunchedEffect(isCutoutToolMode) {
         if (!isCutoutToolMode) isMainChromaReticleActive = false
     }
-    LaunchedEffect(isPipToolMode) {
+    LaunchedEffect(isPipToolMode, activePipSubToolId) {
         if (!isPipToolMode) {
-            selectedPipClipId = null
+            if (activePipSubToolId == null) {
+                selectedPipClipId = null
+            }
             isPipChromaReticleActive = false
         } else if (selectedPipClipId == null) {
             selectedPipClipId = project.editState.pipClips.firstOrNull()?.id
         }
     }
-    LaunchedEffect(isEffectToolMode) {
+    LaunchedEffect(isEffectToolMode, activePipSubToolId) {
         if (!isEffectToolMode) {
             isEffectPickerOpen = false
             isEffectDirectEditOpen = false
             selectedEffectClipId = null
         } else if (selectedEffectClipId == null) {
-            selectedEffectClipId = project.editState.activeEffectsPlan?.visualEffects?.firstOrNull()?.id
+            selectedEffectClipId = pipAwareProject.editState.activeEffectsPlan?.visualEffects?.firstOrNull()?.id
         }
     }
 
@@ -565,11 +637,21 @@ fun EditorScreen(
                 trackSeedX = trackSeedX,
                 trackSeedY = trackSeedY,
                 onUpdateTrackSeed = { nx, ny -> trackSeedX = nx; trackSeedY = ny },
-                isCropToolActive = isCropToolMode,
+                isCropToolActive = isCropToolMode && activePipSubToolTarget == null,
                 onUpdateCrop = { l, t, r, b ->
                     onUpdateEdit { s -> s.copy(cropLeft = l, cropTop = t, cropRight = r, cropBottom = b) }
                 },
-                isMaskToolActive = isMaskToolMode,
+                activePipCropTarget = if (isCropToolMode) activePipSubToolTarget else null,
+                onUpdatePipCrop = { pid, l, t, r, b ->
+                    onUpdateEdit { s ->
+                        s.copy(pipClips = s.pipClips.map { pc ->
+                            if (pc.id == pid) pc.copy(cropLeft = l, cropTop = t, cropRight = r, cropBottom = b) else pc
+                        })
+                    }
+                },
+                isMaskToolActive = isMaskToolMode && activePipSubToolTarget == null,
+                activePipMaskTarget = if (isMaskToolMode) activePipSubToolTarget else null,
+                editingPipBadgeLabel = activePipSubToolTarget?.label,
                 isPipToolMode = isPipToolMode,
                 isKeyframeToolMode = isKeyframeToolMode || (
                     (isVideoClipSelected || isCanvasToolMode || isCameraToolMode) &&
@@ -642,9 +724,9 @@ fun EditorScreen(
                 },
                 onUpdateMask = { transform ->
                     val tMs = currentTimeMsState.value
-                    onUpdateEdit { s ->
-                        val plan = s.activeEffectsPlan ?: return@onUpdateEdit s
-                        if (plan.maskLayers.isEmpty()) return@onUpdateEdit s
+                    pipAwareOnUpdate { s ->
+                        val plan = s.activeEffectsPlan ?: return@pipAwareOnUpdate s
+                        if (plan.maskLayers.isEmpty()) return@pipAwareOnUpdate s
                         val rawMask = plan.maskLayers.last()
                         val resolved = UniversalKeyframeEngine.resolveMaskAt(rawMask, tMs)
                         val after = transform(resolved)
@@ -909,56 +991,125 @@ fun EditorScreen(
                     onExtractAudio = { onExtractAudioFromVideoClip(activeVideoClip.id) }
                 )
             } else if (isCropToolMode) {
-                val cropClipW = (activeVideoClip?.width ?: 1920).coerceAtLeast(1)
-                val cropClipH = (activeVideoClip?.height ?: 1080).coerceAtLeast(1)
-                val cropClipRatio = cropClipW.toFloat() / cropClipH.toFloat()
-                CropToolBottomPanel(
-                    state = project.editState,
-                    sourceWidth = cropClipW,
-                    sourceHeight = cropClipH,
-                    onRotate90 = {
-                        onUpdateEdit { s -> s.copy(rotationDeg = (s.rotationDeg + 90) % 360) }
-                    },
-                    onFlipHorizontal = {
-                        onUpdateEdit { s -> s.copy(flipHorizontal = !s.flipHorizontal) }
-                    },
-                    onSelectAspectPreset = { presetId ->
-                        onUpdateEdit { s ->
-                            if (presetId == "free") {
-                                s.copy(cropAspectPreset = "free")
-                            } else {
-                                val box = computeCenteredCropForPreset(presetId, cropClipRatio)
+                val pipCrop = activePipSubToolTarget
+                if (pipCrop != null) {
+                    val pipSrcW = (1080f * pipCrop.aspectRatio.coerceIn(0.25f, 3.5f)).roundToInt().coerceAtLeast(100)
+                    val pipSrcH = 1080
+                    val pipRatio = pipSrcW.toFloat() / pipSrcH.toFloat()
+                    val pipCropState = project.editState.copy(
+                        cropLeft = pipCrop.cropLeft,
+                        cropTop = pipCrop.cropTop,
+                        cropRight = pipCrop.cropRight,
+                        cropBottom = pipCrop.cropBottom,
+                        cropAspectPreset = pipCrop.cropAspectPreset,
+                        rotationDeg = pipCrop.rotationDeg.roundToInt(),
+                        flipHorizontal = pipCrop.flipHorizontal
+                    )
+                    val pid = pipCrop.id
+                    CropToolBottomPanel(
+                        state = pipCropState,
+                        sourceWidth = pipSrcW,
+                        sourceHeight = pipSrcH,
+                        onRotate90 = {
+                            onUpdateEdit { s ->
+                                s.copy(pipClips = s.pipClips.map { pc ->
+                                    if (pc.id == pid) pc.copy(rotationDeg = (pc.rotationDeg + 90f) % 360f) else pc
+                                })
+                            }
+                        },
+                        onFlipHorizontal = {
+                            onUpdateEdit { s ->
+                                s.copy(pipClips = s.pipClips.map { pc ->
+                                    if (pc.id == pid) pc.copy(flipHorizontal = !pc.flipHorizontal) else pc
+                                })
+                            }
+                        },
+                        onSelectAspectPreset = { presetId ->
+                            onUpdateEdit { s ->
+                                s.copy(pipClips = s.pipClips.map { pc ->
+                                    if (pc.id != pid) pc
+                                    else if (presetId == "free") pc.copy(cropAspectPreset = "free")
+                                    else {
+                                        val box = computeCenteredCropForPreset(presetId, pipRatio)
+                                        pc.copy(
+                                            cropAspectPreset = presetId,
+                                            cropLeft = box[0],
+                                            cropTop = box[1],
+                                            cropRight = box[2],
+                                            cropBottom = box[3]
+                                        )
+                                    }
+                                })
+                            }
+                        },
+                        onResetCrop = {
+                            onUpdateEdit { s ->
+                                s.copy(pipClips = s.pipClips.map { pc ->
+                                    if (pc.id == pid) pc.copy(
+                                        cropLeft = 0f,
+                                        cropTop = 0f,
+                                        cropRight = 1f,
+                                        cropBottom = 1f,
+                                        cropAspectPreset = "free"
+                                    ) else pc
+                                })
+                            }
+                        },
+                        onCancel = { finishPipSubToolOrMain(confirm = false) },
+                        onConfirm = { finishPipSubToolOrMain(confirm = true) }
+                    )
+                } else {
+                    val cropClipW = (activeVideoClip?.width ?: 1920).coerceAtLeast(1)
+                    val cropClipH = (activeVideoClip?.height ?: 1080).coerceAtLeast(1)
+                    val cropClipRatio = cropClipW.toFloat() / cropClipH.toFloat()
+                    CropToolBottomPanel(
+                        state = project.editState,
+                        sourceWidth = cropClipW,
+                        sourceHeight = cropClipH,
+                        onRotate90 = {
+                            onUpdateEdit { s -> s.copy(rotationDeg = (s.rotationDeg + 90) % 360) }
+                        },
+                        onFlipHorizontal = {
+                            onUpdateEdit { s -> s.copy(flipHorizontal = !s.flipHorizontal) }
+                        },
+                        onSelectAspectPreset = { presetId ->
+                            onUpdateEdit { s ->
+                                if (presetId == "free") {
+                                    s.copy(cropAspectPreset = "free")
+                                } else {
+                                    val box = computeCenteredCropForPreset(presetId, cropClipRatio)
+                                    s.copy(
+                                        cropAspectPreset = presetId,
+                                        cropLeft = box[0],
+                                        cropTop = box[1],
+                                        cropRight = box[2],
+                                        cropBottom = box[3]
+                                    )
+                                }
+                            }
+                        },
+                        onResetCrop = {
+                            onUpdateEdit { s ->
                                 s.copy(
-                                    cropAspectPreset = presetId,
-                                    cropLeft = box[0],
-                                    cropTop = box[1],
-                                    cropRight = box[2],
-                                    cropBottom = box[3]
+                                    cropLeft = 0f,
+                                    cropTop = 0f,
+                                    cropRight = 1f,
+                                    cropBottom = 1f,
+                                    cropAspectPreset = "free"
                                 )
                             }
-                        }
-                    },
-                    onResetCrop = {
-                        onUpdateEdit { s ->
-                            s.copy(
-                                cropLeft = 0f,
-                                cropTop = 0f,
-                                cropRight = 1f,
-                                cropBottom = 1f,
-                                cropAspectPreset = "free"
-                            )
-                        }
-                    },
-                    onCancel = onCancelToolEditSession,
-                    onConfirm = onConfirmToolEditSession
-                )
+                        },
+                        onCancel = onCancelToolEditSession,
+                        onConfirm = onConfirmToolEditSession
+                    )
+                }
             } else if (isMaskToolMode) {
                 MaskToolBottomPanel(
-                    state = project.editState,
+                    state = pipAwareProject.editState,
                     totalDurationMs = totalProjectDurMs,
-                    onUpdateEdit = onUpdateEdit,
-                    onCancel = onCancelToolEditSession,
-                    onConfirm = onConfirmToolEditSession
+                    onUpdateEdit = pipAwareOnUpdate,
+                    onCancel = { finishPipSubToolOrMain(confirm = false) },
+                    onConfirm = { finishPipSubToolOrMain(confirm = true) }
                 )
             } else if (isKeyframeToolMode) {
                 val liveKfMs by currentTimeMsState.collectAsState()
@@ -992,6 +1143,9 @@ fun EditorScreen(
                     onOpenInAppPipPicker = { isReplace ->
                         pipPickerReplaceMode = isReplace
                         showPipMediaPicker = true
+                    },
+                    onOpenPipMainTool = { targetTool ->
+                        enterPipSubTool(targetTool)
                     },
                     onUpdateEdit = onUpdateEdit,
                     onCancel = {
@@ -1187,13 +1341,13 @@ fun EditorScreen(
                     color = Color(0xFF141418)
                 ) {
                     ManualAnimationStudioSheet(
-                        project = project,
+                        project = pipAwareProject,
                         currentTimeMs = currentTimeMsState.value,
                         savedPresets = savedEffectsPresets,
                         onSavePreset = onSaveEffectsPreset,
                         onDeletePreset = onDeleteEffectsPreset,
                         onApplyJsonEffects = onApplyMakeEffects,
-                        onUpdateEdit = onUpdateEdit,
+                        onUpdateEdit = pipAwareOnUpdate,
                         onDone = {
                             isAnimPickerOpen = false
                             isAnimDirectEditOpen = false
@@ -1210,13 +1364,13 @@ fun EditorScreen(
                     color = Color(0xFF141418)
                 ) {
                     ManualEffectsShaderSheet(
-                        project = project,
+                        project = pipAwareProject,
                         currentTimeMs = currentTimeMsState.value,
                         savedPresets = savedEffectsPresets,
                         onSavePreset = onSaveEffectsPreset,
                         onDeletePreset = onDeleteEffectsPreset,
                         onApplyJsonEffects = onApplyMakeEffects,
-                        onUpdateEdit = onUpdateEdit,
+                        onUpdateEdit = pipAwareOnUpdate,
                         onDone = {
                             isEffectPickerOpen = false
                             isEffectDirectEditOpen = false
@@ -1228,7 +1382,7 @@ fun EditorScreen(
                     )
                 }
             } else if (isAnimToolMode) {
-                val animClips = project.editState.activeEffectsPlan?.comboAnimations.orEmpty()
+                val animClips = pipAwareProject.editState.activeEffectsPlan?.comboAnimations.orEmpty()
                 val selAnimClip = animClips.find { it.id == selectedAnimClipId }
                 val canSplitAnim = selAnimClip != null && selAnimClip.durationMs >= 260L
                 AnimationActionToolbar(
@@ -1258,8 +1412,8 @@ fun EditorScreen(
                             startMs = splitAt,
                             durationMs = (src.startMs + src.durationMs - splitAt).coerceAtLeast(120L)
                         )
-                        onUpdateEdit { s ->
-                            val plan = s.activeEffectsPlan ?: return@onUpdateEdit s
+                        pipAwareOnUpdate { s ->
+                            val plan = s.activeEffectsPlan ?: return@pipAwareOnUpdate s
                             val updated = plan.comboAnimations.flatMap { if (it.id == src.id) listOf(left, right) else listOf(it) }
                             s.copy(activeEffectsPlan = plan.copy(comboAnimations = updated))
                         }
@@ -1276,16 +1430,16 @@ fun EditorScreen(
                             startMs = nextStart,
                             laneIndex = freeLane
                         )
-                        onUpdateEdit { s ->
-                            val plan = s.activeEffectsPlan ?: return@onUpdateEdit s
+                        pipAwareOnUpdate { s ->
+                            val plan = s.activeEffectsPlan ?: return@pipAwareOnUpdate s
                             s.copy(activeEffectsPlan = plan.copy(comboAnimations = plan.comboAnimations + dup))
                         }
                         selectedAnimClipId = dup.id
                     },
                     onDeleteSelected = {
                         val delId = selAnimClip?.id ?: return@AnimationActionToolbar
-                        onUpdateEdit { s ->
-                            val plan = s.activeEffectsPlan ?: return@onUpdateEdit s
+                        pipAwareOnUpdate { s ->
+                            val plan = s.activeEffectsPlan ?: return@pipAwareOnUpdate s
                             s.copy(activeEffectsPlan = plan.copy(comboAnimations = plan.comboAnimations.filterNot { it.id == delId }))
                         }
                         selectedAnimClipId = null
@@ -1293,16 +1447,16 @@ fun EditorScreen(
                     onCancel = {
                         isAnimPickerOpen = false
                         selectedAnimClipId = null
-                        onCancelToolEditSession()
+                        finishPipSubToolOrMain(confirm = false)
                     },
                     onConfirm = {
                         isAnimPickerOpen = false
                         selectedAnimClipId = null
-                        onConfirmToolEditSession()
+                        finishPipSubToolOrMain(confirm = true)
                     }
                 )
             } else if (isEffectToolMode) {
-                val fxClips = project.editState.activeEffectsPlan?.visualEffects.orEmpty()
+                val fxClips = pipAwareProject.editState.activeEffectsPlan?.visualEffects.orEmpty()
                 val selFxClip = fxClips.find { it.id == selectedEffectClipId }
                 val canSplitFx = selFxClip != null && selFxClip.durationMs >= 320L
                 EffectsActionToolbar(
@@ -1332,8 +1486,8 @@ fun EditorScreen(
                             startMs = splitAt,
                             durationMs = (src.startMs + src.durationMs - splitAt).coerceAtLeast(150L)
                         )
-                        onUpdateEdit { s ->
-                            val plan = s.activeEffectsPlan ?: return@onUpdateEdit s
+                        pipAwareOnUpdate { s ->
+                            val plan = s.activeEffectsPlan ?: return@pipAwareOnUpdate s
                             val updated = plan.visualEffects.flatMap { if (it.id == src.id) listOf(left, right) else listOf(it) }
                             s.copy(activeEffectsPlan = plan.copy(visualEffects = updated))
                         }
@@ -1350,16 +1504,16 @@ fun EditorScreen(
                             startMs = nextStart,
                             laneIndex = freeLane
                         )
-                        onUpdateEdit { s ->
-                            val plan = s.activeEffectsPlan ?: return@onUpdateEdit s
+                        pipAwareOnUpdate { s ->
+                            val plan = s.activeEffectsPlan ?: return@pipAwareOnUpdate s
                             s.copy(activeEffectsPlan = plan.copy(visualEffects = plan.visualEffects + dup))
                         }
                         selectedEffectClipId = dup.id
                     },
                     onDeleteSelected = {
                         val delId = selFxClip?.id ?: return@EffectsActionToolbar
-                        onUpdateEdit { s ->
-                            val plan = s.activeEffectsPlan ?: return@onUpdateEdit s
+                        pipAwareOnUpdate { s ->
+                            val plan = s.activeEffectsPlan ?: return@pipAwareOnUpdate s
                             s.copy(activeEffectsPlan = plan.copy(visualEffects = plan.visualEffects.filterNot { it.id == delId }))
                         }
                         selectedEffectClipId = null
@@ -1368,17 +1522,17 @@ fun EditorScreen(
                         isEffectPickerOpen = false
                         isEffectDirectEditOpen = false
                         selectedEffectClipId = null
-                        onCancelToolEditSession()
+                        finishPipSubToolOrMain(confirm = false)
                     },
                     onConfirm = {
                         isEffectPickerOpen = false
                         isEffectDirectEditOpen = false
                         selectedEffectClipId = null
-                        onConfirmToolEditSession()
+                        finishPipSubToolOrMain(confirm = true)
                     }
                 )
             } else if (isFilterAdjustMode) {
-                val adjLayers = project.editState.activeEffectsPlan?.adjustmentLayers.orEmpty()
+                val adjLayers = pipAwareProject.editState.activeEffectsPlan?.adjustmentLayers.orEmpty()
                 val selAdj = adjLayers.find { it.id == selectedAdjustLayerId }
                 if (isAdjustEditorOpen && selAdj != null) {
                     ProColorAdjustBottomScreen(
@@ -1391,8 +1545,8 @@ fun EditorScreen(
                         onDismissHslPicker = { isHslColorPickerActive = false },
                         onUpdateLayer = { transform ->
                             val targetId = selAdj.id
-                            onUpdateEdit { s ->
-                                val plan = s.activeEffectsPlan ?: return@onUpdateEdit s
+                            pipAwareOnUpdate { s ->
+                                val plan = s.activeEffectsPlan ?: return@pipAwareOnUpdate s
                                 val updated = plan.adjustmentLayers.map { al ->
                                     if (al.id == targetId) transform(al) else al
                                 }
@@ -1404,17 +1558,17 @@ fun EditorScreen(
                             val targetId = selAdj.id
                             val backup = adjustEditBackup
                             if (adjustWasAutoCreated) {
-                                onUpdateEdit { s ->
-                                    val plan = s.activeEffectsPlan ?: return@onUpdateEdit s
+                                pipAwareOnUpdate { s ->
+                                    val plan = s.activeEffectsPlan ?: return@pipAwareOnUpdate s
                                     s.copy(activeEffectsPlan = plan.copy(adjustmentLayers = plan.adjustmentLayers.filterNot { it.id == targetId }))
                                 }
                                 isAdjustEditorOpen = false
                                 adjustWasAutoCreated = false
-                                onCancelToolEditSession()
+                                finishPipSubToolOrMain(confirm = false)
                             } else {
                                 if (backup != null) {
-                                    onUpdateEdit { s ->
-                                        val plan = s.activeEffectsPlan ?: return@onUpdateEdit s
+                                    pipAwareOnUpdate { s ->
+                                        val plan = s.activeEffectsPlan ?: return@pipAwareOnUpdate s
                                         s.copy(activeEffectsPlan = plan.copy(adjustmentLayers = plan.adjustmentLayers.map { if (it.id == targetId) backup else it }))
                                     }
                                 }
@@ -1449,7 +1603,7 @@ fun EditorScreen(
                                 laneIndex = freeAdjLane,
                                 label = "Adjust $nextIdx"
                             )
-                            onUpdateEdit { s ->
+                            pipAwareOnUpdate { s ->
                                 val plan = s.activeEffectsPlan
                                     ?: com.neurasamu.build.neura_dub.model.CompiledEffectsPlan(schemaVersion = 4, name = "Color Grade")
                                 s.copy(activeEffectsPlan = plan.copy(adjustmentLayers = plan.adjustmentLayers + newLayer))
@@ -1480,8 +1634,8 @@ fun EditorScreen(
                                 startMs = splitAt,
                                 durationMs = (src.startMs + src.durationMs - splitAt).coerceAtLeast(150L)
                             )
-                            onUpdateEdit { s ->
-                                val plan = s.activeEffectsPlan ?: return@onUpdateEdit s
+                            pipAwareOnUpdate { s ->
+                                val plan = s.activeEffectsPlan ?: return@pipAwareOnUpdate s
                                 val updated = plan.adjustmentLayers.flatMap { if (it.id == src.id) listOf(left, right) else listOf(it) }
                                 s.copy(activeEffectsPlan = plan.copy(adjustmentLayers = updated))
                             }
@@ -1499,16 +1653,16 @@ fun EditorScreen(
                                 laneIndex = freeAdjLane,
                                 label = "${src.label.take(18)} Copy"
                             )
-                            onUpdateEdit { s ->
-                                val plan = s.activeEffectsPlan ?: return@onUpdateEdit s
+                            pipAwareOnUpdate { s ->
+                                val plan = s.activeEffectsPlan ?: return@pipAwareOnUpdate s
                                 s.copy(activeEffectsPlan = plan.copy(adjustmentLayers = plan.adjustmentLayers + dup))
                             }
                             selectedAdjustLayerId = dup.id
                         },
                         onDeleteSelected = {
                             val delId = selAdj?.id ?: return@AdjustActionToolbar
-                            onUpdateEdit { s ->
-                                val plan = s.activeEffectsPlan ?: return@onUpdateEdit s
+                            pipAwareOnUpdate { s ->
+                                val plan = s.activeEffectsPlan ?: return@pipAwareOnUpdate s
                                 s.copy(activeEffectsPlan = plan.copy(adjustmentLayers = plan.adjustmentLayers.filterNot { it.id == delId }))
                             }
                             selectedAdjustLayerId = null
@@ -1517,13 +1671,13 @@ fun EditorScreen(
                             isHslColorPickerActive = false
                             isAdjustEditorOpen = false
                             selectedAdjustLayerId = null
-                            onCancelToolEditSession()
+                            finishPipSubToolOrMain(confirm = false)
                         },
                         onConfirm = {
                             isHslColorPickerActive = false
                             isAdjustEditorOpen = false
                             selectedAdjustLayerId = null
-                            onConfirmToolEditSession()
+                            finishPipSubToolOrMain(confirm = true)
                         }
                     )
                 }
@@ -1533,7 +1687,7 @@ fun EditorScreen(
                     activeVideoTool = activeVideoTool,
                     activeAudioTool = activeAudioTool,
                     activeVideoClip = activeVideoClip,
-                    selectedPipClipId = selectedPipClipId,
+                    selectedPipClipId = activePipSubToolId ?: selectedPipClipId,
                     selectedAudioClip = selectedAudioClip,
                     isVideoClipSelected = isVideoClipSelected,
                     canSplitAudio = canSplitAudio,
@@ -1567,8 +1721,8 @@ fun EditorScreen(
                     onStopDubRecording = onStopDubRecording,
                     onResetDubRecording = onResetDubRecording,
                     onCancelDubRecordingAndClose = onCancelDubRecordingAndClose,
-                    onConfirmToolEditSession = onConfirmToolEditSession,
-                    onCancelToolEditSession = onCancelToolEditSession,
+                    onConfirmToolEditSession = { finishPipSubToolOrMain(confirm = true) },
+                    onCancelToolEditSession = { finishPipSubToolOrMain(confirm = false) },
                     onMicPermissionDenied = onMicPermissionDenied,
                     onUpdateEdit = onUpdateEdit,
                     onSelectCanvasPreset = onSelectCanvasPreset,
@@ -1601,7 +1755,7 @@ fun EditorScreen(
 
             if (!((isAnimToolMode && isAnimPickerOpen) || (isEffectToolMode && isEffectPickerOpen))) {
             InShotCenterTimeline(
-                project = project,
+                project = if (activePipSubToolId != null && (isAnimToolMode || isEffectToolMode || isFilterAdjustMode)) pipAwareProject else project,
                 totalDurationMs = totalProjectDurMs,
                 currentTimeMsState = currentTimeMsState,
                 isPlaying = isPlaying,
@@ -1674,8 +1828,8 @@ fun EditorScreen(
                     isAnimPickerOpen = true
                 },
                 onLiveTrimAnimationLeft = { id, deltaMs ->
-                    onUpdateEdit { s ->
-                        val plan = s.activeEffectsPlan ?: return@onUpdateEdit s
+                    pipAwareOnUpdate { s ->
+                        val plan = s.activeEffectsPlan ?: return@pipAwareOnUpdate s
                         val updated = plan.comboAnimations.map { ac ->
                             if (ac.id == id) {
                                 val oldEnd = ac.startMs + ac.durationMs
@@ -1687,8 +1841,8 @@ fun EditorScreen(
                     }
                 },
                 onLiveTrimAnimationRight = { id, deltaMs ->
-                    onUpdateEdit { s ->
-                        val plan = s.activeEffectsPlan ?: return@onUpdateEdit s
+                    pipAwareOnUpdate { s ->
+                        val plan = s.activeEffectsPlan ?: return@pipAwareOnUpdate s
                         val updated = plan.comboAnimations.map { ac ->
                             if (ac.id == id) {
                                 val maxDur = (totalProjectDurMs - ac.startMs).coerceAtLeast(150L)
@@ -1700,14 +1854,14 @@ fun EditorScreen(
                     }
                 },
                 onMoveAnimation = { id, reqStartMs, reqLane ->
-                    onUpdateEdit { s ->
-                        val plan = s.activeEffectsPlan ?: return@onUpdateEdit s
-                        val moving = plan.comboAnimations.find { it.id == id } ?: return@onUpdateEdit s
+                    pipAwareOnUpdate { s ->
+                        val plan = s.activeEffectsPlan ?: return@pipAwareOnUpdate s
+                        val moving = plan.comboAnimations.find { it.id == id } ?: return@pipAwareOnUpdate s
                         val clamped = reqStartMs.coerceIn(0L, (totalProjectDurMs - moving.durationMs).coerceAtLeast(0L))
                         val desiredLane = reqLane.coerceIn(0, StripLaneCollisionEngine.MAX_STRIP_LANES - 1)
                         val spans = plan.comboAnimations.map { StripLaneCollisionEngine.Span(it.id, it.startMs, it.durationMs, it.laneIndex) }
                         if (StripLaneCollisionEngine.hasOverlap(spans, desiredLane, clamped, moving.durationMs, excludeId = id)) {
-                            return@onUpdateEdit s
+                            return@pipAwareOnUpdate s
                         }
                         val updated = plan.comboAnimations.map { ac ->
                             if (ac.id == id) ac.copy(startMs = clamped, laneIndex = desiredLane) else ac
@@ -1719,15 +1873,15 @@ fun EditorScreen(
                 selectedAdjustmentId = selectedAdjustLayerId,
                 onSelectAdjustment = { id -> selectedAdjustLayerId = id },
                 onEditAdjustment = { id ->
-                    val target = project.editState.activeEffectsPlan?.adjustmentLayers?.find { it.id == id }
+                    val target = pipAwareProject.editState.activeEffectsPlan?.adjustmentLayers?.find { it.id == id }
                     selectedAdjustLayerId = id
                     adjustEditBackup = target
                     adjustWasAutoCreated = false
                     isAdjustEditorOpen = true
                 },
                 onLiveTrimAdjustmentLeft = { id, deltaMs ->
-                    onUpdateEdit { s ->
-                        val plan = s.activeEffectsPlan ?: return@onUpdateEdit s
+                    pipAwareOnUpdate { s ->
+                        val plan = s.activeEffectsPlan ?: return@pipAwareOnUpdate s
                         val updated = plan.adjustmentLayers.map { al ->
                             if (al.id == id) {
                                 val endMs = al.startMs + al.durationMs
@@ -1739,8 +1893,8 @@ fun EditorScreen(
                     }
                 },
                 onLiveTrimAdjustmentRight = { id, deltaMs ->
-                    onUpdateEdit { s ->
-                        val plan = s.activeEffectsPlan ?: return@onUpdateEdit s
+                    pipAwareOnUpdate { s ->
+                        val plan = s.activeEffectsPlan ?: return@pipAwareOnUpdate s
                         val updated = plan.adjustmentLayers.map { al ->
                             if (al.id == id) {
                                 val maxDur = (totalProjectDurMs - al.startMs).coerceAtLeast(150L)
@@ -1752,14 +1906,14 @@ fun EditorScreen(
                     }
                 },
                 onMoveAdjustment = { id, reqStartMs, reqLane ->
-                    onUpdateEdit { s ->
-                        val plan = s.activeEffectsPlan ?: return@onUpdateEdit s
-                        val moving = plan.adjustmentLayers.find { it.id == id } ?: return@onUpdateEdit s
+                    pipAwareOnUpdate { s ->
+                        val plan = s.activeEffectsPlan ?: return@pipAwareOnUpdate s
+                        val moving = plan.adjustmentLayers.find { it.id == id } ?: return@pipAwareOnUpdate s
                         val clamped = reqStartMs.coerceIn(0L, (totalProjectDurMs - moving.durationMs).coerceAtLeast(0L))
                         val desiredLane = reqLane.coerceIn(0, StripLaneCollisionEngine.MAX_STRIP_LANES - 1)
                         val spans = plan.adjustmentLayers.map { StripLaneCollisionEngine.Span(it.id, it.startMs, it.durationMs, it.laneIndex) }
                         if (StripLaneCollisionEngine.hasOverlap(spans, desiredLane, clamped, moving.durationMs, excludeId = id)) {
-                            return@onUpdateEdit s
+                            return@pipAwareOnUpdate s
                         }
                         val updated = plan.adjustmentLayers.map { al ->
                             if (al.id == id) al.copy(startMs = clamped, laneIndex = desiredLane) else al
@@ -1776,8 +1930,8 @@ fun EditorScreen(
                     isEffectPickerOpen = true
                 },
                 onLiveTrimEffectLeft = { id, deltaMs ->
-                    onUpdateEdit { s ->
-                        val plan = s.activeEffectsPlan ?: return@onUpdateEdit s
+                    pipAwareOnUpdate { s ->
+                        val plan = s.activeEffectsPlan ?: return@pipAwareOnUpdate s
                         val updated = plan.visualEffects.map { fx ->
                             if (fx.id == id) {
                                 val oldEnd = fx.startMs + fx.durationMs
@@ -1789,8 +1943,8 @@ fun EditorScreen(
                     }
                 },
                 onLiveTrimEffectRight = { id, deltaMs ->
-                    onUpdateEdit { s ->
-                        val plan = s.activeEffectsPlan ?: return@onUpdateEdit s
+                    pipAwareOnUpdate { s ->
+                        val plan = s.activeEffectsPlan ?: return@pipAwareOnUpdate s
                         val updated = plan.visualEffects.map { fx ->
                             if (fx.id == id) {
                                 val maxDur = (totalProjectDurMs - fx.startMs).coerceAtLeast(200L)
@@ -1802,14 +1956,14 @@ fun EditorScreen(
                     }
                 },
                 onMoveEffect = { id, reqStartMs, reqLane ->
-                    onUpdateEdit { s ->
-                        val plan = s.activeEffectsPlan ?: return@onUpdateEdit s
-                        val moving = plan.visualEffects.find { it.id == id } ?: return@onUpdateEdit s
+                    pipAwareOnUpdate { s ->
+                        val plan = s.activeEffectsPlan ?: return@pipAwareOnUpdate s
+                        val moving = plan.visualEffects.find { it.id == id } ?: return@pipAwareOnUpdate s
                         val clamped = reqStartMs.coerceIn(0L, (totalProjectDurMs - moving.durationMs).coerceAtLeast(0L))
                         val desiredLane = reqLane.coerceIn(0, StripLaneCollisionEngine.MAX_STRIP_LANES - 1)
                         val spans = plan.visualEffects.map { StripLaneCollisionEngine.Span(it.id, it.startMs, it.durationMs, it.laneIndex) }
                         if (StripLaneCollisionEngine.hasOverlap(spans, desiredLane, clamped, moving.durationMs, excludeId = id)) {
-                            return@onUpdateEdit s
+                            return@pipAwareOnUpdate s
                         }
                         val updated = plan.visualEffects.map { fx ->
                             if (fx.id == id) fx.copy(startMs = clamped, laneIndex = desiredLane) else fx
@@ -2410,7 +2564,11 @@ private fun StudioStagePreview(
     isCameraToolActive: Boolean = false,
     isCropToolActive: Boolean = false,
     onUpdateCrop: (Float, Float, Float, Float) -> Unit = { _, _, _, _ -> },
+    activePipCropTarget: PipClipItem? = null,
+    onUpdatePipCrop: (String, Float, Float, Float, Float) -> Unit = { _, _, _, _, _ -> },
     isMaskToolActive: Boolean = false,
+    activePipMaskTarget: PipClipItem? = null,
+    editingPipBadgeLabel: String? = null,
     isPipToolMode: Boolean = false,
     isKeyframeToolMode: Boolean = false,
     onUpsertKeyframeTransform: (Long, Float, Float, Float, Float) -> Unit = { _, _, _, _, _ -> },
@@ -2601,6 +2759,113 @@ private fun StudioStagePreview(
                 onUpdatePip = onUpdatePipClip,
                 modifier = Modifier.fillMaxSize()
             )
+            // Build 26: Full-Screen PiP Crop reusing exact InteractiveCropBoxOverlay (main video untouched!)
+            if (activePipCropTarget != null) {
+                val cropCtx = LocalContext.current
+                val liveCropMs by currentTimeMsState.collectAsState()
+                val frameBucket = liveCropMs / 150L
+                val cropBmpState = remember(activePipCropTarget.id, activePipCropTarget.uriString) {
+                    mutableStateOf<android.graphics.Bitmap?>(null)
+                }
+                LaunchedEffect(activePipCropTarget.id, activePipCropTarget.uriString, frameBucket) {
+                    val bmp = withContext(Dispatchers.IO) {
+                        PipLayerRenderer.getPipBitmapAt(cropCtx, activePipCropTarget, liveCropMs)
+                    }
+                    if (bmp != null && !bmp.isRecycled) {
+                        cropBmpState.value = bmp
+                    }
+                }
+                val dispBmp = cropBmpState.value
+                val srcW = dispBmp?.width?.coerceAtLeast(1) ?: (1080f * activePipCropTarget.aspectRatio.coerceIn(0.25f, 3.5f)).roundToInt().coerceAtLeast(100)
+                val srcH = dispBmp?.height?.coerceAtLeast(1) ?: 1080
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (dispBmp != null && !dispBmp.isRecycled) {
+                        Image(
+                            bitmap = dispBmp.asImageBitmap(),
+                            contentDescription = "Crop PIP",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    rotationZ = activePipCropTarget.rotationDeg
+                                    scaleX = if (activePipCropTarget.flipHorizontal) -1f else 1f
+                                }
+                        )
+                    }
+                    InteractiveCropBoxOverlay(
+                        cropLeft = activePipCropTarget.cropLeft,
+                        cropTop = activePipCropTarget.cropTop,
+                        cropRight = activePipCropTarget.cropRight,
+                        cropBottom = activePipCropTarget.cropBottom,
+                        cropAspectPreset = activePipCropTarget.cropAspectPreset,
+                        sourceWidth = srcW,
+                        sourceHeight = srcH,
+                        onCropChange = { l, t, r, b ->
+                            onUpdatePipCrop(activePipCropTarget.id, l, t, r, b)
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+            // Build 26: Interactive PiP Mask reusing exact InteractiveMaskStageOverlay positioned on PiP box
+            if (activePipMaskTarget != null) {
+                val liveMaskMs by currentTimeMsState.collectAsState()
+                val resolvedPip = UniversalKeyframeEngine.resolvePipClipAt(activePipMaskTarget, liveMaskMs)
+                val resolvedMask = activePipMaskTarget.effectsPlan?.maskLayers?.lastOrNull()?.let {
+                    UniversalKeyframeEngine.resolveMaskAt(it, liveMaskMs)
+                }
+                if (resolvedMask != null) {
+                    val densityMask = LocalDensity.current
+                    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                        val stW = with(densityMask) { maxWidth.toPx() }.coerceAtLeast(1f)
+                        val stH = with(densityMask) { maxHeight.toPx() }.coerceAtLeast(1f)
+                        val (bwPx, bhPx) = PipLayerRenderer.computePipBoxSizePx(resolvedPip, stW, stH)
+                        val bwDp = with(densityMask) { bwPx.toDp() }
+                        val bhDp = with(densityMask) { bhPx.toDp() }
+                        val leftPx = resolvedPip.x * stW - bwPx * 0.5f
+                        val topPx = resolvedPip.y * stH - bhPx * 0.5f
+                        Box(
+                            modifier = Modifier
+                                .size(bwDp, bhDp)
+                                .graphicsLayer {
+                                    translationX = leftPx
+                                    translationY = topPx
+                                    rotationZ = resolvedPip.rotationDeg
+                                }
+                        ) {
+                            InteractiveMaskStageOverlay(
+                                activeMask = resolvedMask,
+                                onUpdateMask = onUpdateMask,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    }
+                }
+            }
+            if (!editingPipBadgeLabel.isNullOrBlank()) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 6.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xCC0D1B2A))
+                        .border(1.dp, StudioCyan.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 10.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = "PIP · ${editingPipBadgeLabel.take(22)}",
+                        color = StudioCyan,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+            }
             if (multiTrackBridge != null && multiTrackBridge.tracks.isNotEmpty()) {
                 MultiTrackStageOverlay(
                     bridge = multiTrackBridge,
@@ -3879,36 +4144,77 @@ private fun VideoToolDetailPanel(
             }
 
             VideoTool.SPEED -> {
-                val clipSpeed = activeVideoClip?.speed ?: state.playbackSpeed
-                val clipKeepPitch = activeVideoClip?.keepPitch ?: true
+                val pipTarget: PipClipItem? = selectedPipClipId?.let { pid ->
+                    state.pipClips.find { it.id == pid }
+                }
+                val liveNowMs = currentTimeMsState?.collectAsState()?.value ?: 0L
+                val clipSpeed = pipTarget?.speed ?: (activeVideoClip?.speed ?: state.playbackSpeed)
+                val clipKeepPitch = if (pipTarget != null) true else (activeVideoClip?.keepPitch ?: true)
+                val clipTitle = if (pipTarget != null) "PIP · ${pipTarget.label}" else (activeVideoClip?.label ?: "Video Speed")
+                val clipSmoothSlowMo = if (pipTarget != null) (pipTarget.effectsPlan?.smoothSlowMo ?: false) else (activeVideoClip?.smoothSlowMo ?: state.smoothSlowMoEnabled)
+                val clipSpeedRamps = if (pipTarget != null) pipTarget.effectsPlan?.speedRamps.orEmpty() else state.activeEffectsPlan?.speedRamps.orEmpty()
+                val clipDurMs = pipTarget?.durationMs?.coerceAtLeast(300L) ?: totalDurationMs
+                val sheetCurMs = if (pipTarget != null) (liveNowMs - pipTarget.startTimeMs).coerceIn(0L, clipDurMs) else liveNowMs
                 ClipSpeedBottomSheet(
-                    title = activeVideoClip?.label ?: "Video Speed",
+                    title = clipTitle,
                     speed = clipSpeed,
                     keepPitch = clipKeepPitch,
-                    showSmoothSlowMo = true,
-                    smoothSlowMo = activeVideoClip?.smoothSlowMo ?: state.smoothSlowMoEnabled,
-                    speedRamps = state.activeEffectsPlan?.speedRamps.orEmpty(),
-                    clipDurationMs = totalDurationMs,
-                    currentTimeMs = currentTimeMsState?.collectAsState()?.value ?: 0L,
+                    showSmoothSlowMo = pipTarget == null,
+                    smoothSlowMo = clipSmoothSlowMo,
+                    speedRamps = clipSpeedRamps,
+                    clipDurationMs = clipDurMs,
+                    currentTimeMs = sheetCurMs,
                     filmstripThumbs = filmstripThumbs,
-                    onSpeedChange = onSetVideoClipSpeed,
-                    onKeepPitchToggle = onSetVideoClipKeepPitch,
-                    onSmoothSlowMoToggle = onSetVideoClipSmoothSlowMo,
-                    onSpeedRampsChange = { ramps ->
-                        val hasSlowDip = ramps.any { it.speed < 0.95f }
-                        onUpdateEdit { snap ->
-                            val plan = snap.activeEffectsPlan
-                                ?: com.neurasamu.build.neura_dub.model.CompiledEffectsPlan(schemaVersion = 4, name = "Speed Curve Edit")
-                            snap.copy(
-                                activeEffectsPlan = plan.copy(
-                                    speedRamps = ramps,
-                                    smoothSlowMo = plan.smoothSlowMo || hasSlowDip
-                                ),
-                                smoothSlowMoEnabled = snap.smoothSlowMoEnabled || hasSlowDip
-                            )
+                    onSpeedChange = { v ->
+                        if (pipTarget != null) {
+                            val pid = pipTarget.id
+                            onUpdateEdit { snap ->
+                                snap.copy(pipClips = snap.pipClips.map { pc ->
+                                    if (pc.id == pid) pc.copy(speed = v.coerceIn(0.1f, 4.0f)) else pc
+                                })
+                            }
+                        } else {
+                            onSetVideoClipSpeed(v)
                         }
                     },
-                    onSeekMs = onSeekMs,
+                    onKeepPitchToggle = { if (pipTarget == null) onSetVideoClipKeepPitch(it) },
+                    onSmoothSlowMoToggle = { if (pipTarget == null) onSetVideoClipSmoothSlowMo(it) },
+                    onSpeedRampsChange = { ramps ->
+                        val hasSlowDip = ramps.any { it.speed < 0.95f }
+                        if (pipTarget != null) {
+                            val pid = pipTarget.id
+                            onUpdateEdit { snap ->
+                                snap.copy(pipClips = snap.pipClips.map { pc ->
+                                    if (pc.id != pid) pc
+                                    else {
+                                        val plan = pc.effectsPlan
+                                            ?: com.neurasamu.build.neura_dub.model.CompiledEffectsPlan(schemaVersion = 4, name = "PiP Speed Curve")
+                                        pc.copy(
+                                            effectsPlan = plan.copy(
+                                                speedRamps = ramps,
+                                                smoothSlowMo = plan.smoothSlowMo || hasSlowDip
+                                            )
+                                        )
+                                    }
+                                })
+                            }
+                        } else {
+                            onUpdateEdit { snap ->
+                                val plan = snap.activeEffectsPlan
+                                    ?: com.neurasamu.build.neura_dub.model.CompiledEffectsPlan(schemaVersion = 4, name = "Speed Curve Edit")
+                                snap.copy(
+                                    activeEffectsPlan = plan.copy(
+                                        speedRamps = ramps,
+                                        smoothSlowMo = plan.smoothSlowMo || hasSlowDip
+                                    ),
+                                    smoothSlowMoEnabled = snap.smoothSlowMoEnabled || hasSlowDip
+                                )
+                            }
+                        }
+                    },
+                    onSeekMs = { targetMs ->
+                        if (pipTarget != null) onSeekMs(pipTarget.startTimeMs + targetMs) else onSeekMs(targetMs)
+                    },
                     onConfirm = onCloseToolDetail
                 )
             }

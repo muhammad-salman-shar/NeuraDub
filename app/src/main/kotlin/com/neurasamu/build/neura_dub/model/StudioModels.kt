@@ -275,6 +275,7 @@ data class PipClipItem(
     val cropTop: Float = 0f,
     val cropRight: Float = 1f,
     val cropBottom: Float = 1f,
+    val cropAspectPreset: String = "free",
     val maskShape: String = "none",
     val maskFeather: Float = 0.05f,
     val cutoutPath: String? = null,

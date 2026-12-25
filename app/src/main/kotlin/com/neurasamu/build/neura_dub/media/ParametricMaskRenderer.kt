@@ -50,6 +50,36 @@ object ParametricMaskRenderer {
         }
     }
 
+    /**
+     * Build 26: Transparent alpha masking for PiP layers (cuts out masked-out regions via DST_OUT
+     * so the main video cleanly shows through underneath, supporting all 9 shapes + feather + invert).
+     */
+    fun applyAlphaMaskLayers(
+        canvas: Canvas,
+        plan: CompiledEffectsPlan?,
+        globalTimeMs: Long,
+        w: Float,
+        h: Float
+    ) {
+        if (plan == null || plan.maskLayers.isEmpty() || w <= 2f || h <= 2f) return
+        for (mask in plan.maskLayers) {
+            val endMs = mask.startMs + mask.durationMs
+            if (globalTimeMs !in mask.startMs..endMs) continue
+            val resolvedMask = UniversalKeyframeEngine.resolveMaskAt(mask, globalTimeMs)
+            val effOpacity = resolvedMask.opacity.coerceIn(0f, 1f)
+            if (effOpacity <= 0.01f) continue
+            val cutLayerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
+            }
+            val maskSave = canvas.saveLayer(0f, 0f, w, h, cutLayerPaint)
+            try {
+                drawSingleMask(canvas, resolvedMask.copy(bgColorHex = 0xFFFFFFFFL), w, h, effOpacity)
+            } finally {
+                canvas.restoreToCount(maskSave)
+            }
+        }
+    }
+
     fun buildShapePath(shape: String, rw: Float, rh: Float, cornerRatio: Float): Path {
         val hw = rw * 0.5f
         val hh = rh * 0.5f

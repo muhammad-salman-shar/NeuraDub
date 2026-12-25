@@ -1,5 +1,9 @@
 package com.neurasamu.build.neura_dub.ui.components
 
+import com.neurasamu.build.neura_dub.media.EffectsMotionEngine
+import com.neurasamu.build.neura_dub.media.PipEffectsRuntime
+import com.neurasamu.build.neura_dub.model.VideoTool
+
 import androidx.compose.ui.draw.clipToBounds
 
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -143,14 +147,9 @@ fun InteractivePipStageOverlay(
     LaunchedEffect(currentTimeMsState) {
         currentTimeMsState.collect { t -> liveTimeState.longValue = t }
     }
-    // Video PIPs (including all GPU blend modes & AGSL Chroma Key) run on 60fps Hardware TextureView+MediaPlayer!
-    fun canUseHardwareVideoPip(c: PipClipItem): Boolean {
-        if (c.isPhoto || !c.cutoutPath.isNullOrBlank() || c.uriString.isBlank()) return false
-        val stdMask = c.maskShape.isBlank() || c.maskShape == "none" || c.maskShape == "circle" || c.maskShape == "rect"
-        val chromaOk = !c.chromaKeyEnabled || Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-        val cropNone = c.cropLeft <= 0.01f && c.cropTop <= 0.01f && c.cropRight >= 0.99f && c.cropBottom >= 0.99f
-        return stdMask && chromaOk && cropNone && c.blurRadius <= 0.5f
-    }
+    // Video PIPs (including GPU blend modes, AGSL Chroma Key, Animations & Speed Curves) run on 60fps Hardware TextureView+MediaPlayer!
+    fun canUseHardwareVideoPip(c: PipClipItem): Boolean =
+        PipEffectsRuntime.shouldUseHardwareVideoPip(c, Build.VERSION.SDK_INT)
     val hwVideoPips = remember(pipClips) { pipClips.filter { canUseHardwareVideoPip(it) } }
     val hwVideoPipIds = remember(hwVideoPips) { hwVideoPips.map { it.id }.toSet() }
 
@@ -475,6 +474,7 @@ fun PipToolBottomPanel(
     isPipChromaReticleActive: Boolean = false,
     onTogglePipChromaReticle: (Boolean) -> Unit = {},
     onOpenInAppPipPicker: (Boolean) -> Unit = {},
+    onOpenPipMainTool: (VideoTool) -> Unit = {},
     onUpdateEdit: ((EditSnapshot) -> EditSnapshot) -> Unit,
     onCancel: () -> Unit,
     onConfirm: () -> Unit
@@ -956,26 +956,70 @@ else -> {}
                     onSelectPip(null)
                     subPanel = PipSubPanel.NONE
                 }
-                PipActionTile("Filter", StudioIcons.SparklesMagic, if (subPanel == PipSubPanel.FILTER) StudioCyan else Color.White, enabled = hasSel) {
-                    subPanel = if (subPanel == PipSubPanel.FILTER) PipSubPanel.NONE else PipSubPanel.FILTER
+                PipActionTile(
+                    "Adjust",
+                    StudioIcons.Sliders,
+                    if (PipEffectsRuntime.hasScopedToolEdits(selectedPip, "adjust")) StudioCyan else Color.White,
+                    enabled = hasSel
+                ) {
+                    subPanel = PipSubPanel.NONE
+                    onOpenPipMainTool(VideoTool.FILTER)
+                }
+                PipActionTile(
+                    "Effects",
+                    StudioIcons.SparklesMagic,
+                    if (PipEffectsRuntime.hasScopedToolEdits(selectedPip, "effects")) StudioCyan else Color.White,
+                    enabled = hasSel
+                ) {
+                    subPanel = PipSubPanel.NONE
+                    onOpenPipMainTool(VideoTool.EFFECTS)
+                }
+                PipActionTile(
+                    "Animation",
+                    StudioIcons.MotionBlurAnim,
+                    if (PipEffectsRuntime.hasScopedToolEdits(selectedPip, "animation")) StudioCyan else Color.White,
+                    enabled = hasSel
+                ) {
+                    subPanel = PipSubPanel.NONE
+                    onOpenPipMainTool(VideoTool.ANIMATION)
+                }
+                PipActionTile(
+                    "Crop",
+                    StudioIcons.CropFrame,
+                    if (PipEffectsRuntime.hasScopedToolEdits(selectedPip, "crop")) StudioCyan else Color.White,
+                    enabled = hasSel
+                ) {
+                    subPanel = PipSubPanel.NONE
+                    onOpenPipMainTool(VideoTool.CROP)
+                }
+                PipActionTile(
+                    "Cutout",
+                    StudioIcons.PersonCutout,
+                    if (subPanel == PipSubPanel.CUTOUT || selectedPip?.chromaKeyEnabled == true || !selectedPip?.cutoutPath.isNullOrBlank()) StudioCyan else Color.White,
+                    enabled = hasSel
+                ) {
+                    subPanel = if (subPanel == PipSubPanel.CUTOUT) PipSubPanel.NONE else PipSubPanel.CUTOUT
+                }
+                PipActionTile(
+                    "Mask",
+                    StudioIcons.MaskSquareCircle,
+                    if (PipEffectsRuntime.hasScopedToolEdits(selectedPip, "mask")) StudioCyan else Color.White,
+                    enabled = hasSel
+                ) {
+                    subPanel = PipSubPanel.NONE
+                    onOpenPipMainTool(VideoTool.MASK)
+                }
+                PipActionTile(
+                    "Speed",
+                    StudioIcons.SpeedGauge,
+                    if (PipEffectsRuntime.hasScopedToolEdits(selectedPip, "speed")) StudioCyan else Color.White,
+                    enabled = hasSel && selectedPip?.isPhoto == false
+                ) {
+                    subPanel = PipSubPanel.NONE
+                    onOpenPipMainTool(VideoTool.SPEED)
                 }
                 PipActionTile("Volume", StudioIcons.VolumeOff, if (subPanel == PipSubPanel.VOLUME) StudioCyan else Color.White, enabled = hasSel && selectedPip?.isPhoto == false) {
                     subPanel = if (subPanel == PipSubPanel.VOLUME) PipSubPanel.NONE else PipSubPanel.VOLUME
-                }
-                PipActionTile("Animation", StudioIcons.MotionBlurAnim, if (subPanel == PipSubPanel.ANIMATION) StudioCyan else Color.White, enabled = hasSel) {
-                    subPanel = if (subPanel == PipSubPanel.ANIMATION) PipSubPanel.NONE else PipSubPanel.ANIMATION
-                }
-                PipActionTile("Crop", StudioIcons.CropFrame, if (subPanel == PipSubPanel.CROP) StudioCyan else Color.White, enabled = hasSel) {
-                    subPanel = if (subPanel == PipSubPanel.CROP) PipSubPanel.NONE else PipSubPanel.CROP
-                }
-                PipActionTile("Cutout", StudioIcons.PersonCutout, if (subPanel == PipSubPanel.CUTOUT || selectedPip?.chromaKeyEnabled == true || !selectedPip?.cutoutPath.isNullOrBlank()) StudioCyan else Color.White, enabled = hasSel) {
-                    subPanel = if (subPanel == PipSubPanel.CUTOUT) PipSubPanel.NONE else PipSubPanel.CUTOUT
-                }
-                PipActionTile("Mask", StudioIcons.MaskSquareCircle, if (subPanel == PipSubPanel.MASK) StudioCyan else Color.White, enabled = hasSel) {
-                    subPanel = if (subPanel == PipSubPanel.MASK) PipSubPanel.NONE else PipSubPanel.MASK
-                }
-                PipActionTile("Speed", StudioIcons.SpeedGauge, if (subPanel == PipSubPanel.SPEED) StudioCyan else Color.White, enabled = hasSel && selectedPip?.isPhoto == false) {
-                    subPanel = if (subPanel == PipSubPanel.SPEED) PipSubPanel.NONE else PipSubPanel.SPEED
                 }
                 PipActionTile("Replace", StudioIcons.BackgroundImage, Color.White, enabled = hasSel) {
                     onOpenInAppPipPicker(true)
@@ -1155,10 +1199,8 @@ private fun HardwareVideoPipLayer(
                 }
 
                 val now = System.currentTimeMillis()
-                val elapsed = (tMs - c.startTimeMs).coerceAtLeast(0L)
-                val spd = c.speed.coerceIn(0.25f, 4f)
-                val targetSrcMs = (c.trimStartMs + (elapsed * spd).toLong())
-                    .coerceIn(0L, (c.sourceDurationMs - 40L).coerceAtLeast(0L))
+                val spd = PipEffectsRuntime.evaluatePipInstantSpeed(c, tMs).coerceIn(0.1f, 4f)
+                val targetSrcMs = PipEffectsRuntime.computePipSourceTimeMs(c, tMs)
 
                 val wallDt = if (lastTickWall > 0L) (now - lastTickWall) else 999L
                 val mediaDt = if (lastTickMedia >= 0L) (tMs - lastTickMedia) else 999L
@@ -1286,14 +1328,20 @@ private fun HardwareVideoPipLayer(
                     "slide_right" -> animDx += (1f - easeOut) * stageW * 0.38f
                 }
 
-                val cx = resolved.x * stageW + animDx
-                val cy = resolved.y * stageH + animDy
+                val hwFxEval = resolved.effectsPlan?.let { EffectsMotionEngine.evaluate(it, tMs) }
+                val fxZoom = (resolved.canvasZoom.coerceIn(0.1f, 5f) * (hwFxEval?.scale ?: 1f)).coerceIn(0.1f, 5f)
+                val fxPanX = (resolved.canvasPanX + (hwFxEval?.panX ?: 0f)) * boxW
+                val fxPanY = (resolved.canvasPanY + (hwFxEval?.panY ?: 0f)) * boxH
+                val fxRot = resolved.canvasRotationDeg + (hwFxEval?.rotationDeg ?: 0f)
+                val fxFade = (1f - (hwFxEval?.fade ?: 0f).coerceIn(0f, 1f))
+                val cx = resolved.x * stageW + animDx + fxPanX
+                val cy = resolved.y * stageH + animDy + fxPanY
                 translationX = cx - boxW * 0.5f
                 translationY = cy - boxH * 0.5f
-                scaleX = scaleToResolved * animScale * (if (resolved.flipHorizontal) -1f else 1f)
-                scaleY = scaleToResolved * animScale
-                rotationZ = resolved.rotationDeg
-                alpha = (resolved.opacity * animAlpha).coerceIn(0f, 1f)
+                scaleX = scaleToResolved * animScale * fxZoom * (if (resolved.flipHorizontal) -1f else 1f)
+                scaleY = scaleToResolved * animScale * fxZoom
+                rotationZ = resolved.rotationDeg + fxRot
+                alpha = (resolved.opacity * animAlpha * fxFade).coerceIn(0f, 1f)
                 this.shape = clipShape
                 this.clip = (clip.maskShape == "circle" || cornerPx > 1f)
 
