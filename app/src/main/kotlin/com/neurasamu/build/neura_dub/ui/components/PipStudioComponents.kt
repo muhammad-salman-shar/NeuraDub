@@ -118,7 +118,7 @@ private enum class PipDragMode {
 }
 
 private enum class PipSubPanel {
-    NONE, EDIT, BLEND, DURATION, FILTER, VOLUME, ANIMATION, CROP, CUTOUT, MASK, SPEED
+    NONE, EDIT, BLEND, VOLUME
 }
 
 /**
@@ -485,20 +485,11 @@ fun PipToolBottomPanel(
     val selectedPip = pipClips.find { it.id == selectedPipId } ?: pipClips.lastOrNull()
 
     var subPanel by remember { mutableStateOf(PipSubPanel.NONE) }
-    var cutoutTab by remember { mutableIntStateOf(0) } // 0 = Auto Cutout, 1 = Chroma Key
-    var isCutoutRunning by remember { mutableStateOf(false) }
-    var cutoutPct by remember { mutableIntStateOf(0) }
     var statusMsg by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(openEditTrigger) {
         if (openEditTrigger > 0 && selectedPip != null) {
             subPanel = PipSubPanel.EDIT
-        }
-    }
-
-    LaunchedEffect(subPanel, cutoutTab) {
-        if ((subPanel != PipSubPanel.CUTOUT || cutoutTab != 1) && isPipChromaReticleActive) {
-            onTogglePipChromaReticle(false)
         }
     }
 
@@ -603,258 +594,12 @@ fun PipToolBottomPanel(
                         }
                     }
 
-                    PipSubPanel.DURATION -> {
-                        val maxDur = (totalDurationMs - selectedPip.startTimeMs).coerceAtLeast(500L).coerceAtMost(30_000L)
-                        Text(
-                            "Duration: ${String.format(Locale.US, "%.1fs", selectedPip.durationMs / 1000f)}",
-                            color = Color.White,
-                            fontSize = 11.sp
-                        )
-                        Slider(
-                            value = selectedPip.durationMs.toFloat().coerceIn(300f, maxDur.toFloat()),
-                            onValueChange = { v -> updateSelected { it.copy(durationMs = v.toLong().coerceIn(300L, maxDur)) } },
-                            valueRange = 300f..maxDur.toFloat().coerceAtLeast(400f),
-                            modifier = Modifier.height(26.dp),
-                            colors = SliderDefaults.colors(thumbColor = StudioCyan, activeTrackColor = StudioCyan)
-                        )
-                    }
-
-                    PipSubPanel.FILTER -> {
-                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf(
-                                "original" to "Original", "vivid" to "Vivid", "warm" to "Warm",
-                                "cool" to "Cool", "bw" to "B&W", "vintage" to "Vintage",
-                                "cinema" to "Cinema", "punch" to "Punch"
-                            ).forEach { (id, lbl) ->
-                                PipChip(lbl, selectedPip.filterPresetId == id) {
-                                    updateSelected { it.copy(filterPresetId = id) }
-                                }
-                            }
-                        }
-                    }
-
                     PipSubPanel.VOLUME -> {
-                        Text("PIP Volume: ${(selectedPip.volume * 100).toInt()}%", color = Color.White, fontSize = 11.sp)
+                        Text("Volume: ${(selectedPip.volume * 100).toInt()}%", color = Color.White, fontSize = 11.sp)
                         Slider(
                             value = selectedPip.volume.coerceIn(0f, 2f),
                             onValueChange = { v -> updateSelected { it.copy(volume = v) } },
                             valueRange = 0f..2f,
-                            modifier = Modifier.height(26.dp),
-                            colors = SliderDefaults.colors(thumbColor = StudioCyan, activeTrackColor = StudioCyan)
-                        )
-                    }
-
-                    PipSubPanel.ANIMATION -> {
-                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("In:", color = Color(0xFFA0A0AC), fontSize = 11.sp, modifier = Modifier.align(Alignment.CenterVertically))
-                            listOf(
-                                "none" to "None", "fade" to "Fade", "zoom_in" to "Zoom",
-                                "pop" to "Pop", "slide_left" to "Slide L", "slide_right" to "Slide R", "slide_up" to "Slide Up"
-                            ).forEach { (id, lbl) ->
-                                PipChip(lbl, selectedPip.animationIn == id) {
-                                    updateSelected { it.copy(animationIn = id) }
-                                }
-                            }
-                        }
-                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("Out:", color = Color(0xFFA0A0AC), fontSize = 11.sp, modifier = Modifier.align(Alignment.CenterVertically))
-                            listOf(
-                                "none" to "None", "fade" to "Fade", "zoom_out" to "Zoom Out",
-                                "slide_left" to "Slide L", "slide_right" to "Slide R"
-                            ).forEach { (id, lbl) ->
-                                PipChip(lbl, selectedPip.animationOut == id) {
-                                    updateSelected { it.copy(animationOut = id) }
-                                }
-                            }
-                        }
-                    }
-
-                    PipSubPanel.CROP -> {
-                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf(
-                                "free" to "Full", "1_1" to "1:1", "4_5" to "4:5",
-                                "9_16" to "9:16", "16_9" to "16:9", "3_4" to "3:4", "4_3" to "4:3"
-                            ).forEach { (pid, lbl) ->
-                                PipChip(lbl, false) {
-                                    if (pid == "free") {
-                                        updateSelected { it.copy(cropLeft = 0f, cropTop = 0f, cropRight = 1f, cropBottom = 1f) }
-                                    } else {
-                                        val box = computeCenteredCropForPreset(pid, selectedPip.aspectRatio)
-                                        updateSelected {
-                                            it.copy(cropLeft = box[0], cropTop = box[1], cropRight = box[2], cropBottom = box[3])
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    PipSubPanel.CUTOUT -> {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            PipChip("Auto Cutout", cutoutTab == 0) { cutoutTab = 0 }
-                            PipChip(
-                                if (selectedPip.chromaKeyEnabled) "Chroma Key · ON" else "Chroma Key",
-                                cutoutTab == 1
-                            ) { cutoutTab = 1 }
-                        }
-                        if (cutoutTab == 0) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(if (isCutoutRunning) Color(0xFF2B3540) else StudioCyan)
-                                        .clickable(enabled = !isCutoutRunning) {
-                                            isCutoutRunning = true
-                                            cutoutPct = 8
-                                            val targetId = selectedPip.id
-                                            val fakeClip = VideoClipItem(
-                                                id = targetId,
-                                                uriString = selectedPip.uriString,
-                                                label = selectedPip.label,
-                                                durationMs = selectedPip.sourceDurationMs.coerceAtLeast(1000L),
-                                                isPhoto = selectedPip.isPhoto
-                                            )
-                                            scope.launch {
-                                                val cutPath = SubjectCutoutEngine.extractCleanCutoutToCache(
-                                                    context = context,
-                                                    clip = fakeClip,
-                                                    startMs = selectedPip.trimStartMs,
-                                                    durationMs = selectedPip.durationMs,
-                                                    mode = "person",
-                                                    cacheTag = "pip_${targetId}_${System.currentTimeMillis()}",
-                                                    maxDim = if (selectedPip.isPhoto) 1440 else 720,
-                                                    onProgress = { p -> cutoutPct = (p * 100f).toInt().coerceIn(1, 100) }
-                                                )
-                                                isCutoutRunning = false
-                                                if (cutPath != null) {
-                                                    onUpdateEdit { s ->
-                                                        s.copy(pipClips = s.pipClips.map { c ->
-                                                            if (c.id == targetId) c.copy(cutoutPath = cutPath) else c
-                                                        })
-                                                    }
-                                                    statusMsg = "PIP cutout applied!"
-                                                } else {
-                                                    statusMsg = "Could not detect subject in PIP"
-                                                }
-                                            }
-                                        }
-                                        .padding(vertical = 8.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = if (isCutoutRunning) "Cutting $cutoutPct%..." else "Auto Cutout Subject",
-                                        color = if (isCutoutRunning) StudioCyan else Color.Black,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                                if (!selectedPip.cutoutPath.isNullOrBlank()) {
-                                    PipChip("Reset", false) {
-                                        updateSelected { it.copy(cutoutPath = null) }
-                                    }
-                                }
-                            }
-                            if (isCutoutRunning) {
-                                LinearProgressIndicator(
-                                    progress = { (cutoutPct / 100f).coerceIn(0.05f, 1f) },
-                                    modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(4.dp)),
-                                    color = StudioCyan
-                                )
-                            }
-                        } else {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                PipChip(if (isPipChromaReticleActive) "⊕ Picking" else "⊕ Pick", isPipChromaReticleActive) {
-                                    onTogglePipChromaReticle(!isPipChromaReticleActive)
-                                }
-                                PipChip(if (selectedPip.chromaKeyEnabled) "ON" else "OFF", selectedPip.chromaKeyEnabled) {
-                                    updateSelected { it.copy(chromaKeyEnabled = !it.chromaKeyEnabled) }
-                                }
-                                listOf(
-                                    "Green" to 0xFF00FF00L,
-                                    "Studio G" to 0xFF00B140L,
-                                    "Blue" to 0xFF0047ABL,
-                                    "Black" to 0xFF000000L,
-                                    "White" to 0xFFFFFFFFL
-                                ).forEach { (lbl, hex) ->
-                                    PipChip(lbl, selectedPip.chromaKeyEnabled && selectedPip.chromaKeyColorHex == hex) {
-                                        updateSelected { it.copy(chromaKeyEnabled = true, chromaKeyColorHex = hex) }
-                                    }
-                                }
-                            }
-                            Text("Intensity: ${(selectedPip.chromaKeyStrength * 100).toInt()}%", color = Color.White, fontSize = 11.sp)
-                            Slider(
-                                value = selectedPip.chromaKeyStrength.coerceIn(0f, 1f),
-                                onValueChange = { v -> updateSelected { it.copy(chromaKeyEnabled = true, chromaKeyStrength = v) } },
-                                valueRange = 0f..1f,
-                                modifier = Modifier.height(22.dp),
-                                colors = SliderDefaults.colors(thumbColor = StudioGreen, activeTrackColor = StudioGreen)
-                            )
-                            Text("Feather: ${(selectedPip.chromaKeyFeather * 100).toInt()}%  ·  Spill: ${(selectedPip.chromaKeySpill * 100).toInt()}%", color = Color(0xFFB5B5C2), fontSize = 10.sp)
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Slider(
-                                    value = selectedPip.chromaKeyFeather.coerceIn(0f, 1f),
-                                    onValueChange = { v -> updateSelected { it.copy(chromaKeyEnabled = true, chromaKeyFeather = v) } },
-                                    valueRange = 0f..1f,
-                                    modifier = Modifier.weight(1f).height(22.dp),
-                                    colors = SliderDefaults.colors(thumbColor = StudioGreen, activeTrackColor = StudioGreen)
-                                )
-                                Slider(
-                                    value = selectedPip.chromaKeySpill.coerceIn(0f, 1f),
-                                    onValueChange = { v -> updateSelected { it.copy(chromaKeyEnabled = true, chromaKeySpill = v) } },
-                                    valueRange = 0f..1f,
-                                    modifier = Modifier.weight(1f).height(22.dp),
-                                    colors = SliderDefaults.colors(thumbColor = StudioGreen, activeTrackColor = StudioGreen)
-                                )
-                            }
-                        }
-                    }
-
-                    PipSubPanel.MASK -> {
-                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf(
-                                "none" to "None", "circle" to "Circle", "rect" to "Rect",
-                                "heart" to "Heart", "pill" to "Pill", "teardrop" to "Drop",
-                                "triangle" to "Triangle", "star" to "Star"
-                            ).forEach { (sid, lbl) ->
-                                PipChip(lbl, selectedPip.maskShape == sid) {
-                                    updateSelected { it.copy(maskShape = sid) }
-                                }
-                            }
-                        }
-                        if (selectedPip.maskShape != "none") {
-                            Slider(
-                                value = selectedPip.maskFeather.coerceIn(0f, 1f),
-                                onValueChange = { v -> updateSelected { it.copy(maskFeather = v) } },
-                                valueRange = 0f..1f,
-                                modifier = Modifier.height(24.dp),
-                                colors = SliderDefaults.colors(thumbColor = StudioCyan, activeTrackColor = StudioCyan)
-                            )
-                        }
-                    }
-
-                    PipSubPanel.SPEED -> {
-                        Text(
-                            "Speed: ${String.format(Locale.US, "%.2fx", selectedPip.speed)}",
-                            color = Color.White,
-                            fontSize = 11.sp
-                        )
-                        Slider(
-                            value = selectedPip.speed.coerceIn(0.5f, 2.0f),
-                            onValueChange = { v -> updateSelected { it.copy(speed = v) } },
-                            valueRange = 0.5f..2.0f,
                             modifier = Modifier.height(26.dp),
                             colors = SliderDefaults.colors(thumbColor = StudioCyan, activeTrackColor = StudioCyan)
                         )
@@ -923,11 +668,54 @@ else -> {}
                 PipActionTile("Edit", StudioIcons.EditPencil, if (subPanel == PipSubPanel.EDIT) StudioCyan else Color.White, enabled = hasSel) {
                     subPanel = if (subPanel == PipSubPanel.EDIT) PipSubPanel.NONE else PipSubPanel.EDIT
                 }
-                PipActionTile("Blend", StudioIcons.LayersPip, if (subPanel == PipSubPanel.BLEND) StudioCyan else Color.White, enabled = hasSel) {
+                PipActionTile("Blend", StudioIcons.LayersPip, if (subPanel == PipSubPanel.BLEND || selectedPip?.blendMode != "normal") StudioCyan else Color.White, enabled = hasSel) {
                     subPanel = if (subPanel == PipSubPanel.BLEND) PipSubPanel.NONE else PipSubPanel.BLEND
                 }
-                PipActionTile("Duration", StudioIcons.SpeedGauge, if (subPanel == PipSubPanel.DURATION) StudioCyan else Color.White, enabled = hasSel) {
-                    subPanel = if (subPanel == PipSubPanel.DURATION) PipSubPanel.NONE else PipSubPanel.DURATION
+                PipActionTile("Camera", StudioIcons.CameraLens, if (selectedPip != null && (selectedPip.canvasZoom != 1f || selectedPip.canvasPanX != 0f || selectedPip.canvasPanY != 0f || selectedPip.canvasRotationDeg != 0f)) StudioCyan else Color.White, enabled = hasSel) {
+                    subPanel = PipSubPanel.NONE
+                    onOpenPipMainTool(VideoTool.CAMERA)
+                }
+                PipActionTile("Crop", StudioIcons.CropFrame, if (PipEffectsRuntime.hasScopedToolEdits(selectedPip, "crop")) StudioCyan else Color.White, enabled = hasSel) {
+                    subPanel = PipSubPanel.NONE
+                    onOpenPipMainTool(VideoTool.CROP)
+                }
+                PipActionTile("Animation", StudioIcons.MotionBlurAnim, if (PipEffectsRuntime.hasScopedToolEdits(selectedPip, "animation")) StudioCyan else Color.White, enabled = hasSel) {
+                    subPanel = PipSubPanel.NONE
+                    onOpenPipMainTool(VideoTool.ANIMATION)
+                }
+                PipActionTile("Effects", StudioIcons.SparklesMagic, if (PipEffectsRuntime.hasScopedToolEdits(selectedPip, "effects")) StudioCyan else Color.White, enabled = hasSel) {
+                    subPanel = PipSubPanel.NONE
+                    onOpenPipMainTool(VideoTool.EFFECTS)
+                }
+                PipActionTile("Mask", StudioIcons.MaskSquareCircle, if (PipEffectsRuntime.hasScopedToolEdits(selectedPip, "mask")) StudioCyan else Color.White, enabled = hasSel) {
+                    subPanel = PipSubPanel.NONE
+                    onOpenPipMainTool(VideoTool.MASK)
+                }
+                PipActionTile("Cutout", StudioIcons.PersonCutout, if (selectedPip?.chromaKeyEnabled == true || !selectedPip?.cutoutPath.isNullOrBlank()) StudioCyan else Color.White, enabled = hasSel) {
+                    subPanel = PipSubPanel.NONE
+                    onOpenPipMainTool(VideoTool.CUTOUT)
+                }
+                PipActionTile("Filter", StudioIcons.Sliders, if (PipEffectsRuntime.hasScopedToolEdits(selectedPip, "adjust")) StudioCyan else Color.White, enabled = hasSel) {
+                    subPanel = PipSubPanel.NONE
+                    onOpenPipMainTool(VideoTool.FILTER)
+                }
+                PipActionTile("Text", StudioIcons.TextTool, Color.White, enabled = hasSel) {
+                    subPanel = PipSubPanel.NONE
+                    onOpenPipMainTool(VideoTool.TEXT)
+                }
+                PipActionTile("Duration", StudioIcons.SpeedGauge, Color.White, enabled = hasSel) {
+                    subPanel = PipSubPanel.NONE
+                    onOpenPipMainTool(VideoTool.DURATION)
+                }
+                PipActionTile("Speed", StudioIcons.SpeedGauge, if (PipEffectsRuntime.hasScopedToolEdits(selectedPip, "speed")) StudioCyan else Color.White, enabled = hasSel && selectedPip?.isPhoto == false) {
+                    subPanel = PipSubPanel.NONE
+                    onOpenPipMainTool(VideoTool.SPEED)
+                }
+                PipActionTile("Reverse", StudioIcons.ResetArrow, if (selectedPip?.isReversed == true) StudioCyan else Color.White, enabled = hasSel && selectedPip?.isPhoto == false) {
+                    val src = selectedPip ?: return@PipActionTile
+                    val nextRev = !src.isReversed
+                    updateSelected { it.copy(isReversed = nextRev) }
+                    statusMsg = if (nextRev) "PIP Reversed ON" else "PIP Reversed OFF"
                 }
                 PipActionTile("Split", StudioIcons.Scissors, StudioCyan, enabled = canSplit) {
                     val src = selectedPip ?: return@PipActionTile
@@ -950,79 +738,21 @@ else -> {}
                     }
                     onSelectPip(right.id)
                 }
-                PipActionTile("Delete", StudioIcons.Trash, StudioRose, enabled = hasSel) {
-                    val delId = selectedPip?.id ?: return@PipActionTile
-                    onUpdateEdit { s -> s.copy(pipClips = s.pipClips.filterNot { it.id == delId }) }
-                    onSelectPip(null)
-                    subPanel = PipSubPanel.NONE
-                }
-                PipActionTile(
-                    "Adjust",
-                    StudioIcons.Sliders,
-                    if (PipEffectsRuntime.hasScopedToolEdits(selectedPip, "adjust")) StudioCyan else Color.White,
-                    enabled = hasSel
-                ) {
-                    subPanel = PipSubPanel.NONE
-                    onOpenPipMainTool(VideoTool.FILTER)
-                }
-                PipActionTile(
-                    "Effects",
-                    StudioIcons.SparklesMagic,
-                    if (PipEffectsRuntime.hasScopedToolEdits(selectedPip, "effects")) StudioCyan else Color.White,
-                    enabled = hasSel
-                ) {
-                    subPanel = PipSubPanel.NONE
-                    onOpenPipMainTool(VideoTool.EFFECTS)
-                }
-                PipActionTile(
-                    "Animation",
-                    StudioIcons.MotionBlurAnim,
-                    if (PipEffectsRuntime.hasScopedToolEdits(selectedPip, "animation")) StudioCyan else Color.White,
-                    enabled = hasSel
-                ) {
-                    subPanel = PipSubPanel.NONE
-                    onOpenPipMainTool(VideoTool.ANIMATION)
-                }
-                PipActionTile(
-                    "Crop",
-                    StudioIcons.CropFrame,
-                    if (PipEffectsRuntime.hasScopedToolEdits(selectedPip, "crop")) StudioCyan else Color.White,
-                    enabled = hasSel
-                ) {
-                    subPanel = PipSubPanel.NONE
-                    onOpenPipMainTool(VideoTool.CROP)
-                }
-                PipActionTile(
-                    "Cutout",
-                    StudioIcons.PersonCutout,
-                    if (subPanel == PipSubPanel.CUTOUT || selectedPip?.chromaKeyEnabled == true || !selectedPip?.cutoutPath.isNullOrBlank()) StudioCyan else Color.White,
-                    enabled = hasSel
-                ) {
-                    subPanel = if (subPanel == PipSubPanel.CUTOUT) PipSubPanel.NONE else PipSubPanel.CUTOUT
-                }
-                PipActionTile(
-                    "Mask",
-                    StudioIcons.MaskSquareCircle,
-                    if (PipEffectsRuntime.hasScopedToolEdits(selectedPip, "mask")) StudioCyan else Color.White,
-                    enabled = hasSel
-                ) {
-                    subPanel = PipSubPanel.NONE
-                    onOpenPipMainTool(VideoTool.MASK)
-                }
-                PipActionTile(
-                    "Speed",
-                    StudioIcons.SpeedGauge,
-                    if (PipEffectsRuntime.hasScopedToolEdits(selectedPip, "speed")) StudioCyan else Color.White,
-                    enabled = hasSel && selectedPip?.isPhoto == false
-                ) {
-                    subPanel = PipSubPanel.NONE
-                    onOpenPipMainTool(VideoTool.SPEED)
-                }
-                PipActionTile("Volume", StudioIcons.VolumeOff, if (subPanel == PipSubPanel.VOLUME) StudioCyan else Color.White, enabled = hasSel && selectedPip?.isPhoto == false) {
-                    subPanel = if (subPanel == PipSubPanel.VOLUME) PipSubPanel.NONE else PipSubPanel.VOLUME
-                }
-                PipActionTile("Replace", StudioIcons.BackgroundImage, Color.White, enabled = hasSel) {
-                    onOpenInAppPipPicker(true)
+                PipActionTile("Copy", StudioIcons.Copy, Color.White, enabled = hasSel) {
+                    val src = selectedPip ?: return@PipActionTile
+                    val startAt = currentTimeMs.coerceIn(0L, (totalDurationMs - 300L).coerceAtLeast(0L))
+                    val spans = pipClips.map { StripLaneCollisionEngine.Span(it.id, it.startTimeMs, it.durationMs, it.laneIndex) }
+                    val freeLane = StripLaneCollisionEngine.findFirstFreeLane(spans, startAt, src.durationMs, preferredLane = src.laneIndex) ?: (src.laneIndex + 1)
+                    val copied = src.copy(
+                        id = "pip_${UUID.randomUUID().toString().take(8)}",
+                        startTimeMs = startAt,
+                        laneIndex = freeLane,
+                        x = (src.x + 0.03f).coerceAtMost(0.92f),
+                        y = (src.y + 0.03f).coerceAtMost(0.92f)
+                    )
+                    onUpdateEdit { s -> s.copy(pipClips = s.pipClips + copied) }
+                    onSelectPip(copied.id)
+                    statusMsg = "PIP Copied"
                 }
                 PipActionTile("Duplicate", StudioIcons.Duplicate, Color.White, enabled = hasSel) {
                     val src = selectedPip ?: return@PipActionTile
@@ -1038,6 +768,18 @@ else -> {}
                     )
                     onUpdateEdit { s -> s.copy(pipClips = s.pipClips + dup) }
                     onSelectPip(dup.id)
+                }
+                PipActionTile("Volume", StudioIcons.VolumeOff, if (subPanel == PipSubPanel.VOLUME) StudioCyan else Color.White, enabled = hasSel && selectedPip?.isPhoto == false) {
+                    subPanel = if (subPanel == PipSubPanel.VOLUME) PipSubPanel.NONE else PipSubPanel.VOLUME
+                }
+                PipActionTile("Replace", StudioIcons.BackgroundImage, Color.White, enabled = hasSel) {
+                    onOpenInAppPipPicker(true)
+                }
+                PipActionTile("Delete", StudioIcons.Trash, StudioRose, enabled = hasSel) {
+                    val delId = selectedPip?.id ?: return@PipActionTile
+                    onUpdateEdit { s -> s.copy(pipClips = s.pipClips.filterNot { it.id == delId }) }
+                    onSelectPip(null)
+                    subPanel = PipSubPanel.NONE
                 }
             }
 

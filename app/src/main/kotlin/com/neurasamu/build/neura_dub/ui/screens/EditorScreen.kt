@@ -229,6 +229,7 @@ fun EditorScreen(
             with(toolCallbacks) {
 
     val context = LocalContext.current
+    val editorScope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
 
     var showJoinVideoPicker by remember { mutableStateOf(false) }
@@ -361,7 +362,6 @@ fun EditorScreen(
 
     if (showPipMediaPicker) {
         val pipPickerContext = LocalContext.current
-        val pipPickerScope = rememberCoroutineScope()
         val projDurForPip = project.effectiveTotalDurationMs().coerceAtLeast(1000L)
         InAppMediaPickerWindow(
             isVideoMode = true,
@@ -373,7 +373,7 @@ fun EditorScreen(
             onMediaSelected = { item ->
                 val isReplace = pipPickerReplaceMode
                 showPipMediaPicker = false
-                pipPickerScope.launch {
+                editorScope.launch {
                     val imported = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                         PipLayerRenderer.importPipMedia(pipPickerContext, item.uri)
                     }
@@ -460,6 +460,9 @@ fun EditorScreen(
                 VideoTool.EFFECTS,
                 VideoTool.CROP,
                 VideoTool.MASK,
+                VideoTool.CUTOUT,
+                VideoTool.TEXT,
+                VideoTool.DURATION,
                 VideoTool.SPEED,
                 VideoTool.CAMERA
             ) &&
@@ -658,7 +661,7 @@ fun EditorScreen(
                     !isTextToolMode && !isMaskToolMode && !isPipToolMode && !isCropToolMode && !isCutoutToolMode && !isAudioSection &&
                     project.editState.activeEffectsPlan?.cameraKeyframes?.isNotEmpty() == true
                 ),
-                isMainChromaReticleActive = isCutoutToolMode && isMainChromaReticleActive,
+                isMainChromaReticleActive = isCutoutToolMode && activePipSubToolTarget == null && isMainChromaReticleActive,
                 onMainChromaColorSampled = { pickedHex ->
                     val targetId = activeVideoClip?.id ?: project.effectiveVideoClips().firstOrNull()?.id
                     if (targetId != null) {
@@ -671,7 +674,7 @@ fun EditorScreen(
                     }
                 },
                 onDismissMainChromaReticle = { isMainChromaReticleActive = false },
-                isPipChromaReticleActive = isPipToolMode && isPipChromaReticleActive && selectedPipClipId != null,
+                isPipChromaReticleActive = ((isPipToolMode || (isCutoutToolMode && activePipSubToolTarget != null)) && isPipChromaReticleActive && (activePipSubToolId ?: selectedPipClipId) != null),
                 onPipChromaColorSampled = { pickedHex ->
                     val pid = selectedPipClipId ?: return@StudioStagePreview
                     onUpdateEdit { s ->
@@ -1161,26 +1164,33 @@ fun EditorScreen(
                 )
             } else if (isCutoutToolMode) {
                 val liveCutMs by currentTimeMsState.collectAsState()
+                val pipCutId = activePipSubToolId
                 ManualCutoutSheet(
                     project = project,
                     currentTimeMs = liveCutMs,
                     onUpdateEdit = onUpdateEdit,
+                    selectedPipClipId = pipCutId,
                     onOpenBackgroundTool = {
                         isMainChromaReticleActive = false
+                        isPipChromaReticleActive = false
                         onSelectVideoTool(VideoTool.BACKGROUND)
                     },
-                    isChromaReticleActive = isMainChromaReticleActive,
-                    onToggleChromaReticle = { active -> isMainChromaReticleActive = active },
+                    isChromaReticleActive = if (pipCutId != null) isPipChromaReticleActive else isMainChromaReticleActive,
+                    onToggleChromaReticle = { active ->
+                        if (pipCutId != null) isPipChromaReticleActive = active else isMainChromaReticleActive = active
+                    },
                     onCompareHoldChanged = { held -> isCompareOriginalHeld = held },
                     onCancel = {
                         isMainChromaReticleActive = false
+                        isPipChromaReticleActive = false
                         isCompareOriginalHeld = false
-                        onCancelToolEditSession()
+                        finishPipSubToolOrMain(confirm = false)
                     },
                     onDone = {
                         isMainChromaReticleActive = false
+                        isPipChromaReticleActive = false
                         isCompareOriginalHeld = false
-                        onConfirmToolEditSession()
+                        finishPipSubToolOrMain(confirm = true)
                     }
                 )
             } else if (isBgToolMode) {
@@ -1326,12 +1336,12 @@ fun EditorScreen(
                         onCancel = {
                             isTextStyleEditorOpen = false
                             selectedTextClipId = null
-                            onCancelToolEditSession()
+                            finishPipSubToolOrMain(confirm = false)
                         },
                         onConfirm = {
                             isTextStyleEditorOpen = false
                             selectedTextClipId = null
-                            onConfirmToolEditSession()
+                            finishPipSubToolOrMain(confirm = true)
                         }
                     )
                 }
@@ -4242,32 +4252,58 @@ private fun VideoToolDetailPanel(
                 )
             }
             VideoTool.DURATION -> {
-                val photoCount = state.videoClips.count { it.isPhoto }
-                val targetClip = activeVideoClip ?: state.videoClips.firstOrNull()
-                val isTargetPhoto = targetClip?.isPhoto == true
-                val maxClipDurMs = if (targetClip == null || isTargetPhoto) {
-                    86_400_000L
+                val pipDurTarget = selectedPipClipId?.let { pid -> state.pipClips.find { it.id == pid } }
+                if (pipDurTarget != null) {
+                    val maxPipDurMs = (totalDurationMs - pipDurTarget.startTimeMs).coerceAtLeast(500L)
+                    val pid = pipDurTarget.id
+                    BottomToolActionHeader(
+                        title = "PIP Duration",
+                        onCancel = onCancelToolDetail,
+                        onConfirm = onCloseToolDetail
+                    )
+                    PhotoDurationPanel(
+                        clipLabel = "PIP · ${pipDurTarget.label}",
+                        isPhoto = pipDurTarget.isPhoto,
+                        durationMs = pipDurTarget.durationMs,
+                        photoCount = 0,
+                        onDurationChangeMs = { newDur ->
+                            onUpdateEdit { s ->
+                                s.copy(pipClips = s.pipClips.map { pc ->
+                                    if (pc.id == pid) pc.copy(durationMs = newDur.coerceIn(300L, maxPipDurMs)) else pc
+                                })
+                            }
+                        },
+                        onApplyAllPhotosMs = {},
+                        maxDurationMs = maxPipDurMs
+                    )
                 } else {
-                    val span = (targetClip.sourceMaxRatio - targetClip.sourceMinRatio).coerceIn(0.005f, 1.0f)
-                    val spd = targetClip.speed.coerceIn(0.1f, 4.0f)
-                    ((targetClip.durationMs.toDouble() * span.toDouble()) / spd.toDouble())
-                        .toLong()
-                        .coerceAtLeast(100L)
+                    val photoCount = state.videoClips.count { it.isPhoto }
+                    val targetClip = activeVideoClip ?: state.videoClips.firstOrNull()
+                    val isTargetPhoto = targetClip?.isPhoto == true
+                    val maxClipDurMs = if (targetClip == null || isTargetPhoto) {
+                        86_400_000L
+                    } else {
+                        val span = (targetClip.sourceMaxRatio - targetClip.sourceMinRatio).coerceIn(0.005f, 1.0f)
+                        val spd = targetClip.speed.coerceIn(0.1f, 4.0f)
+                        ((targetClip.durationMs.toDouble() * span.toDouble()) / spd.toDouble())
+                            .toLong()
+                            .coerceAtLeast(100L)
+                    }
+                    BottomToolActionHeader(
+                        title = if (isTargetPhoto) "Photo Duration" else "Clip Duration",
+                        onCancel = onCancelToolDetail,
+                        onConfirm = onCloseToolDetail
+                    )
+                    PhotoDurationPanel(
+                        clipLabel = targetClip?.label ?: "No Clip Selected",
+                        isPhoto = isTargetPhoto,
+                        durationMs = targetClip?.visibleDurationMs() ?: 2_000L,
+                        photoCount = photoCount,
+                        onDurationChangeMs = onSetPhotoDurationMs,
+                        onApplyAllPhotosMs = onApplyAllPhotoDurationMs,
+                        maxDurationMs = maxClipDurMs
+                    )
                 }
-                BottomToolActionHeader(
-                    title = if (isTargetPhoto) "Photo Duration" else "Clip Duration",
-                    onCancel = onCancelToolDetail,
-                    onConfirm = onCloseToolDetail
-                )
-                PhotoDurationPanel(
-                    clipLabel = targetClip?.label ?: "No Clip Selected",
-                    isPhoto = isTargetPhoto,
-                    durationMs = targetClip?.visibleDurationMs() ?: 2_000L,
-                    photoCount = photoCount,
-                    onDurationChangeMs = onSetPhotoDurationMs,
-                    onApplyAllPhotosMs = onApplyAllPhotoDurationMs,
-                    maxDurationMs = maxClipDurMs
-                )
             }
 
             else -> {}

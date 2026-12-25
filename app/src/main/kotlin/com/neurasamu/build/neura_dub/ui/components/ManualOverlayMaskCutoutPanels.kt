@@ -129,6 +129,7 @@ fun ManualCutoutSheet(
     project: StudioProject,
     currentTimeMs: Long,
     onUpdateEdit: ((EditSnapshot) -> EditSnapshot) -> Unit,
+    selectedPipClipId: String? = null,
     onOpenBackgroundTool: () -> Unit = {},
     isChromaReticleActive: Boolean = false,
     onToggleChromaReticle: (Boolean) -> Unit = {},
@@ -138,6 +139,7 @@ fun ManualCutoutSheet(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val targetPip = selectedPipClipId?.let { pid -> project.editState.pipClips.find { it.id == pid } }
     val clips = project.effectiveVideoClips()
 
     val (activeClipIdx, activeClip, clipStartGlobalMs) = remember(clips, currentTimeMs) {
@@ -156,7 +158,9 @@ fun ManualCutoutSheet(
         Triple(foundIdx, clips.getOrNull(foundIdx), foundStart)
     }
 
-    var selectedTab by remember { mutableIntStateOf(if (activeClip?.chromaKeyEnabled == true) 1 else 0) }
+    var selectedTab by remember {
+        mutableIntStateOf(if ((targetPip?.chromaKeyEnabled ?: activeClip?.chromaKeyEnabled) == true) 1 else 0)
+    }
     val plan = project.editState.activeEffectsPlan
     val cutouts = plan?.cutoutReveals.orEmpty()
     var isExtracting by remember { mutableStateOf(false) }
@@ -164,6 +168,37 @@ fun ManualCutoutSheet(
     var status by remember { mutableStateOf<String?>(null) }
 
     fun updateActiveClip(transform: (com.neurasamu.build.neura_dub.model.VideoClipItem) -> com.neurasamu.build.neura_dub.model.VideoClipItem) {
+        if (targetPip != null) {
+            val pid = targetPip.id
+            onUpdateEdit { snap ->
+                snap.copy(pipClips = snap.pipClips.map { pc ->
+                    if (pc.id != pid) pc
+                    else {
+                        val proxy = com.neurasamu.build.neura_dub.model.VideoClipItem(
+                            id = pc.id,
+                            uriString = pc.uriString,
+                            isPhoto = pc.isPhoto,
+                            chromaKeyEnabled = pc.chromaKeyEnabled,
+                            chromaKeyColorHex = pc.chromaKeyColorHex,
+                            chromaKeyStrength = pc.chromaKeyStrength,
+                            chromaKeyFeather = pc.chromaKeyFeather,
+                            chromaKeyShadow = pc.chromaKeyShadow,
+                            chromaKeySpill = pc.chromaKeySpill
+                        )
+                        val updated = transform(proxy)
+                        pc.copy(
+                            chromaKeyEnabled = updated.chromaKeyEnabled,
+                            chromaKeyColorHex = updated.chromaKeyColorHex,
+                            chromaKeyStrength = updated.chromaKeyStrength,
+                            chromaKeyFeather = updated.chromaKeyFeather,
+                            chromaKeyShadow = updated.chromaKeyShadow,
+                            chromaKeySpill = updated.chromaKeySpill
+                        )
+                    }
+                })
+            }
+            return
+        }
         val targetId = activeClip?.id ?: return
         onUpdateEdit { snap ->
             val list = if (snap.videoClips.isNotEmpty()) snap.videoClips else project.effectiveVideoClips()
@@ -172,6 +207,53 @@ fun ManualCutoutSheet(
     }
 
     fun runCutout(mode: String) {
+        if (targetPip != null) {
+            val pip = targetPip
+            onToggleChromaReticle(false)
+            isExtracting = true
+            progressPct = 6
+            status = if (pip.isPhoto) {
+                if (mode == "person") "Running Offline Neural Cutout on PIP (HD)..." else "Isolating PIP background (HD)..."
+            } else {
+                if (mode == "person") "Tracking PIP subject frame-by-frame (Offline AI)..." else "Extracting PIP background..."
+            }
+            scope.launch {
+                try {
+                    val synthClip = com.neurasamu.build.neura_dub.model.VideoClipItem(
+                        id = pip.id,
+                        uriString = pip.uriString,
+                        isPhoto = pip.isPhoto,
+                        durationMs = pip.sourceDurationMs.coerceAtLeast(pip.durationMs)
+                    )
+                    val path = SubjectCutoutEngine.extractCleanCutoutToCache(
+                        context = context,
+                        clip = synthClip,
+                        startMs = pip.trimStartMs,
+                        durationMs = pip.durationMs.coerceAtLeast(300L),
+                        mode = mode,
+                        cacheTag = "pip_${pip.id}_${System.currentTimeMillis()}",
+                        maxDim = if (pip.isPhoto) 1600 else 960,
+                        onProgress = { p -> progressPct = (p * 100f).toInt().coerceIn(1, 100) }
+                    )
+                    isExtracting = false
+                    if (path != null) {
+                        val pid = pip.id
+                        onUpdateEdit { snap ->
+                            snap.copy(pipClips = snap.pipClips.map { pc ->
+                                if (pc.id == pid) pc.copy(cutoutPath = path) else pc
+                            })
+                        }
+                        status = if (mode == "person") "Neural Cutout applied to PIP!" else "PIP background isolated!"
+                    } else {
+                        status = "Could not detect subject clearly."
+                    }
+                } catch (e: Throwable) {
+                    isExtracting = false
+                    status = "Cutout error: ${e.message ?: "failed"}"
+                }
+            }
+            return
+        }
         val clip = activeClip ?: return
         onToggleChromaReticle(false)
         isExtracting = true
@@ -303,7 +385,7 @@ fun ManualCutoutSheet(
                         .padding(horizontal = 11.dp, vertical = 5.dp)
                 ) {
                     Text(
-                        if (activeClip?.chromaKeyEnabled == true) "Chroma • ON" else "Chroma Key",
+                        if ((targetPip?.chromaKeyEnabled ?: activeClip?.chromaKeyEnabled) == true) "Chroma • ON" else "Chroma Key",
                         color = if (selectedTab == 1) Color.Black else Color(0xFFB5B5C2),
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.ExtraBold
@@ -398,24 +480,36 @@ fun ManualCutoutSheet(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                SheetActionPill("Add BG (Color / Image)", accent = StudioCyan, onClick = onOpenBackgroundTool)
-                if (cutouts.isNotEmpty()) {
+                if (targetPip == null) {
+                    SheetActionPill("Add BG (Color / Image)", accent = StudioCyan, onClick = onOpenBackgroundTool)
+                }
+                val hasRemoveCutout = if (targetPip != null) !targetPip.cutoutPath.isNullOrBlank() else cutouts.isNotEmpty()
+                if (hasRemoveCutout) {
                     SheetActionPill("Remove Cutout ×", accent = StudioRose) {
-                        onUpdateEdit { snap ->
-                            val p = snap.ensureManualPlan()
-                            snap.copy(activeEffectsPlan = p.copy(cutoutReveals = emptyList()))
+                        if (targetPip != null) {
+                            val pid = targetPip.id
+                            onUpdateEdit { snap ->
+                                snap.copy(pipClips = snap.pipClips.map { pc ->
+                                    if (pc.id == pid) pc.copy(cutoutPath = null) else pc
+                                })
+                            }
+                        } else {
+                            onUpdateEdit { snap ->
+                                val p = snap.ensureManualPlan()
+                                snap.copy(activeEffectsPlan = p.copy(cutoutReveals = emptyList()))
+                            }
                         }
                         status = "Cutout removed"
                     }
                 }
             }
         } else {
-            val ckEnabled = activeClip?.chromaKeyEnabled ?: false
-            val ckColorHex = activeClip?.chromaKeyColorHex ?: 0xFF00FF00L
-            val ckStrength = activeClip?.chromaKeyStrength ?: 0.36f
-            val ckFeather = activeClip?.chromaKeyFeather ?: 0.22f
-            val ckShadow = activeClip?.chromaKeyShadow ?: 0.35f
-            val ckSpill = activeClip?.chromaKeySpill ?: 0.55f
+            val ckEnabled = targetPip?.chromaKeyEnabled ?: (activeClip?.chromaKeyEnabled ?: false)
+            val ckColorHex = targetPip?.chromaKeyColorHex ?: (activeClip?.chromaKeyColorHex ?: 0xFF00FF00L)
+            val ckStrength = targetPip?.chromaKeyStrength ?: (activeClip?.chromaKeyStrength ?: 0.36f)
+            val ckFeather = targetPip?.chromaKeyFeather ?: (activeClip?.chromaKeyFeather ?: 0.22f)
+            val ckShadow = targetPip?.chromaKeyShadow ?: (activeClip?.chromaKeyShadow ?: 0.35f)
+            val ckSpill = targetPip?.chromaKeySpill ?: (activeClip?.chromaKeySpill ?: 0.55f)
 
             // Compact Chroma Key Action Bar: [Color Swatch + Pick on Video Reticle] + [ON/OFF Switch]
             Row(
