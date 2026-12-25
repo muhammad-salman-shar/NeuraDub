@@ -114,7 +114,7 @@ private enum class PipDragMode {
 }
 
 private enum class PipSubPanel {
-    NONE, EDIT, BLEND, CHROMA, DURATION, FILTER, VOLUME, ANIMATION, CROP, CUTOUT, MASK, SPEED
+    NONE, EDIT, BLEND, DURATION, FILTER, VOLUME, ANIMATION, CROP, CUTOUT, MASK, SPEED
 }
 
 /**
@@ -474,6 +474,7 @@ fun PipToolBottomPanel(
     onSelectPip: (String?) -> Unit,
     isPipChromaReticleActive: Boolean = false,
     onTogglePipChromaReticle: (Boolean) -> Unit = {},
+    onOpenInAppPipPicker: (Boolean) -> Unit = {},
     onUpdateEdit: ((EditSnapshot) -> EditSnapshot) -> Unit,
     onCancel: () -> Unit,
     onConfirm: () -> Unit
@@ -484,7 +485,7 @@ fun PipToolBottomPanel(
     val selectedPip = pipClips.find { it.id == selectedPipId } ?: pipClips.lastOrNull()
 
     var subPanel by remember { mutableStateOf(PipSubPanel.NONE) }
-    var replaceMode by remember { mutableStateOf(false) }
+    var cutoutTab by remember { mutableIntStateOf(0) } // 0 = Auto Cutout, 1 = Chroma Key
     var isCutoutRunning by remember { mutableStateOf(false) }
     var cutoutPct by remember { mutableIntStateOf(0) }
     var statusMsg by remember { mutableStateOf<String?>(null) }
@@ -495,57 +496,9 @@ fun PipToolBottomPanel(
         }
     }
 
-    val mediaPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            scope.launch {
-                val imported = withContext(Dispatchers.IO) {
-                    PipLayerRenderer.importPipMedia(context, uri)
-                }
-                if (imported != null) {
-                    val aspect = (imported.width.toFloat() / imported.height.coerceAtLeast(1).toFloat()).coerceIn(0.25f, 3.5f)
-                    if (replaceMode && selectedPip != null) {
-                        replaceMode = false
-                        val targetId = selectedPip.id
-                        onUpdateEdit { s ->
-                            s.copy(pipClips = s.pipClips.map { c ->
-                                if (c.id == targetId) {
-                                    c.copy(
-                                        uriString = imported.localPathOrUri,
-                                        isPhoto = imported.isPhoto,
-                                        label = imported.label,
-                                        aspectRatio = aspect,
-                                        sourceDurationMs = imported.durationMs,
-                                        cutoutPath = null
-                                    )
-                                } else c
-                            })
-                        }
-                        statusMsg = "Replaced PIP media"
-                    } else {
-                        val start = currentTimeMs.coerceIn(0L, (totalDurationMs - 300L).coerceAtLeast(0L))
-                        val dur = imported.durationMs.coerceIn(500L, (totalDurationMs - start).coerceAtLeast(500L))
-                        val newPip = PipClipItem(
-                            id = "pip_${UUID.randomUUID().toString().take(8)}",
-                            uriString = imported.localPathOrUri,
-                            isPhoto = imported.isPhoto,
-                            label = imported.label,
-                            startTimeMs = start,
-                            durationMs = dur,
-                            sourceDurationMs = imported.durationMs,
-                            aspectRatio = aspect
-                        )
-                        onUpdateEdit { s -> s.copy(pipClips = s.pipClips + newPip) }
-                        onSelectPip(newPip.id)
-                        statusMsg = null
-                    }
-                } else {
-                    statusMsg = "Could not load selected media"
-                }
-            }
-        } else {
-            replaceMode = false
+    LaunchedEffect(subPanel, cutoutTab) {
+        if ((subPanel != PipSubPanel.CUTOUT || cutoutTab != 1) && isPipChromaReticleActive) {
+            onTogglePipChromaReticle(false)
         }
     }
 
@@ -742,68 +695,130 @@ fun PipToolBottomPanel(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(if (isCutoutRunning) Color(0xFF2B3540) else StudioCyan)
-                                    .clickable(enabled = !isCutoutRunning) {
-                                        isCutoutRunning = true
-                                        cutoutPct = 8
-                                        val targetId = selectedPip.id
-                                        val fakeClip = VideoClipItem(
-                                            id = targetId,
-                                            uriString = selectedPip.uriString,
-                                            label = selectedPip.label,
-                                            durationMs = selectedPip.sourceDurationMs.coerceAtLeast(1000L),
-                                            isPhoto = selectedPip.isPhoto
-                                        )
-                                        scope.launch {
-                                            val cutPath = SubjectCutoutEngine.extractCleanCutoutToCache(
-                                                context = context,
-                                                clip = fakeClip,
-                                                startMs = selectedPip.trimStartMs,
-                                                durationMs = selectedPip.durationMs,
-                                                mode = "person",
-                                                cacheTag = "pip_${targetId}_${System.currentTimeMillis()}",
-                                                maxDim = if (selectedPip.isPhoto) 1440 else 720,
-                                                onProgress = { p -> cutoutPct = (p * 100f).toInt().coerceIn(1, 100) }
+                            PipChip("Auto Cutout", cutoutTab == 0) { cutoutTab = 0 }
+                            PipChip(
+                                if (selectedPip.chromaKeyEnabled) "Chroma Key · ON" else "Chroma Key",
+                                cutoutTab == 1
+                            ) { cutoutTab = 1 }
+                        }
+                        if (cutoutTab == 0) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (isCutoutRunning) Color(0xFF2B3540) else StudioCyan)
+                                        .clickable(enabled = !isCutoutRunning) {
+                                            isCutoutRunning = true
+                                            cutoutPct = 8
+                                            val targetId = selectedPip.id
+                                            val fakeClip = VideoClipItem(
+                                                id = targetId,
+                                                uriString = selectedPip.uriString,
+                                                label = selectedPip.label,
+                                                durationMs = selectedPip.sourceDurationMs.coerceAtLeast(1000L),
+                                                isPhoto = selectedPip.isPhoto
                                             )
-                                            isCutoutRunning = false
-                                            if (cutPath != null) {
-                                                onUpdateEdit { s ->
-                                                    s.copy(pipClips = s.pipClips.map { c ->
-                                                        if (c.id == targetId) c.copy(cutoutPath = cutPath) else c
-                                                    })
+                                            scope.launch {
+                                                val cutPath = SubjectCutoutEngine.extractCleanCutoutToCache(
+                                                    context = context,
+                                                    clip = fakeClip,
+                                                    startMs = selectedPip.trimStartMs,
+                                                    durationMs = selectedPip.durationMs,
+                                                    mode = "person",
+                                                    cacheTag = "pip_${targetId}_${System.currentTimeMillis()}",
+                                                    maxDim = if (selectedPip.isPhoto) 1440 else 720,
+                                                    onProgress = { p -> cutoutPct = (p * 100f).toInt().coerceIn(1, 100) }
+                                                )
+                                                isCutoutRunning = false
+                                                if (cutPath != null) {
+                                                    onUpdateEdit { s ->
+                                                        s.copy(pipClips = s.pipClips.map { c ->
+                                                            if (c.id == targetId) c.copy(cutoutPath = cutPath) else c
+                                                        })
+                                                    }
+                                                    statusMsg = "PIP cutout applied!"
+                                                } else {
+                                                    statusMsg = "Could not detect subject in PIP"
                                                 }
-                                                statusMsg = "PIP cutout applied!"
-                                            } else {
-                                                statusMsg = "Could not detect subject in PIP"
                                             }
                                         }
+                                        .padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = if (isCutoutRunning) "Cutting $cutoutPct%..." else "Auto Cutout Subject",
+                                        color = if (isCutoutRunning) StudioCyan else Color.Black,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                if (!selectedPip.cutoutPath.isNullOrBlank()) {
+                                    PipChip("Reset", false) {
+                                        updateSelected { it.copy(cutoutPath = null) }
                                     }
-                                    .padding(vertical = 8.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = if (isCutoutRunning) "Cutting $cutoutPct%..." else "Auto Cutout Subject",
-                                    color = if (isCutoutRunning) StudioCyan else Color.Black,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                            if (!selectedPip.cutoutPath.isNullOrBlank()) {
-                                PipChip("Reset", false) {
-                                    updateSelected { it.copy(cutoutPath = null) }
                                 }
                             }
-                        }
-                        if (isCutoutRunning) {
-                            LinearProgressIndicator(
-                                progress = { (cutoutPct / 100f).coerceIn(0.05f, 1f) },
-                                modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(4.dp)),
-                                color = StudioCyan
+                            if (isCutoutRunning) {
+                                LinearProgressIndicator(
+                                    progress = { (cutoutPct / 100f).coerceIn(0.05f, 1f) },
+                                    modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(4.dp)),
+                                    color = StudioCyan
+                                )
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                PipChip(if (isPipChromaReticleActive) "⊕ Picking" else "⊕ Pick", isPipChromaReticleActive) {
+                                    onTogglePipChromaReticle(!isPipChromaReticleActive)
+                                }
+                                PipChip(if (selectedPip.chromaKeyEnabled) "ON" else "OFF", selectedPip.chromaKeyEnabled) {
+                                    updateSelected { it.copy(chromaKeyEnabled = !it.chromaKeyEnabled) }
+                                }
+                                listOf(
+                                    "Green" to 0xFF00FF00L,
+                                    "Studio G" to 0xFF00B140L,
+                                    "Blue" to 0xFF0047ABL,
+                                    "Black" to 0xFF000000L,
+                                    "White" to 0xFFFFFFFFL
+                                ).forEach { (lbl, hex) ->
+                                    PipChip(lbl, selectedPip.chromaKeyEnabled && selectedPip.chromaKeyColorHex == hex) {
+                                        updateSelected { it.copy(chromaKeyEnabled = true, chromaKeyColorHex = hex) }
+                                    }
+                                }
+                            }
+                            Text("Intensity: ${(selectedPip.chromaKeyStrength * 100).toInt()}%", color = Color.White, fontSize = 11.sp)
+                            Slider(
+                                value = selectedPip.chromaKeyStrength.coerceIn(0f, 1f),
+                                onValueChange = { v -> updateSelected { it.copy(chromaKeyEnabled = true, chromaKeyStrength = v) } },
+                                valueRange = 0f..1f,
+                                modifier = Modifier.height(22.dp),
+                                colors = SliderDefaults.colors(thumbColor = StudioGreen, activeTrackColor = StudioGreen)
                             )
+                            Text("Feather: ${(selectedPip.chromaKeyFeather * 100).toInt()}%  ·  Spill: ${(selectedPip.chromaKeySpill * 100).toInt()}%", color = Color(0xFFB5B5C2), fontSize = 10.sp)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Slider(
+                                    value = selectedPip.chromaKeyFeather.coerceIn(0f, 1f),
+                                    onValueChange = { v -> updateSelected { it.copy(chromaKeyEnabled = true, chromaKeyFeather = v) } },
+                                    valueRange = 0f..1f,
+                                    modifier = Modifier.weight(1f).height(22.dp),
+                                    colors = SliderDefaults.colors(thumbColor = StudioGreen, activeTrackColor = StudioGreen)
+                                )
+                                Slider(
+                                    value = selectedPip.chromaKeySpill.coerceIn(0f, 1f),
+                                    onValueChange = { v -> updateSelected { it.copy(chromaKeyEnabled = true, chromaKeySpill = v) } },
+                                    valueRange = 0f..1f,
+                                    modifier = Modifier.weight(1f).height(22.dp),
+                                    colors = SliderDefaults.colors(thumbColor = StudioGreen, activeTrackColor = StudioGreen)
+                                )
+                            }
                         }
                     }
 
@@ -954,17 +969,13 @@ fun PipToolBottomPanel(
                 val canSplit = selectedPip != null && selectedPip.durationMs >= 600L
 
                 PipActionTile("+ PIP", StudioIcons.LayersPip, StudioCyan, enabled = true) {
-                    replaceMode = false
-                    mediaPicker.launch(arrayOf("image/*", "video/*"))
+                    onOpenInAppPipPicker(false)
                 }
                 PipActionTile("Edit", StudioIcons.EditPencil, if (subPanel == PipSubPanel.EDIT) StudioCyan else Color.White, enabled = hasSel) {
                     subPanel = if (subPanel == PipSubPanel.EDIT) PipSubPanel.NONE else PipSubPanel.EDIT
                 }
                 PipActionTile("Blend", StudioIcons.LayersPip, if (subPanel == PipSubPanel.BLEND) StudioCyan else Color.White, enabled = hasSel) {
                     subPanel = if (subPanel == PipSubPanel.BLEND) PipSubPanel.NONE else PipSubPanel.BLEND
-                }
-                PipActionTile("Chroma", StudioIcons.SparklesMagic, if (subPanel == PipSubPanel.CHROMA || selectedPip?.chromaKeyEnabled == true) StudioGreen else Color.White, enabled = hasSel) {
-                    subPanel = if (subPanel == PipSubPanel.CHROMA) PipSubPanel.NONE else PipSubPanel.CHROMA
                 }
                 PipActionTile("Duration", StudioIcons.SpeedGauge, if (subPanel == PipSubPanel.DURATION) StudioCyan else Color.White, enabled = hasSel) {
                     subPanel = if (subPanel == PipSubPanel.DURATION) PipSubPanel.NONE else PipSubPanel.DURATION
@@ -1008,7 +1019,7 @@ fun PipToolBottomPanel(
                 PipActionTile("Crop", StudioIcons.CropFrame, if (subPanel == PipSubPanel.CROP) StudioCyan else Color.White, enabled = hasSel) {
                     subPanel = if (subPanel == PipSubPanel.CROP) PipSubPanel.NONE else PipSubPanel.CROP
                 }
-                PipActionTile("Cutout", StudioIcons.PersonCutout, if (subPanel == PipSubPanel.CUTOUT) StudioCyan else Color.White, enabled = hasSel) {
+                PipActionTile("Cutout", StudioIcons.PersonCutout, if (subPanel == PipSubPanel.CUTOUT || selectedPip?.chromaKeyEnabled == true || !selectedPip?.cutoutPath.isNullOrBlank()) StudioCyan else Color.White, enabled = hasSel) {
                     subPanel = if (subPanel == PipSubPanel.CUTOUT) PipSubPanel.NONE else PipSubPanel.CUTOUT
                 }
                 PipActionTile("Mask", StudioIcons.MaskSquareCircle, if (subPanel == PipSubPanel.MASK) StudioCyan else Color.White, enabled = hasSel) {
@@ -1018,15 +1029,17 @@ fun PipToolBottomPanel(
                     subPanel = if (subPanel == PipSubPanel.SPEED) PipSubPanel.NONE else PipSubPanel.SPEED
                 }
                 PipActionTile("Replace", StudioIcons.BackgroundImage, Color.White, enabled = hasSel) {
-                    replaceMode = true
-                    mediaPicker.launch(arrayOf("image/*", "video/*"))
+                    onOpenInAppPipPicker(true)
                 }
                 PipActionTile("Duplicate", StudioIcons.Duplicate, Color.White, enabled = hasSel) {
                     val src = selectedPip ?: return@PipActionTile
                     val nextStart = (src.startTimeMs + src.durationMs + 40L).coerceAtMost((totalDurationMs - 300L).coerceAtLeast(0L))
+                    val spans = pipClips.map { StripLaneCollisionEngine.Span(it.id, it.startTimeMs, it.durationMs, it.laneIndex) }
+                    val freeLane = StripLaneCollisionEngine.findFirstFreeLane(spans, nextStart, src.durationMs, preferredLane = src.laneIndex) ?: (src.laneIndex + 1)
                     val dup = src.copy(
                         id = "pip_${UUID.randomUUID().toString().take(8)}",
                         startTimeMs = nextStart,
+                        laneIndex = freeLane,
                         x = (src.x + 0.04f).coerceAtMost(0.9f),
                         y = (src.y + 0.04f).coerceAtMost(0.9f)
                     )
@@ -1126,9 +1139,33 @@ private fun HardwareVideoPipLayer(
 
     val playerHolder = remember(clip.id, clip.uriString) { arrayOfNulls<MediaPlayer>(1) }
     val preparedFlag = remember(clip.id, clip.uriString) { mutableStateOf(false) }
-    val cachedChromaShader = remember {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            try { RuntimeShader(ChromaKeyEngine.AGSL_CHROMA_KEY_SHADER) } catch (_: Throwable) { null }
+    // Build 25 ZERO-LAG CHROMA: Compile & cache RenderEffect ONLY when chroma params change (never per-frame or per-drag!)
+    val cachedChromaRenderEffect = remember(
+        clip.chromaKeyEnabled,
+        clip.chromaKeyColorHex,
+        clip.chromaKeyStrength,
+        clip.chromaKeyFeather,
+        clip.chromaKeyShadow,
+        clip.chromaKeySpill
+    ) {
+        if (clip.chromaKeyEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            try {
+                val sh = RuntimeShader(ChromaKeyEngine.AGSL_CHROMA_KEY_SHADER)
+                val keyInt = clip.chromaKeyColorHex.toInt()
+                sh.setFloatUniform(
+                    "uKeyRgb",
+                    android.graphics.Color.red(keyInt) / 255f,
+                    android.graphics.Color.green(keyInt) / 255f,
+                    android.graphics.Color.blue(keyInt) / 255f
+                )
+                sh.setFloatUniform("uStrength", clip.chromaKeyStrength.coerceIn(0f, 1f))
+                sh.setFloatUniform("uFeather", clip.chromaKeyFeather.coerceIn(0f, 1f))
+                sh.setFloatUniform("uShadow", clip.chromaKeyShadow.coerceIn(0f, 1f))
+                sh.setFloatUniform("uSpill", clip.chromaKeySpill.coerceIn(0f, 1f))
+                RenderEffect.createRuntimeShaderEffect(sh, "content").asComposeRenderEffect()
+            } catch (_: Throwable) {
+                null
+            }
         } else null
     }
     val gpuBlendLayerPaint = remember { android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG) }
@@ -1140,6 +1177,7 @@ private fun HardwareVideoPipLayer(
         var lastTickMedia = -1L
         var lastScrubSeekWall = 0L
         var consecutivePlayTicks = 0
+        var lastAppliedPipSpeed = 1f
 
         // Watchdog pauses MediaPlayer when master clock stops advancing
         val watchdog = launch {
@@ -1183,9 +1221,11 @@ private fun HardwareVideoPipLayer(
                 try {
                     if (consecutivePlayTicks >= 2) {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                            val curSpd = try { mp.playbackParams.speed } catch (_: Throwable) { 1f }
-                            if (abs(curSpd - spd) > 0.05f) {
-                                try { mp.playbackParams = PlaybackParams().setSpeed(spd) } catch (_: Throwable) {}
+                            if (abs(lastAppliedPipSpeed - spd) > 0.04f) {
+                                try {
+                                    mp.playbackParams = PlaybackParams().setSpeed(spd)
+                                    lastAppliedPipSpeed = spd
+                                } catch (_: Throwable) {}
                             }
                         }
                         val drift = abs(mp.currentPosition.toLong() - targetSrcMs)
@@ -1308,22 +1348,7 @@ private fun HardwareVideoPipLayer(
                 this.shape = clipShape
                 this.clip = (clip.maskShape == "circle" || cornerPx > 1f)
 
-                if (resolved.chromaKeyEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && cachedChromaShader != null) {
-                    val keyInt = resolved.chromaKeyColorHex.toInt()
-                    cachedChromaShader.setFloatUniform(
-                        "uKeyRgb",
-                        android.graphics.Color.red(keyInt) / 255f,
-                        android.graphics.Color.green(keyInt) / 255f,
-                        android.graphics.Color.blue(keyInt) / 255f
-                    )
-                    cachedChromaShader.setFloatUniform("uStrength", resolved.chromaKeyStrength.coerceIn(0f, 1f))
-                    cachedChromaShader.setFloatUniform("uFeather", resolved.chromaKeyFeather.coerceIn(0f, 1f))
-                    cachedChromaShader.setFloatUniform("uShadow", resolved.chromaKeyShadow.coerceIn(0f, 1f))
-                    cachedChromaShader.setFloatUniform("uSpill", resolved.chromaKeySpill.coerceIn(0f, 1f))
-                    renderEffect = RenderEffect.createRuntimeShaderEffect(cachedChromaShader, "inputShader").asComposeRenderEffect()
-                } else {
-                    renderEffect = null
-                }
+                renderEffect = cachedChromaRenderEffect
             }
             .then(
                 if (borderStrokeDp > 0.dp) {

@@ -693,6 +693,8 @@ fun StudioVideoSurfacePlayer(
         var lastHardCorrectMs = 0L
         var lastRateApplied = -1f
         var playbackParamsUnsupported = false
+        var hwMinSupportedSpeed = SpeedCurvePlaybackHelper.DEFAULT_HW_MIN_SPEED
+        var smoothedCurveSpeed = -1f
         var lastStepSeekWallMs = 0L
         var prevAudioClockMs = -1L
         var curveIntegratedLocalMs = -1.0
@@ -724,7 +726,19 @@ fun StudioVideoSurfacePlayer(
                     val curveMul = if (hasSpeedCurve) {
                         EffectsMotionEngine.evaluateSpeedCurveMultiplier(planNow, audioClockGlobalMs)
                     } else 1.0f
-                    val desiredSpeed = (latestClipSpeed * curveMul).coerceIn(0.1f, 4.0f)
+                    val rawDesiredSpeed = (latestClipSpeed * curveMul).coerceIn(SpeedCurvePlaybackHelper.MIN_SPEED, SpeedCurvePlaybackHelper.MAX_SPEED)
+                    val dtClockForSmooth = if (prevAudioClockMs >= 0L) (audioClockGlobalMs - prevAudioClockMs).coerceIn(1L, 120L) else 16L
+                    val desiredSpeed = if (hasSpeedCurve) {
+                        smoothedCurveSpeed = SpeedCurvePlaybackHelper.smoothTransitionSpeed(
+                            currentSpeed = smoothedCurveSpeed,
+                            targetSpeed = rawDesiredSpeed,
+                            dtMs = dtClockForSmooth
+                        )
+                        smoothedCurveSpeed
+                    } else {
+                        smoothedCurveSpeed = -1f
+                        rawDesiredSpeed
+                    }
 
                     val expectedLocalMs = if (hasSpeedCurve) {
                         if (prevAudioClockMs < 0L || curveIntegratedLocalMs < 0.0 || kotlin.math.abs(audioClockGlobalMs - prevAudioClockMs) > 350L) {
@@ -757,13 +771,18 @@ fun StudioVideoSurfacePlayer(
                     val driftMs = (actualVideoLocalMs - expectedLocalMs).toLong()
                     val nowMs = nowNanos / 1_000_000L
 
-                    // Software exact-frame stepping for extreme slow-mo (<0.5x) or devices rejecting playbackParams
-                    val useStepSlowMo = desiredSpeed < 0.5f || (playbackParamsUnsupported && kotlin.math.abs(desiredSpeed - 1.0f) > 0.08f)
+                    // Build 25: Keep hardware MediaPlayer running smoothly down to 0.1x; only fall back to non-flooding step if device rejects <0.5x
+                    val useStepSlowMo = SpeedCurvePlaybackHelper.shouldUseSoftwareStepSlowMo(
+                        desiredSpeed = desiredSpeed,
+                        hwMinSupportedSpeed = hwMinSupportedSpeed,
+                        playbackParamsUnsupported = playbackParamsUnsupported
+                    )
                     if (useStepSlowMo) {
                         if (mp.isPlaying) {
                             try { mp.pause() } catch (_: Exception) {}
                         }
-                        if (nowMs - lastStepSeekWallMs >= 33L && kotlin.math.abs(actualVideoLocalMs - expectedLocalMs) >= 12) {
+                        val stepInterval = SpeedCurvePlaybackHelper.stepSeekIntervalMs(desiredSpeed)
+                        if (nowMs - lastStepSeekWallMs >= stepInterval && kotlin.math.abs(actualVideoLocalMs - expectedLocalMs) >= 18) {
                             lastStepSeekWallMs = nowMs
                             try {
                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -774,41 +793,48 @@ fun StudioVideoSurfacePlayer(
                             } catch (_: Exception) {}
                         }
                     } else {
-                        // Hardware MediaPlayer playback (0.5x..4.0x)
+                        // Hardware MediaPlayer playback (0.1x..4.0x on Android 6+, seamless 1.0x -> 0.1x glide)
                         if (!mp.isPlaying) {
                             try { mp.start() } catch (_: Exception) {}
                         }
                         val outsideClipRange = actualVideoLocalMs < (latestTrimStartMs - 90) || actualVideoLocalMs > (latestTrimEndMs + 90)
-                        if (abs(driftMs) > 110L) {
+                        val hardDriftLimit = if (hasSpeedCurve) 360L else 220L
+                        if (abs(driftMs) > (if (hasSpeedCurve) 190L else 110L)) {
                             consecutiveHighDriftFrames++
                         } else {
                             consecutiveHighDriftFrames = 0
                         }
                         val needsHardResync = (outsideClipRange && (nowMs - lastHardCorrectMs > 300L)) ||
                             (offsetInClipGlobalMs > 350L &&
-                                (abs(driftMs) > 220L || (consecutiveHighDriftFrames >= 2 && abs(driftMs) > 110L)) &&
-                                (nowMs - lastHardCorrectMs > 900L))
+                                (abs(driftMs) > hardDriftLimit || (consecutiveHighDriftFrames >= 3 && abs(driftMs) > (if (hasSpeedCurve) 190L else 110L))) &&
+                                (nowMs - lastHardCorrectMs > 1100L))
                         if (needsHardResync) {
                             lastHardCorrectMs = nowMs
                             consecutiveHighDriftFrames = 0
                             playbackController.seekLocalMsCoalesced(expectedLocalMs, forceImmediate = false)
                         } else {
-                            val hwDesired = desiredSpeed.coerceIn(0.5f, 3.0f)
+                            val hwDesired = desiredSpeed.coerceIn(hwMinSupportedSpeed, 3.5f)
                             val targetRate = when {
                                 driftMs > SyncEngineConstants.DRIFT_NUDGE_THRESHOLD_MS ->
-                                    (hwDesired * (1f - SyncEngineConstants.DRIFT_NUDGE_RATE_DELTA)).coerceIn(0.5f, 3.0f)
+                                    (hwDesired * (1f - SyncEngineConstants.DRIFT_NUDGE_RATE_DELTA)).coerceIn(hwMinSupportedSpeed, 3.5f)
                                 driftMs < -SyncEngineConstants.DRIFT_NUDGE_THRESHOLD_MS ->
-                                    (hwDesired * (1f + SyncEngineConstants.DRIFT_NUDGE_RATE_DELTA)).coerceIn(0.5f, 3.0f)
+                                    (hwDesired * (1f + SyncEngineConstants.DRIFT_NUDGE_RATE_DELTA)).coerceIn(hwMinSupportedSpeed, 3.5f)
                                 else -> hwDesired
                             }
-                            if (lastRateApplied < 0f || abs(targetRate - lastRateApplied) > 0.025f) {
+                            if (lastRateApplied < 0f || abs(targetRate - lastRateApplied) > 0.018f) {
                                 try {
                                     val params = mp.playbackParams
                                     params.speed = targetRate
                                     mp.playbackParams = params
                                     lastRateApplied = targetRate
                                 } catch (_: Exception) {
-                                    playbackParamsUnsupported = true
+                                    if (targetRate < SpeedCurvePlaybackHelper.FALLBACK_HW_MIN_SPEED &&
+                                        hwMinSupportedSpeed < SpeedCurvePlaybackHelper.FALLBACK_HW_MIN_SPEED
+                                    ) {
+                                        hwMinSupportedSpeed = SpeedCurvePlaybackHelper.FALLBACK_HW_MIN_SPEED
+                                    } else {
+                                        playbackParamsUnsupported = true
+                                    }
                                 }
                             }
                         }
