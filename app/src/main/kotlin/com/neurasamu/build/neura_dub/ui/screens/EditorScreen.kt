@@ -1908,38 +1908,44 @@ fun EditorScreen(
             }
         ) {
             when {
-                activeVideoTool == VideoTool.ANIMATION -> ManualAnimationStudioSheet(
-                    project = project,
-                    currentTimeMs = currentTimeMsState.value,
-                    savedPresets = savedEffectsPresets,
-                    onSavePreset = onSaveEffectsPreset,
-                    onDeletePreset = onDeleteEffectsPreset,
-                    onApplyJsonEffects = onApplyMakeEffects,
-                    onUpdateEdit = onUpdateEdit,
-                    onDone = {
-                        isAnimPickerOpen = false
-                        isAnimDirectEditOpen = false
-                    },
-                    selectedClipId = selectedAnimClipId,
-                    startInDirectEdit = isAnimDirectEditOpen,
-                    onSelectClipId = { id -> selectedAnimClipId = id }
-                )
-                activeVideoTool == VideoTool.EFFECTS -> ManualEffectsShaderSheet(
-                    project = project,
-                    currentTimeMs = currentTimeMsState.value,
-                    savedPresets = savedEffectsPresets,
-                    onSavePreset = onSaveEffectsPreset,
-                    onDeletePreset = onDeleteEffectsPreset,
-                    onApplyJsonEffects = onApplyMakeEffects,
-                    onUpdateEdit = onUpdateEdit,
-                    onDone = {
-                        isEffectPickerOpen = false
-                        isEffectDirectEditOpen = false
-                    },
-                    selectedClipId = selectedEffectClipId,
-                    startInDirectEdit = isEffectDirectEditOpen,
-                    onSelectClipId = { id -> selectedEffectClipId = id }
-                )
+                activeVideoTool == VideoTool.ANIMATION -> {
+                    val (pipProxyProject, pipProxyOnUpdate) = withPipEffectsProxy(project, selectedPipClipId, onUpdateEdit)
+                    ManualAnimationStudioSheet(
+                        project = pipProxyProject,
+                        currentTimeMs = currentTimeMsState.value,
+                        savedPresets = savedEffectsPresets,
+                        onSavePreset = onSaveEffectsPreset,
+                        onDeletePreset = onDeleteEffectsPreset,
+                        onApplyJsonEffects = onApplyMakeEffects,
+                        onUpdateEdit = pipProxyOnUpdate,
+                        onDone = {
+                            isAnimPickerOpen = false
+                            isAnimDirectEditOpen = false
+                        },
+                        selectedClipId = selectedAnimClipId,
+                        startInDirectEdit = isAnimDirectEditOpen,
+                        onSelectClipId = { id -> selectedAnimClipId = id }
+                    )
+                }
+                activeVideoTool == VideoTool.EFFECTS -> {
+                    val (pipProxyProject, pipProxyOnUpdate) = withPipEffectsProxy(project, selectedPipClipId, onUpdateEdit)
+                    ManualEffectsShaderSheet(
+                        project = pipProxyProject,
+                        currentTimeMs = currentTimeMsState.value,
+                        savedPresets = savedEffectsPresets,
+                        onSavePreset = onSaveEffectsPreset,
+                        onDeletePreset = onDeleteEffectsPreset,
+                        onApplyJsonEffects = onApplyMakeEffects,
+                        onUpdateEdit = pipProxyOnUpdate,
+                        onDone = {
+                            isEffectPickerOpen = false
+                            isEffectDirectEditOpen = false
+                        },
+                        selectedClipId = selectedEffectClipId,
+                        startInDirectEdit = isEffectDirectEditOpen,
+                        onSelectClipId = { id -> selectedEffectClipId = id }
+                    )
+                }
                 activeVideoTool == VideoTool.CUTOUT -> ManualCutoutSheet(
                     project = project,
                     currentTimeMs = currentTimeMsState.value,
