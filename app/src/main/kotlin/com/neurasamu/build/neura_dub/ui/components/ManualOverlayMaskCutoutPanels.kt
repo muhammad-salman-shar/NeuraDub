@@ -177,6 +177,8 @@ fun ManualCutoutSheet(
                         val proxy = com.neurasamu.build.neura_dub.model.VideoClipItem(
                             id = pc.id,
                             uriString = pc.uriString,
+                            label = pc.label,
+                            durationMs = pc.sourceDurationMs.coerceAtLeast(pc.durationMs),
                             isPhoto = pc.isPhoto,
                             chromaKeyEnabled = pc.chromaKeyEnabled,
                             chromaKeyColorHex = pc.chromaKeyColorHex,
@@ -222,6 +224,7 @@ fun ManualCutoutSheet(
                     val synthClip = com.neurasamu.build.neura_dub.model.VideoClipItem(
                         id = pip.id,
                         uriString = pip.uriString,
+                        label = pip.label,
                         isPhoto = pip.isPhoto,
                         durationMs = pip.sourceDurationMs.coerceAtLeast(pip.durationMs)
                     )
