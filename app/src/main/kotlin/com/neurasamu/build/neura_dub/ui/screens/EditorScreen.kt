@@ -1533,6 +1533,7 @@ fun EditorScreen(
                     activeVideoTool = activeVideoTool,
                     activeAudioTool = activeAudioTool,
                     activeVideoClip = activeVideoClip,
+                    selectedPipClipId = selectedPipClipId,
                     selectedAudioClip = selectedAudioClip,
                     isVideoClipSelected = isVideoClipSelected,
                     canSplitAudio = canSplitAudio,
@@ -3129,6 +3130,7 @@ private fun StudioToolsRibbon(
     activeVideoTool: VideoTool?,
     activeAudioTool: AudioTool?,
     activeVideoClip: VideoClipItem?,
+    selectedPipClipId: String? = null,
     selectedAudioClip: AudioClipItem?,
     isVideoClipSelected: Boolean,
     canSplitAudio: Boolean,
@@ -3253,6 +3255,7 @@ private fun StudioToolsRibbon(
                             tool = activeVideoTool,
                             state = project.editState,
                             activeVideoClip = activeVideoClip,
+                            selectedPipClipId = selectedPipClipId,
                             totalDurationMs = project.effectiveTotalDurationMs().coerceAtLeast(1000L),
                             currentTimeMsState = currentTimeMsState,
                             filmstripThumbs = filmstripThumbs,
@@ -3557,6 +3560,7 @@ private fun VideoToolDetailPanel(
     tool: VideoTool,
     state: EditSnapshot,
     activeVideoClip: VideoClipItem?,
+    selectedPipClipId: String? = null,
     totalDurationMs: Long = 5_000L,
     currentTimeMsState: StateFlow<Long>? = null,
     filmstripThumbs: List<android.graphics.Bitmap> = emptyList(),
@@ -3712,7 +3716,15 @@ private fun VideoToolDetailPanel(
             VideoTool.CAMERA -> {
                 val targetClip = activeVideoClip ?: state.videoClips.firstOrNull()
                 val liveCamMs = currentTimeMsState?.collectAsState()?.value ?: 0L
-                val camKfs = state.activeEffectsPlan?.cameraKeyframes.orEmpty()
+                val pipTarget: com.neurasamu.build.neura_dub.model.PipClipItem? = selectedPipClipId?.let { pid ->
+                    state.pipClips.find { it.id == pid }
+                }
+                val isPipTarget = pipTarget != null
+                val camKfs = if (isPipTarget) {
+                    pipTarget!!.effectsPlan?.cameraKeyframes.orEmpty()
+                } else {
+                    state.activeEffectsPlan?.cameraKeyframes.orEmpty()
+                }
                 val hasKfNow = camKfs.any { kotlin.math.abs(it.timeMs - liveCamMs) <= 75L }
                 fun updateCamClip(transform: (VideoClipItem) -> VideoClipItem) {
                     val tid = targetClip?.id ?: return
@@ -3734,39 +3746,121 @@ private fun VideoToolDetailPanel(
                         nextSnap
                     }
                 }
+                fun updatePipCamClip(transform: (com.neurasamu.build.neura_dub.model.PipClipItem) -> com.neurasamu.build.neura_dub.model.PipClipItem) {
+                    val pid = selectedPipClipId ?: return
+                    onUpdateEdit { s ->
+                        val curPip = s.pipClips.find { it.id == pid }
+                        if (curPip != null) {
+                            val transformedPip = transform(curPip)
+                            val curPlan = transformedPip.effectsPlan
+                            if (curPlan != null && curPlan.cameraKeyframes.isNotEmpty()) {
+                                val fakeSnap = s.copy(activeEffectsPlan = curPlan)
+                                val (kfSnap, _) = com.neurasamu.build.neura_dub.ui.components.keyframes.upsertCameraKeyframe(fakeSnap, liveCamMs) { k ->
+                                    k.copy(
+                                        scale = transformedPip.canvasZoom.coerceIn(0.1f, 5.0f),
+                                        panX = transformedPip.canvasPanX.coerceIn(-1.5f, 1.5f),
+                                        panY = transformedPip.canvasPanY.coerceIn(-1.5f, 1.5f),
+                                        rotationDeg = transformedPip.canvasRotationDeg.coerceIn(-180f, 180f)
+                                    )
+                                }
+                                val newPip = transformedPip.copy(effectsPlan = kfSnap.activeEffectsPlan)
+                                s.copy(pipClips = s.pipClips.map { pc -> if (pc.id == pid) newPip else pc })
+                            } else {
+                                s.copy(pipClips = s.pipClips.map { pc -> if (pc.id == pid) transformedPip else pc })
+                            }
+                        } else {
+                            s
+                        }
+                    }
+                }
+                fun applyCamPanX(v: Float) {
+                    val cv = v.coerceIn(-1.5f, 1.5f)
+                    if (isPipTarget) updatePipCamClip { it.copy(canvasPanX = cv) }
+                    else updateCamClip { it.copy(canvasPanX = cv) }
+                }
+                fun applyCamPanY(v: Float) {
+                    val cv = v.coerceIn(-1.5f, 1.5f)
+                    if (isPipTarget) updatePipCamClip { it.copy(canvasPanY = cv) }
+                    else updateCamClip { it.copy(canvasPanY = cv) }
+                }
+                fun applyCamZoom(v: Float) {
+                    val cv = v.coerceIn(0.1f, 5.0f)
+                    if (isPipTarget) updatePipCamClip { it.copy(canvasZoom = cv) }
+                    else updateCamClip { it.copy(canvasZoom = cv) }
+                }
+                fun applyCamRot(v: Float) {
+                    val cv = v.coerceIn(-180f, 180f)
+                    if (isPipTarget) updatePipCamClip { it.copy(canvasRotationDeg = cv) }
+                    else updateCamClip { it.copy(canvasRotationDeg = cv) }
+                }
+                val camPanX = if (isPipTarget) pipTarget!!.canvasPanX else (targetClip?.canvasPanX ?: 0f)
+                val camPanY = if (isPipTarget) pipTarget!!.canvasPanY else (targetClip?.canvasPanY ?: 0f)
+                val camZoom = if (isPipTarget) pipTarget!!.canvasZoom else (targetClip?.canvasZoom ?: 1.0f)
+                val camRotDeg = if (isPipTarget) pipTarget!!.canvasRotationDeg else (targetClip?.canvasRotationDeg ?: 0f)
                 CameraToolPanel(
-                    panX = targetClip?.canvasPanX ?: 0f,
-                    panY = targetClip?.canvasPanY ?: 0f,
-                    zoom = targetClip?.canvasZoom ?: 1.0f,
-                    rotationDeg = targetClip?.canvasRotationDeg ?: 0f,
+                    panX = camPanX,
+                    panY = camPanY,
+                    zoom = camZoom,
+                    rotationDeg = camRotDeg,
                     hasKeyframeAtPlayhead = hasKfNow,
                     keyframeCount = camKfs.size,
-                    onPanXChange = { v -> updateCamClip { it.copy(canvasPanX = v.coerceIn(-1.5f, 1.5f)) } },
-                    onPanYChange = { v -> updateCamClip { it.copy(canvasPanY = v.coerceIn(-1.5f, 1.5f)) } },
-                    onZoomChange = { v -> updateCamClip { it.copy(canvasZoom = v.coerceIn(0.1f, 5.0f)) } },
-                    onRotationChange = { v -> updateCamClip { it.copy(canvasRotationDeg = v.coerceIn(-180f, 180f)) } },
+                    onPanXChange = { v -> applyCamPanX(v) },
+                    onPanYChange = { v -> applyCamPanY(v) },
+                    onZoomChange = { v -> applyCamZoom(v) },
+                    onRotationChange = { v -> applyCamRot(v) },
                     onReset = {
-                        updateCamClip { it.copy(canvasPanX = 0f, canvasPanY = 0f, canvasZoom = 1.0f, canvasRotationDeg = 0f) }
+                        if (isPipTarget) {
+                            updatePipCamClip { it.copy(canvasPanX = 0f, canvasPanY = 0f, canvasZoom = 1.0f, canvasRotationDeg = 0f) }
+                        } else {
+                            updateCamClip { it.copy(canvasPanX = 0f, canvasPanY = 0f, canvasZoom = 1.0f, canvasRotationDeg = 0f) }
+                        }
                     },
                     onToggleKeyframe = {
-                        onUpdateEdit { s ->
-                            val tNow = currentTimeMsState?.value ?: 0L
-                            val ctx = ContextKeyframeRouter.resolveState(
-                                snapshot = s,
-                                timeMs = tNow,
-                                isVideoClipSelected = true,
-                                isCanvasToolMode = true,
-                                isTextToolMode = false,
-                                selectedTextClipId = null,
-                                isMaskToolMode = false,
-                                isPipToolMode = false,
-                                selectedPipClipId = null,
-                                isEffectToolMode = false,
-                                selectedEffectClipId = null,
-                                isAnimToolMode = false,
-                                selectedAnimClipId = null
-                            )
-                            ContextKeyframeRouter.toggleKeyframeAtPlayhead(s, tNow, ctx)
+                        if (isPipTarget) {
+                            val pid = selectedPipClipId
+                            if (pid != null) {
+                                onUpdateEdit { s ->
+                                    val curPip = s.pipClips.find { it.id == pid }
+                                    if (curPip != null) {
+                                        val curPlan = curPip.effectsPlan ?: com.neurasamu.build.neura_dub.model.CompiledEffectsPlan(schemaVersion = 4, name = "PiP Camera")
+                                        val fakeSnap = s.copy(activeEffectsPlan = curPlan)
+                                        val tNow = currentTimeMsState?.value ?: 0L
+                                        val (kfSnap, _) = com.neurasamu.build.neura_dub.ui.components.keyframes.upsertCameraKeyframe(fakeSnap, tNow) { k ->
+                                            k.copy(
+                                                scale = curPip.canvasZoom.coerceIn(0.1f, 5.0f),
+                                                panX = curPip.canvasPanX.coerceIn(-1.5f, 1.5f),
+                                                panY = curPip.canvasPanY.coerceIn(-1.5f, 1.5f),
+                                                rotationDeg = curPip.canvasRotationDeg.coerceIn(-180f, 180f)
+                                            )
+                                        }
+                                        s.copy(pipClips = s.pipClips.map { pc ->
+                                            if (pc.id == pid) pc.copy(effectsPlan = kfSnap.activeEffectsPlan) else pc
+                                        })
+                                    } else {
+                                        s
+                                    }
+                                }
+                            }
+                        } else {
+                            onUpdateEdit { s ->
+                                val tNow = currentTimeMsState?.value ?: 0L
+                                val ctx = ContextKeyframeRouter.resolveState(
+                                    snapshot = s,
+                                    timeMs = tNow,
+                                    isVideoClipSelected = true,
+                                    isCanvasToolMode = true,
+                                    isTextToolMode = false,
+                                    selectedTextClipId = null,
+                                    isMaskToolMode = false,
+                                    isPipToolMode = false,
+                                    selectedPipClipId = null,
+                                    isEffectToolMode = false,
+                                    selectedEffectClipId = null,
+                                    isAnimToolMode = false,
+                                    selectedAnimClipId = null
+                                )
+                                ContextKeyframeRouter.toggleKeyframeAtPlayhead(s, tNow, ctx)
+                            }
                         }
                     },
                     onCancel = onCancelToolDetail,
