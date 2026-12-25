@@ -290,6 +290,7 @@ data class PipClipItem(
     val chromaKeyFeather: Float = 0.22f,
     val chromaKeyShadow: Float = 0.35f,
     val chromaKeySpill: Float = 0.55f,
+    val laneIndex: Int = 0,
     val keyframeChannels: Map<AnimatableProperty, KeyframeChannel> = emptyMap()
 )
 

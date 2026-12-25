@@ -51,6 +51,9 @@ object PipLayerRenderer {
 
     private val photoMemCache = ConcurrentHashMap<String, Bitmap>()
     private val videoFrameCache = ConcurrentHashMap<String, Bitmap>()
+    private val chromaKeyCache = object : LinkedHashMap<String, Bitmap>(20, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap>?): Boolean = size > 16
+    }
     private val retrieverCache = ConcurrentHashMap<String, MediaMetadataRetriever>()
     private val exportSequentialDecoders = ConcurrentHashMap<String, SequentialPipVideoDecoder>()
 
@@ -425,19 +428,35 @@ object PipLayerRenderer {
             getPipBitmapAt(context, clip, globalTimeMs) ?: return false
         }
         if (rawBmp.isRecycled || rawBmp.width <= 0 || rawBmp.height <= 0) return false
+        var chromaFromCache = false
         val keyedBmp = if (clip.chromaKeyEnabled) {
-            ChromaKeyEngine.applyChromaKeyToBitmap(
-                rawBmp,
-                clip.chromaKeyColorHex,
-                clip.chromaKeyStrength,
-                clip.chromaKeyFeather,
-                clip.chromaKeyShadow,
-                clip.chromaKeySpill
-            )
+            val cKey = "${System.identityHashCode(rawBmp)}_${rawBmp.width}x${rawBmp.height}_" +
+                "${clip.chromaKeyColorHex}_${(clip.chromaKeyStrength * 100f).roundToInt()}_" +
+                "${(clip.chromaKeyFeather * 100f).roundToInt()}_${(clip.chromaKeyShadow * 100f).roundToInt()}_" +
+                "${(clip.chromaKeySpill * 100f).roundToInt()}"
+            val cached = synchronized(chromaKeyCache) { chromaKeyCache[cKey] }
+            if (cached != null && !cached.isRecycled) {
+                chromaFromCache = true
+                cached
+            } else {
+                val computed = ChromaKeyEngine.applyChromaKeyToBitmap(
+                    rawBmp,
+                    clip.chromaKeyColorHex,
+                    clip.chromaKeyStrength,
+                    clip.chromaKeyFeather,
+                    clip.chromaKeyShadow,
+                    clip.chromaKeySpill
+                )
+                if (computed !== rawBmp && !computed.isRecycled) {
+                    synchronized(chromaKeyCache) { chromaKeyCache[cKey] = computed }
+                    chromaFromCache = true
+                }
+                computed
+            }
         } else rawBmp
         val bmp = if (clip.blurRadius > 0.5f) {
             val blurred = MultiTrackLayerCompositor.applyLayerBlur(keyedBmp, clip.blurRadius, isExport = (stageW > 1100f))
-            if (keyedBmp !== rawBmp && blurred !== keyedBmp && !keyedBmp.isRecycled) keyedBmp.recycle()
+            if (!chromaFromCache && keyedBmp !== rawBmp && blurred !== keyedBmp && !keyedBmp.isRecycled) keyedBmp.recycle()
             blurred
         } else keyedBmp
 
@@ -555,7 +574,7 @@ object PipLayerRenderer {
             }
         } finally {
             canvas.restore()
-            if (bmp !== rawBmp && !bmp.isRecycled) bmp.recycle()
+            if (bmp !== rawBmp && !(chromaFromCache && bmp === keyedBmp) && !bmp.isRecycled) bmp.recycle()
         }
         return true
     }
