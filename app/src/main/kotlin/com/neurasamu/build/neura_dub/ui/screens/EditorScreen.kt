@@ -4520,3 +4520,41 @@ private fun FullscreenPreviewScrubBar(
         )
     }
 }
+
+// Build 26B-2: PiP-scoped effects plan proxy helper
+// When a PiP clip is selected, panels (Animation/Effects/Filter/Adjust/etc.) that read or
+// mutate project.editState.activeEffectsPlan should operate on the PiP clip's isolated
+// effectsPlan instead of the global main-timeline plan. This helper returns a
+// (proxyProject, proxyOnUpdateEdit) pair that transparently redirects that read/write path
+// to the selected PiP's plan while leaving all other state fields untouched.
+private fun withPipEffectsProxy(
+    project: StudioProject,
+    selectedPipClipId: String?,
+    onUpdateEdit: ((EditSnapshot) -> EditSnapshot) -> Unit
+): Pair<StudioProject, ((EditSnapshot) -> EditSnapshot) -> Unit> {
+    val pipId = selectedPipClipId ?: return project to onUpdateEdit
+    val pip = project.editState.pipClips.find { it.id == pipId } ?: return project to onUpdateEdit
+    val pipPlan = pip.effectsPlan
+        ?: com.neurasamu.build.neura_dub.model.CompiledEffectsPlan(schemaVersion = 4, name = "PiP Effects")
+    val proxyProject = project.copy(
+        editState = project.editState.copy(activeEffectsPlan = pipPlan)
+    )
+    val proxyOnUpdate: ((EditSnapshot) -> EditSnapshot) -> Unit = { transform ->
+        onUpdateEdit { snap ->
+            val curPip = snap.pipClips.find { it.id == pipId } ?: return@onUpdateEdit snap
+            val curPlan = curPip.effectsPlan
+                ?: com.neurasamu.build.neura_dub.model.CompiledEffectsPlan(schemaVersion = 4, name = "PiP Effects")
+            val proxySnap = snap.copy(activeEffectsPlan = curPlan)
+            val transformed = transform(proxySnap)
+            val newPipPlan = transformed.activeEffectsPlan
+            snap.copy(
+                activeEffectsPlan = snap.activeEffectsPlan,
+                pipClips = snap.pipClips.map { pc ->
+                    if (pc.id == pipId) pc.copy(effectsPlan = newPipPlan) else pc
+                }
+            )
+        }
+    }
+    return proxyProject to proxyOnUpdate
+}
+
