@@ -6,10 +6,10 @@ import com.neurasamu.build.neura_dub.media.UniversalKeyframeEngine
 import com.neurasamu.build.neura_dub.model.AnimatableProperty
 import com.neurasamu.build.neura_dub.model.EditSnapshot
 import com.neurasamu.build.neura_dub.model.EffectsSpeedRampPoint
+import com.neurasamu.build.neura_dub.model.Keyframe
 import com.neurasamu.build.neura_dub.model.KeyframeChannel
 import com.neurasamu.build.neura_dub.model.PipClipItem
 import com.neurasamu.build.neura_dub.model.TextClipItem
-import com.neurasamu.build.neura_dub.model.UniversalKeyframe
 import com.neurasamu.build.neura_dub.ui.components.computeCurveMinGapNorm
 import com.neurasamu.build.neura_dub.ui.components.safeClampCurveNodeX
 import org.junit.Assert.assertEquals
@@ -32,7 +32,7 @@ class Build23FixesTest {
         val gap28s = computeCurveMinGapNorm(28_400L)
         assertTrue(gap28s < 0.01f)
 
-        val spd = EffectsMotionEngine.evaluateClipCurveSpeedAt(
+        val spd = EffectsMotionEngine.sampleSpeedRamp(
             ramps = listOf(
                 EffectsSpeedRampPoint(timeMs = 0L, speed = 0.1f),
                 EffectsSpeedRampPoint(timeMs = 1000L, speed = 0.1f)
@@ -69,8 +69,8 @@ class Build23FixesTest {
             posX = -1.0f,
             posY = 1.9f,
             keyframeChannels = mapOf(
-                AnimatableProperty.POS_X to KeyframeChannel(listOf(UniversalKeyframe(0L, -1.0f))),
-                AnimatableProperty.POS_Y to KeyframeChannel(listOf(UniversalKeyframe(0L, 1.9f)))
+                AnimatableProperty.POS_X to KeyframeChannel(AnimatableProperty.POS_X, listOf(Keyframe("k1", 0L, -1.0f))),
+                AnimatableProperty.POS_Y to KeyframeChannel(AnimatableProperty.POS_Y, listOf(Keyframe("k2", 0L, 1.9f)))
             )
         )
         val rText = UniversalKeyframeEngine.resolveTextClipAt(hiddenText, 500L)
@@ -85,8 +85,8 @@ class Build23FixesTest {
             x = -1.3f,
             y = 2.2f,
             keyframeChannels = mapOf(
-                AnimatableProperty.POS_X to KeyframeChannel(listOf(UniversalKeyframe(0L, -1.3f))),
-                AnimatableProperty.POS_Y to KeyframeChannel(listOf(UniversalKeyframe(0L, 2.2f)))
+                AnimatableProperty.POS_X to KeyframeChannel(AnimatableProperty.POS_X, listOf(Keyframe("k3", 0L, -1.3f))),
+                AnimatableProperty.POS_Y to KeyframeChannel(AnimatableProperty.POS_Y, listOf(Keyframe("k4", 0L, 2.2f)))
             )
         )
         val rPip = UniversalKeyframeEngine.resolvePipClipAt(hiddenPip, 500L)
