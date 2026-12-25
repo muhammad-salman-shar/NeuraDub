@@ -1,5 +1,7 @@
 package com.neurasamu.build.neura_dub.ui.screens
 
+import androidx.compose.runtime.rememberUpdatedState
+
 import com.neurasamu.build.neura_dub.ui.components.StripLaneCollisionEngine
 
 import com.neurasamu.build.neura_dub.ui.components.MotionTrackStageOverlay
@@ -3280,7 +3282,6 @@ private fun RootDockButton(
     }
 }
 
-@Composable
 private val CACHED_VIDEO_RIBBON_TOOLS: List<VideoTool> = VideoTool.entries.filter { it != VideoTool.KEYFRAME }
 private val CACHED_AUDIO_CLIP_TOOLS: List<AudioTool> = listOf(
     AudioTool.EDIT,
@@ -3326,7 +3327,7 @@ private fun ZeroLagVideoToolsRibbon(
                 else -> Color.White
             }
             val icon = remember(tool) { videoToolIcon(tool) }
-            val clickAction = remember(tool) { { latestSelect(tool) } }
+            val clickAction: () -> Unit = remember(tool) { { latestSelect(tool) } }
             ToolOptionTile(
                 title = tool.title,
                 icon = icon,
@@ -3366,7 +3367,7 @@ private fun ZeroLagAudioToolsRibbon(
                 icon = remember { audioToolIcon(AudioTool.MUSIC) },
                 accent = Color(0xFFC78BFF),
                 enabled = true,
-                onClick = remember { { latestSelect(AudioTool.MUSIC) } }
+                onClick = remember<() -> Unit> { { latestSelect(AudioTool.MUSIC) } }
             )
         }
         item(key = "RECORD", contentType = "tool_tile") {
@@ -3375,7 +3376,7 @@ private fun ZeroLagAudioToolsRibbon(
                 icon = remember { audioToolIcon(AudioTool.RECORD) },
                 accent = Color(0xFFFF6E63),
                 enabled = true,
-                onClick = remember { { latestSelect(AudioTool.RECORD) } }
+                onClick = remember<() -> Unit> { { latestSelect(AudioTool.RECORD) } }
             )
         }
         item(key = "SFX", contentType = "tool_tile") {
@@ -3384,7 +3385,7 @@ private fun ZeroLagAudioToolsRibbon(
                 icon = remember { audioToolIcon(AudioTool.SFX) },
                 accent = StudioCyan,
                 enabled = true,
-                onClick = remember { { latestSelect(AudioTool.SFX) } }
+                onClick = remember<() -> Unit> { { latestSelect(AudioTool.SFX) } }
             )
         }
         item(key = "SWEEP", contentType = "tool_tile") {
@@ -3393,7 +3394,7 @@ private fun ZeroLagAudioToolsRibbon(
                 icon = remember { audioToolIcon(AudioTool.SWEEP) },
                 accent = Color(0xFF7CE8A5),
                 enabled = true,
-                onClick = remember { { latestSelect(AudioTool.SWEEP) } }
+                onClick = remember<() -> Unit> { { latestSelect(AudioTool.SWEEP) } }
             )
         }
         item(key = "DIVIDER", contentType = "divider") {
@@ -3418,7 +3419,7 @@ private fun ZeroLagAudioToolsRibbon(
                 else -> Color.White
             }
             val icon = remember(tool) { audioToolIcon(tool) }
-            val clickAction = remember(tool) { { latestSelect(tool) } }
+            val clickAction: () -> Unit = remember(tool) { { latestSelect(tool) } }
             ToolOptionTile(
                 title = tool.title,
                 icon = icon,
@@ -3430,6 +3431,7 @@ private fun ZeroLagAudioToolsRibbon(
     }
 }
 
+@Composable
 private fun ToolOptionTile(
     title: String,
     icon: ImageVector,

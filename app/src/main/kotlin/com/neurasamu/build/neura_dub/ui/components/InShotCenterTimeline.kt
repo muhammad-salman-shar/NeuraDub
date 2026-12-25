@@ -1591,7 +1591,7 @@ fun InShotCenterTimeline(
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = StudioIcons.CheckDone,
+                                imageVector = StudioIcons.CheckMark,
                                 contentDescription = "Save sequence",
                                 tint = Color(0xFF071018),
                                 modifier = Modifier.size(16.dp)
