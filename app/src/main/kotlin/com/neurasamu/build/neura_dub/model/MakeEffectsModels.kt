@@ -78,6 +78,7 @@ data class EffectsComboAnim(
     val durationMs: Long = 500L,
     val intensity: Float = 0.65f,
     val clipIndex: Int = -1,
+    val laneIndex: Int = 0,
     val displayName: String = "",
     val compoundSteps: List<CompoundAnimSubStep> = emptyList(),
     val keyframeChannels: Map<AnimatableProperty, KeyframeChannel> = emptyMap()
@@ -316,6 +317,7 @@ data class EffectsAdjustmentLayer(
     val startMs: Long = 0L,
     val durationMs: Long = 2_000L,
     val clipIndex: Int = -1,
+    val laneIndex: Int = 0,
     val opacity: Float = 1.0f,
     val selectiveColorMode: String = "none",
     val exposure: Float = 0f,

@@ -238,6 +238,7 @@ fun SaMuDubAppRoot(
                     onLiveTrimAudioClipLeft = viewModel::liveTrimAudioClipLeft,
                     onLiveTrimAudioClipRight = viewModel::liveTrimAudioClipRight,
                     onReorderVideoClips = viewModel::reorderVideoClips,
+                    onCommitReorderedVideoClips = viewModel::commitReorderedVideoClips,
                     onMoveAudioClipToTimeAndLane = viewModel::moveAudioClipToTimeAndLane,
                     onSetVideoClipVolume = viewModel::setVideoClipVolume,
                     onExtractAudioFromVideoClip = viewModel::extractAudioFromVideoClip,

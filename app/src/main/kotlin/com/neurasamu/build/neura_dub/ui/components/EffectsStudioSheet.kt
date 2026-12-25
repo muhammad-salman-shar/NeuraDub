@@ -125,7 +125,7 @@ fun findFreeEffectLane(
     startMs: Long,
     durationMs: Long,
     excludeId: String? = null,
-    maxLanes: Int = 5
+    maxLanes: Int = StripLaneCollisionEngine.MAX_STRIP_LANES
 ): Int {
     val endMs = startMs + durationMs.coerceAtLeast(200L)
     for (lane in 0 until maxLanes) {

@@ -260,6 +260,7 @@ class EditorCoreCallbacks(
     val onLiveTrimAudioClipLeft: (String, Long, Float) -> Boolean,
     val onLiveTrimAudioClipRight: (String, Long, Float) -> Boolean,
     val onReorderVideoClips: (Int, Int) -> Unit = { _, _ -> },
+    val onCommitReorderedVideoClips: (List<VideoClipItem>, String?) -> Unit = { _, _ -> },
     val onMoveAudioClipToTimeAndLane: (String, Long, Int, Float) -> Boolean,
     val onSetVideoClipVolume: (String, Float) -> Unit,
     val onExtractAudioFromVideoClip: (String) -> Unit,

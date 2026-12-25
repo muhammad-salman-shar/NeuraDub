@@ -1,5 +1,7 @@
 package com.neurasamu.build.neura_dub.ui.screens
 
+import com.neurasamu.build.neura_dub.ui.components.StripLaneCollisionEngine
+
 import com.neurasamu.build.neura_dub.ui.components.MotionTrackStageOverlay
 import com.neurasamu.build.neura_dub.ui.components.MotionTrackToolPanel
 
@@ -1185,9 +1187,13 @@ fun EditorScreen(
                     onDuplicateSelected = {
                         val src = selAnimClip ?: return@AnimationActionToolbar
                         val nextStart = (src.startMs + src.durationMs + 40L).coerceAtMost((totalProjectDurMs - 150L).coerceAtLeast(0L))
+                        val spans = animClips.map { StripLaneCollisionEngine.Span(it.id, it.startMs, it.durationMs, it.laneIndex) }
+                        val freeLane = StripLaneCollisionEngine.findFirstFreeLane(spans, nextStart, src.durationMs, preferredLane = src.laneIndex)
+                            ?: return@AnimationActionToolbar
                         val dup = src.copy(
                             id = "anim_${java.util.UUID.randomUUID().toString().take(8)}",
-                            startMs = nextStart
+                            startMs = nextStart,
+                            laneIndex = freeLane
                         )
                         onUpdateEdit { s ->
                             val plan = s.activeEffectsPlan ?: return@onUpdateEdit s
@@ -1255,9 +1261,13 @@ fun EditorScreen(
                     onDuplicateSelected = {
                         val src = selFxClip ?: return@EffectsActionToolbar
                         val nextStart = (src.startMs + src.durationMs + 40L).coerceAtMost((totalProjectDurMs - 200L).coerceAtLeast(0L))
+                        val spans = fxClips.map { StripLaneCollisionEngine.Span(it.id, it.startMs, it.durationMs, it.laneIndex) }
+                        val freeLane = StripLaneCollisionEngine.findFirstFreeLane(spans, nextStart, src.durationMs, preferredLane = src.laneIndex)
+                            ?: return@EffectsActionToolbar
                         val dup = src.copy(
                             id = "vfx_${java.util.UUID.randomUUID().toString().take(8)}",
-                            startMs = nextStart
+                            startMs = nextStart,
+                            laneIndex = freeLane
                         )
                         onUpdateEdit { s ->
                             val plan = s.activeEffectsPlan ?: return@onUpdateEdit s
@@ -1349,10 +1359,13 @@ fun EditorScreen(
                             val durMs = remMs.coerceAtMost(4_000L).coerceAtLeast(1_000L)
                             val newId = "adj_${java.util.UUID.randomUUID().toString().take(8)}"
                             val nextIdx = adjLayers.size + 1
+                            val adjSpans = adjLayers.map { StripLaneCollisionEngine.Span(it.id, it.startMs, it.durationMs, it.laneIndex) }
+                            val freeAdjLane = StripLaneCollisionEngine.findFirstFreeLane(adjSpans, tNow, durMs) ?: return@AdjustActionToolbar
                             val newLayer = com.neurasamu.build.neura_dub.model.EffectsAdjustmentLayer(
                                 id = newId,
                                 startMs = tNow,
                                 durationMs = durMs,
+                                laneIndex = freeAdjLane,
                                 label = "Adjust $nextIdx"
                             )
                             onUpdateEdit { s ->
@@ -1396,9 +1409,13 @@ fun EditorScreen(
                         onDuplicateSelected = {
                             val src = selAdj ?: return@AdjustActionToolbar
                             val nextStart = (src.startMs + src.durationMs + 40L).coerceAtMost((totalProjectDurMs - 200L).coerceAtLeast(0L))
+                            val adjSpans = adjLayers.map { StripLaneCollisionEngine.Span(it.id, it.startMs, it.durationMs, it.laneIndex) }
+                            val freeAdjLane = StripLaneCollisionEngine.findFirstFreeLane(adjSpans, nextStart, src.durationMs, preferredLane = src.laneIndex)
+                                ?: return@AdjustActionToolbar
                             val dup = src.copy(
                                 id = "adj_${java.util.UUID.randomUUID().toString().take(8)}",
                                 startMs = nextStart,
+                                laneIndex = freeAdjLane,
                                 label = "${src.label.take(18)} Copy"
                             )
                             onUpdateEdit { s ->
@@ -1528,6 +1545,7 @@ fun EditorScreen(
                 } else null,
                 onHitTestReport = onReportHitTestTarget,
                 onReorderVideoClips = onReorderVideoClips,
+                onCommitReorderedVideoClips = coreCallbacks.onCommitReorderedVideoClips,
                 onTapTransitionDot = { seamIdx -> activeTransitionDotIndex = seamIdx },
                 onLiveResizePhotoClip = onLiveResizePhotoClip,
                 onSelectAudioClip = onSelectAudioClip,
@@ -1599,14 +1617,18 @@ fun EditorScreen(
                         s.copy(activeEffectsPlan = plan.copy(comboAnimations = updated))
                     }
                 },
-                onMoveAnimation = { id, reqStartMs ->
+                onMoveAnimation = { id, reqStartMs, reqLane ->
                     onUpdateEdit { s ->
                         val plan = s.activeEffectsPlan ?: return@onUpdateEdit s
+                        val moving = plan.comboAnimations.find { it.id == id } ?: return@onUpdateEdit s
+                        val clamped = reqStartMs.coerceIn(0L, (totalProjectDurMs - moving.durationMs).coerceAtLeast(0L))
+                        val desiredLane = reqLane.coerceIn(0, StripLaneCollisionEngine.MAX_STRIP_LANES - 1)
+                        val spans = plan.comboAnimations.map { StripLaneCollisionEngine.Span(it.id, it.startMs, it.durationMs, it.laneIndex) }
+                        if (StripLaneCollisionEngine.hasOverlap(spans, desiredLane, clamped, moving.durationMs, excludeId = id)) {
+                            return@onUpdateEdit s
+                        }
                         val updated = plan.comboAnimations.map { ac ->
-                            if (ac.id == id) {
-                                val clamped = reqStartMs.coerceIn(0L, (totalProjectDurMs - ac.durationMs).coerceAtLeast(0L))
-                                ac.copy(startMs = clamped)
-                            } else ac
+                            if (ac.id == id) ac.copy(startMs = clamped, laneIndex = desiredLane) else ac
                         }
                         s.copy(activeEffectsPlan = plan.copy(comboAnimations = updated))
                     }
@@ -1647,14 +1669,18 @@ fun EditorScreen(
                         s.copy(activeEffectsPlan = plan.copy(adjustmentLayers = updated))
                     }
                 },
-                onMoveAdjustment = { id, reqStartMs ->
+                onMoveAdjustment = { id, reqStartMs, reqLane ->
                     onUpdateEdit { s ->
                         val plan = s.activeEffectsPlan ?: return@onUpdateEdit s
+                        val moving = plan.adjustmentLayers.find { it.id == id } ?: return@onUpdateEdit s
+                        val clamped = reqStartMs.coerceIn(0L, (totalProjectDurMs - moving.durationMs).coerceAtLeast(0L))
+                        val desiredLane = reqLane.coerceIn(0, StripLaneCollisionEngine.MAX_STRIP_LANES - 1)
+                        val spans = plan.adjustmentLayers.map { StripLaneCollisionEngine.Span(it.id, it.startMs, it.durationMs, it.laneIndex) }
+                        if (StripLaneCollisionEngine.hasOverlap(spans, desiredLane, clamped, moving.durationMs, excludeId = id)) {
+                            return@onUpdateEdit s
+                        }
                         val updated = plan.adjustmentLayers.map { al ->
-                            if (al.id == id) {
-                                val clamped = reqStartMs.coerceIn(0L, (totalProjectDurMs - al.durationMs).coerceAtLeast(0L))
-                                al.copy(startMs = clamped)
-                            } else al
+                            if (al.id == id) al.copy(startMs = clamped, laneIndex = desiredLane) else al
                         }
                         s.copy(activeEffectsPlan = plan.copy(adjustmentLayers = updated))
                     }
@@ -1698,21 +1724,13 @@ fun EditorScreen(
                         val plan = s.activeEffectsPlan ?: return@onUpdateEdit s
                         val moving = plan.visualEffects.find { it.id == id } ?: return@onUpdateEdit s
                         val clamped = reqStartMs.coerceIn(0L, (totalProjectDurMs - moving.durationMs).coerceAtLeast(0L))
-                        val desiredLane = reqLane.coerceIn(0, 4)
-                        val overlapsDesired = plan.visualEffects.any { o ->
-                            o.id != id && o.laneIndex.coerceIn(0, 4) == desiredLane &&
-                                clamped < (o.startMs + o.durationMs) && (clamped + moving.durationMs) > o.startMs
-                        }
-                        val finalLane = if (!overlapsDesired) desiredLane else {
-                            com.neurasamu.build.neura_dub.ui.components.findFreeEffectLane(
-                                clips = plan.visualEffects,
-                                startMs = clamped,
-                                durationMs = moving.durationMs,
-                                excludeId = id
-                            )
+                        val desiredLane = reqLane.coerceIn(0, StripLaneCollisionEngine.MAX_STRIP_LANES - 1)
+                        val spans = plan.visualEffects.map { StripLaneCollisionEngine.Span(it.id, it.startMs, it.durationMs, it.laneIndex) }
+                        if (StripLaneCollisionEngine.hasOverlap(spans, desiredLane, clamped, moving.durationMs, excludeId = id)) {
+                            return@onUpdateEdit s
                         }
                         val updated = plan.visualEffects.map { fx ->
-                            if (fx.id == id) fx.copy(startMs = clamped, laneIndex = finalLane) else fx
+                            if (fx.id == id) fx.copy(startMs = clamped, laneIndex = desiredLane) else fx
                         }
                         s.copy(activeEffectsPlan = plan.copy(visualEffects = updated))
                     }
@@ -3115,125 +3133,22 @@ private fun StudioToolsRibbon(
             }
 
             DockLevel.VIDEO_TOOLS -> {
-                val canDelete = project.effectiveVideoClips().size > 1
-                val ribbonTools = remember { VideoTool.entries.filter { it != VideoTool.KEYFRAME } }
-                LazyRow(
-                    state = videoToolsListState,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 6.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(ribbonTools, key = { it.name }) { tool ->
-                        val enabled = if (tool == VideoTool.DELETE) canDelete else true
-                        val tint = when {
-                            tool == VideoTool.DELETE -> if (canDelete) StudioRose else Color(0xFF555555)
-                            tool == VideoTool.MAKE_EFFECTS -> StudioCyan
-                            tool == VideoTool.TRACK -> StudioCyan
-                            tool == VideoTool.SPLIT -> StudioCyan
-                            else -> Color.White
-                        }
-                        ToolOptionTile(
-                            title = tool.title,
-                            icon = videoToolIcon(tool),
-                            accent = tint,
-                            enabled = enabled,
-                            onClick = { onSelectVideoTool(tool) }
-                        )
-                    }
-                }
+                val canDelete = project.editState.videoClips.size > 1
+                ZeroLagVideoToolsRibbon(
+                    listState = videoToolsListState,
+                    canDelete = canDelete,
+                    onSelectVideoTool = onSelectVideoTool
+                )
             }
 
             // EXACT AUDIO MODE TOOLBAR: [Music] [Record] | [Edit] [Volume] [Split] [Delete] [Speed] [EQ] [Copy] [Duplicate]
             DockLevel.AUDIO_TOOLS -> {
-                val hasSelectedAudio = selectedAudioClip != null
-                LazyRow(
-                    state = audioToolsListState,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 6.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    // Always-active creation tools: [Music] [Record]
-                    item {
-                        ToolOptionTile(
-                            title = AudioTool.MUSIC.title,
-                            icon = audioToolIcon(AudioTool.MUSIC),
-                            accent = Color(0xFFC78BFF),
-                            enabled = true,
-                            onClick = { onSelectAudioTool(AudioTool.MUSIC) }
-                        )
-                    }
-                    item {
-                        ToolOptionTile(
-                            title = AudioTool.RECORD.title,
-                            icon = audioToolIcon(AudioTool.RECORD),
-                            accent = Color(0xFFFF6E63),
-                            enabled = true,
-                            onClick = { onSelectAudioTool(AudioTool.RECORD) }
-                        )
-                    }
-                    item {
-                        ToolOptionTile(
-                            title = AudioTool.SFX.title,
-                            icon = audioToolIcon(AudioTool.SFX),
-                            accent = StudioCyan,
-                            enabled = true,
-                            onClick = { onSelectAudioTool(AudioTool.SFX) }
-                        )
-                    }
-                    item {
-                        ToolOptionTile(
-                            title = AudioTool.SWEEP.title,
-                            icon = audioToolIcon(AudioTool.SWEEP),
-                            accent = Color(0xFF7CE8A5),
-                            enabled = true,
-                            onClick = { onSelectAudioTool(AudioTool.SWEEP) }
-                        )
-                    }
-
-                    // Visual divider between creation tools and clip tools
-                    item {
-                        Box(
-                            modifier = Modifier
-                                .padding(horizontal = 2.dp)
-                                .width(1.dp)
-                                .height(32.dp)
-                                .background(Color(0xFF3A3A3A))
-                        )
-                    }
-
-                    // Clip-dependent tools (grey/disabled until a clip is selected)
-                    val clipTools = listOf(
-                        AudioTool.EDIT,
-                        AudioTool.VOLUME,
-                        AudioTool.SPLIT,
-                        AudioTool.DELETE,
-                        AudioTool.SPEED,
-                        AudioTool.EQ,
-                        AudioTool.COPY,
-                        AudioTool.DUPLICATE
-                    )
-                    items(clipTools) { tool ->
-                        val toolEnabled = if (tool == AudioTool.SPLIT) canSplitAudio else hasSelectedAudio
-                        val tint = when {
-                            !toolEnabled -> Color(0xFF555555)
-                            tool == AudioTool.DELETE -> StudioRose
-                            tool == AudioTool.SPLIT -> StudioCyan
-                            else -> Color.White
-                        }
-                        ToolOptionTile(
-                            title = tool.title,
-                            icon = audioToolIcon(tool),
-                            accent = tint,
-                            enabled = toolEnabled,
-                            onClick = { onSelectAudioTool(tool) }
-                        )
-                    }
-                }
+                ZeroLagAudioToolsRibbon(
+                    listState = audioToolsListState,
+                    hasSelectedAudio = selectedAudioClip != null,
+                    canSplitAudio = canSplitAudio,
+                    onSelectAudioTool = onSelectAudioTool
+                )
             }
 
             DockLevel.TOOL_DETAIL -> {
@@ -3366,6 +3281,155 @@ private fun RootDockButton(
 }
 
 @Composable
+private val CACHED_VIDEO_RIBBON_TOOLS: List<VideoTool> = VideoTool.entries.filter { it != VideoTool.KEYFRAME }
+private val CACHED_AUDIO_CLIP_TOOLS: List<AudioTool> = listOf(
+    AudioTool.EDIT,
+    AudioTool.VOLUME,
+    AudioTool.SPLIT,
+    AudioTool.DELETE,
+    AudioTool.SPEED,
+    AudioTool.EQ,
+    AudioTool.COPY,
+    AudioTool.DUPLICATE
+)
+
+/** Build 24: Decoupled, pre-warmed zero-lag Tools Ribbon — never recomposes on playback ticks or builds ImageVectors mid-fling. */
+@Composable
+private fun ZeroLagVideoToolsRibbon(
+    listState: LazyListState,
+    canDelete: Boolean,
+    onSelectVideoTool: (VideoTool) -> Unit
+) {
+    val latestSelect by rememberUpdatedState(onSelectVideoTool)
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            CACHED_VIDEO_RIBBON_TOOLS.forEach { videoToolIcon(it) }
+        }
+    }
+    LazyRow(
+        state = listState,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp),
+        contentPadding = PaddingValues(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        items(
+            items = CACHED_VIDEO_RIBBON_TOOLS,
+            key = { it.name },
+            contentType = { "tool_tile" }
+        ) { tool ->
+            val enabled = if (tool == VideoTool.DELETE) canDelete else true
+            val tint = when {
+                tool == VideoTool.DELETE -> if (canDelete) StudioRose else Color(0xFF555555)
+                tool == VideoTool.MAKE_EFFECTS || tool == VideoTool.TRACK || tool == VideoTool.SPLIT -> StudioCyan
+                else -> Color.White
+            }
+            val icon = remember(tool) { videoToolIcon(tool) }
+            val clickAction = remember(tool) { { latestSelect(tool) } }
+            ToolOptionTile(
+                title = tool.title,
+                icon = icon,
+                accent = tint,
+                enabled = enabled,
+                onClick = clickAction
+            )
+        }
+    }
+}
+
+@Composable
+private fun ZeroLagAudioToolsRibbon(
+    listState: LazyListState,
+    hasSelectedAudio: Boolean,
+    canSplitAudio: Boolean,
+    onSelectAudioTool: (AudioTool) -> Unit
+) {
+    val latestSelect by rememberUpdatedState(onSelectAudioTool)
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            AudioTool.entries.forEach { audioToolIcon(it) }
+        }
+    }
+    LazyRow(
+        state = listState,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp),
+        contentPadding = PaddingValues(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        item(key = "MUSIC", contentType = "tool_tile") {
+            ToolOptionTile(
+                title = AudioTool.MUSIC.title,
+                icon = remember { audioToolIcon(AudioTool.MUSIC) },
+                accent = Color(0xFFC78BFF),
+                enabled = true,
+                onClick = remember { { latestSelect(AudioTool.MUSIC) } }
+            )
+        }
+        item(key = "RECORD", contentType = "tool_tile") {
+            ToolOptionTile(
+                title = AudioTool.RECORD.title,
+                icon = remember { audioToolIcon(AudioTool.RECORD) },
+                accent = Color(0xFFFF6E63),
+                enabled = true,
+                onClick = remember { { latestSelect(AudioTool.RECORD) } }
+            )
+        }
+        item(key = "SFX", contentType = "tool_tile") {
+            ToolOptionTile(
+                title = AudioTool.SFX.title,
+                icon = remember { audioToolIcon(AudioTool.SFX) },
+                accent = StudioCyan,
+                enabled = true,
+                onClick = remember { { latestSelect(AudioTool.SFX) } }
+            )
+        }
+        item(key = "SWEEP", contentType = "tool_tile") {
+            ToolOptionTile(
+                title = AudioTool.SWEEP.title,
+                icon = remember { audioToolIcon(AudioTool.SWEEP) },
+                accent = Color(0xFF7CE8A5),
+                enabled = true,
+                onClick = remember { { latestSelect(AudioTool.SWEEP) } }
+            )
+        }
+        item(key = "DIVIDER", contentType = "divider") {
+            Box(
+                modifier = Modifier
+                    .padding(horizontal = 2.dp)
+                    .width(1.dp)
+                    .height(32.dp)
+                    .background(Color(0xFF3A3A3A))
+            )
+        }
+        items(
+            items = CACHED_AUDIO_CLIP_TOOLS,
+            key = { it.name },
+            contentType = { "tool_tile" }
+        ) { tool ->
+            val toolEnabled = if (tool == AudioTool.SPLIT) canSplitAudio else hasSelectedAudio
+            val tint = when {
+                !toolEnabled -> Color(0xFF555555)
+                tool == AudioTool.DELETE -> StudioRose
+                tool == AudioTool.SPLIT -> StudioCyan
+                else -> Color.White
+            }
+            val icon = remember(tool) { audioToolIcon(tool) }
+            val clickAction = remember(tool) { { latestSelect(tool) } }
+            ToolOptionTile(
+                title = tool.title,
+                icon = icon,
+                accent = tint,
+                enabled = toolEnabled,
+                onClick = clickAction
+            )
+        }
+    }
+}
+
 private fun ToolOptionTile(
     title: String,
     icon: ImageVector,

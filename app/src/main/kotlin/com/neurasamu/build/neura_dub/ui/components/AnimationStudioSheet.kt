@@ -137,8 +137,12 @@ private fun applyBuiltInComboAnim(
         )
         onUpdateEdit { snap ->
             val plan = snap.ensureAnimPlan()
+            val spans = plan.comboAnimations.map {
+                StripLaneCollisionEngine.Span(it.id, it.startMs, it.durationMs, it.laneIndex)
+            }
+            val freeLane = StripLaneCollisionEngine.findFirstFreeLane(spans, newItem.startMs, newItem.durationMs) ?: 0
             snap.copy(
-                activeEffectsPlan = plan.copy(comboAnimations = plan.comboAnimations + newItem),
+                activeEffectsPlan = plan.copy(comboAnimations = plan.comboAnimations + newItem.copy(laneIndex = freeLane)),
                 activeEffectsName = "Animation: ${opt.label}"
             )
         }
@@ -219,8 +223,12 @@ private fun applyCustomAnimJson(
         }
         onUpdateEdit { snap ->
             val plan = snap.ensureAnimPlan()
+            val spans = plan.comboAnimations.map {
+                StripLaneCollisionEngine.Span(it.id, it.startMs, it.durationMs, it.laneIndex)
+            }
+            val freeLane = StripLaneCollisionEngine.findFirstFreeLane(spans, singleClip.startMs, singleClip.durationMs) ?: 0
             snap.copy(
-                activeEffectsPlan = plan.copy(comboAnimations = plan.comboAnimations + singleClip),
+                activeEffectsPlan = plan.copy(comboAnimations = plan.comboAnimations + singleClip.copy(laneIndex = freeLane)),
                 activeEffectsName = "Animation: $resolvedTitle"
             )
         }

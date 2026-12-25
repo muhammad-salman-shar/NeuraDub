@@ -1436,6 +1436,32 @@ class StudioViewModel @Inject constructor(
         scheduleDebouncedDraftSave(updated)
     }
 
+    fun commitReorderedVideoClips(reordered: List<VideoClipItem>, focusClipId: String? = null) {
+        val current = _activeProject.value ?: return
+        val existing = current.effectiveVideoClips()
+        if (reordered.size != existing.size || reordered == existing) return
+        _undoStack.value = (_undoStack.value + current.editState).takeLast(40)
+        _redoStack.value = emptyList()
+        val targetIdx = if (focusClipId != null) {
+            reordered.indexOfFirst { it.id == focusClipId }.takeIf { it >= 0 } ?: 0
+        } else {
+            _activeClipIndex.value.coerceIn(0, reordered.lastIndex)
+        }
+        var targetStartMs = 0L
+        for (i in 0 until targetIdx) {
+            targetStartMs += reordered[i].visibleDurationMs()
+        }
+        val updated = current.copy(
+            editState = current.editState.copy(videoClips = reordered),
+            updatedAt = System.currentTimeMillis()
+        )
+        _activeProject.value = updated
+        _activeClipIndex.value = targetIdx
+        userScrubToTimeMs(targetStartMs)
+        scheduleDebouncedDraftSave(updated)
+        showBanner("Clip sequence saved")
+    }
+
     fun useMusicLibraryItem(item: MusicLibraryItem) {
         val current = _activeProject.value ?: return
         _showAddMusicSheet.value = false

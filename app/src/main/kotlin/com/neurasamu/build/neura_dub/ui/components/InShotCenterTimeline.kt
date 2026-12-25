@@ -1,5 +1,9 @@
 package com.neurasamu.build.neura_dub.ui.components
 
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+
 import com.neurasamu.build.neura_dub.ui.components.keyframes.KeyframeTimelineLane
 import com.neurasamu.build.neura_dub.media.UniversalKeyframeEngine
 
@@ -161,6 +165,7 @@ fun InShotCenterTimeline(
     proxyStatusChipText: String? = null,
     onHitTestReport: (String) -> Unit = {},
     onReorderVideoClips: (Int, Int) -> Unit = { _, _ -> },
+    onCommitReorderedVideoClips: (List<VideoClipItem>, String?) -> Unit = { _, _ -> },
     onMoveAudioClipToTimeAndLane: (String, Long, Int, Float) -> Boolean,
     showTextLanes: Boolean = false,
     selectedTextClipId: String? = null,
@@ -177,7 +182,7 @@ fun InShotCenterTimeline(
     onEditAnimation: (String) -> Unit = {},
     onLiveTrimAnimationLeft: (String, Long) -> Unit = { _, _ -> },
     onLiveTrimAnimationRight: (String, Long) -> Unit = { _, _ -> },
-    onMoveAnimation: (String, Long) -> Unit = { _, _ -> },
+    onMoveAnimation: (String, Long, Int) -> Unit = { _, _, _ -> },
     showEffectLanes: Boolean = false,
     selectedEffectId: String? = null,
     onSelectEffect: (String?) -> Unit = {},
@@ -197,7 +202,7 @@ fun InShotCenterTimeline(
     onEditAdjustment: (String) -> Unit = {},
     onLiveTrimAdjustmentLeft: (String, Long) -> Unit = { _, _ -> },
     onLiveTrimAdjustmentRight: (String, Long) -> Unit = { _, _ -> },
-    onMoveAdjustment: (String, Long) -> Unit = { _, _ -> },
+    onMoveAdjustment: (String, Long, Int) -> Unit = { _, _, _ -> },
     showKeyframeLanes: Boolean = false,
     selectedKeyframeId: String? = null,
     onSelectAndJumpKeyframe: (String, Long) -> Unit = { _, _ -> },
@@ -251,9 +256,16 @@ fun InShotCenterTimeline(
     var isAudioDragOverlapping by remember { mutableStateOf(false) }
 
     var isVideoReorderMode by remember { mutableStateOf(false) }
+    var reorderDraftClips by remember { mutableStateOf<List<VideoClipItem>>(emptyList()) }
+    var reorderSelectedClipId by remember { mutableStateOf<String?>(null) }
+    var reorderInitialFocusIndex by remember { mutableIntStateOf(0) }
     var reorderDragIndex by remember { mutableIntStateOf(-1) }
     var reorderHoverIndex by remember { mutableIntStateOf(-1) }
     var reorderDragOffsetX by remember { mutableFloatStateOf(0f) }
+    var draggingAnimId by remember { mutableStateOf<String?>(null) }
+    var draggingFxId by remember { mutableStateOf<String?>(null) }
+    var draggingAdjId by remember { mutableStateOf<String?>(null) }
+    var stickyPlusRightInRootPx by remember { mutableFloatStateOf(0f) }
 
     DisposableEffect(lifecycleOwner) {
         val obs = LifecycleEventObserver { _, event ->
@@ -284,6 +296,7 @@ fun InShotCenterTimeline(
     val latestOnCommitTrim by rememberUpdatedState(onCommitTrimSnapshot)
     val latestOnMoveAudio by rememberUpdatedState(onMoveAudioClipToTimeAndLane)
     val latestOnReorderVideo by rememberUpdatedState(onReorderVideoClips)
+    val latestOnCommitReorderedVideo by rememberUpdatedState(onCommitReorderedVideoClips)
 
     LaunchedEffect(isRecordMode) {
         if (isRecordMode) leftControlsMeasuredWidthPx = 0f
@@ -520,6 +533,15 @@ fun InShotCenterTimeline(
                     val downRootY = timelineRootTopInRootPx + downPos.y
                     val downTimeMs = System.currentTimeMillis()
 
+                    if (isVideoReorderMode) {
+                        return@awaitEachGesture
+                    }
+                    if (!latestIsRecordMode && stickyPlusRightInRootPx > 0f &&
+                        downRootX <= stickyPlusRightInRootPx &&
+                        downRootY in (videoRowTopInRootPx - 12f)..(videoRowBottomInRootPx + 12f)
+                    ) {
+                        return@awaitEachGesture
+                    }
                     if (latestShowTextLanes && textViewportBottomInRootPx > textViewportTopInRootPx &&
                         downRootY in textViewportTopInRootPx..textViewportBottomInRootPx
                     ) {
@@ -556,7 +578,7 @@ fun InShotCenterTimeline(
 
                     val longPressTimeoutMs = when (hit) {
                         is TimelineModelHit.AudioHit -> AudioTimelineConstants.LONG_PRESS_DRAG_MS // 250ms
-                        is TimelineModelHit.VideoHit -> 350L // 350ms
+                        is TimelineModelHit.VideoHit -> 1500L // Build 24: 1.5s long-press opens persistent in-place reorder mode
                         else -> 250L
                     }
 
@@ -679,39 +701,16 @@ fun InShotCenterTimeline(
                         }
 
                         is TimelineModelHit.VideoHit -> {
-                            val startIdx = hit.index
+                            // Build 24: Persistent In-Place Reorder Mode — stays open on finger release until Checkmark Save
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            isVideoReorderMode = true
-                            reorderDragIndex = startIdx
-                            reorderHoverIndex = startIdx
+                            if (latestIsPlaying) latestOnPause()
+                            reorderDraftClips = latestClips
+                            reorderSelectedClipId = hit.clip.id
+                            reorderInitialFocusIndex = hit.index.coerceIn(0, (latestClips.size - 1).coerceAtLeast(0))
+                            reorderDragIndex = -1
+                            reorderHoverIndex = -1
                             reorderDragOffsetX = 0f
-                            val tileWidthPx = with(density) { 56.dp.toPx() }.coerceAtLeast(1f)
-                            var accumDx = 0f
-
-                            try {
-                                drag(pointerId) { change ->
-                                    val delta = change.position - change.previousPosition
-                                    change.consume()
-                                    accumDx += delta.x
-                                    reorderDragOffsetX = accumDx
-                                    val slotDelta = (accumDx / tileWidthPx).roundToInt()
-                                    val nextHover = (startIdx + slotDelta).coerceIn(0, latestClips.lastIndex)
-                                    if (nextHover != reorderHoverIndex) {
-                                        reorderHoverIndex = nextHover
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    }
-                                }
-                                val from = reorderDragIndex
-                                val to = reorderHoverIndex
-                                if (from in latestClips.indices && to in latestClips.indices && from != to) {
-                                    latestOnReorderVideo(from, to)
-                                }
-                            } finally {
-                                reorderDragIndex = -1
-                                reorderHoverIndex = -1
-                                reorderDragOffsetX = 0f
-                                isVideoReorderMode = false
-                            }
+                            isVideoReorderMode = true
                         }
 
                         else -> {}
@@ -733,7 +732,7 @@ fun InShotCenterTimeline(
             val measuredLeftDp = when {
                 isRecordMode -> 0.dp
                 leftControlsMeasuredWidthPx > 0f -> with(density) { leftControlsMeasuredWidthPx.toDp() }
-                else -> (InShotTimelineConstants.PLUS_BUTTON_SIZE_DP + 44 + 12).dp
+                else -> 52.dp
             }
             // Exact startSpacer so at scrollState.value == 0, t=0 sits at exact playheadCenterXPx!
             val startSpacerDp = (halfViewportDp - measuredLeftDp).coerceAtLeast(0.dp)
@@ -746,7 +745,7 @@ fun InShotCenterTimeline(
             ) {
                 Spacer(modifier = Modifier.width(startSpacerDp))
 
-                // Left Controls: '+' Button & 50% Icon-Only Mute Button (hidden in Record Mode like InShot)
+                // Left Clip-Start Control: 50% Icon-Only Mute Button (Plus '+' button is now sticky-pinned on the left viewport edge!)
                 if (!isRecordMode) Row(
                     modifier = Modifier
                         .onGloballyPositioned { c ->
@@ -756,26 +755,6 @@ fun InShotCenterTimeline(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(InShotTimelineConstants.PLUS_BUTTON_SIZE_DP.dp)
-                            .clip(RoundedCornerShape(11.dp))
-                            .background(
-                                Brush.linearGradient(
-                                    listOf(Color(0xFFFF2E63), Color(0xFFFF5E7E))
-                                )
-                            )
-                            .clickable(onClick = onAppendVideoClick),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "+",
-                            color = Color.White,
-                            fontSize = 24.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                    }
-
                     // TASK 10: 50% smaller icon-only video mute toggle (28x25dp visual inside 44dp hit box)
                     Box(
                         modifier = Modifier
@@ -886,85 +865,97 @@ fun InShotCenterTimeline(
                         }
                     } else if (showAnimationLanes && !isRecordMode) {
                         val animClips = project.editState.activeEffectsPlan?.comboAnimations.orEmpty()
+                        val usedAnimLanes = ((animClips.maxOfOrNull { it.laneIndex.coerceIn(0, 3) } ?: 0) + 1).coerceIn(1, 4)
+                        val animLaneCount = if (draggingAnimId != null) 4 else usedAnimLanes
                         val animTrackH = TextTimelineConstants.TEXT_TRACK_HEIGHT_DP.dp
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(animTrackH)
+                        val animTrackGap = TextTimelineConstants.TEXT_TRACK_SPACING_DP.dp
+                        val animTrackRowPx = with(density) { (animTrackH + animTrackGap).toPx() }.coerceAtLeast(1f)
+                        val allAnimSpans = remember(animClips) {
+                            animClips.map { StripLaneCollisionEngine.Span(it.id, it.startMs, it.durationMs, it.laneIndex) }
+                        }
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(animTrackGap)
                         ) {
-                            animClips.forEach { ac ->
-                                key(ac.id) {
-                                    AnimationTimelineClipBox(
-                                        clip = ac,
-                                        isSelected = ac.id == selectedAnimationId,
-                                        pxPerSec = pxPerSec,
-                                        onSelect = { onSelectAnimation(ac.id) },
-                                        onEdit = { onEditAnimation(ac.id) },
-                                        onTrimStart = {
-                                            isDraggingTrimHandle = true
-                                            onCommitTrimSnapshot()
-                                        },
-                                        onTrimEnd = { isDraggingTrimHandle = false },
-                                        onLiveTrimLeft = { dMs -> onLiveTrimAnimationLeft(ac.id, dMs) },
-                                        onLiveTrimRight = { dMs -> onLiveTrimAnimationRight(ac.id, dMs) },
-                                        onCommitMove = { newStartMs -> onMoveAnimation(ac.id, newStartMs) }
-                                    )
+                            for (laneIdx in 0 until animLaneCount) {
+                                val laneClips = animClips.filter { it.laneIndex.coerceIn(0, 3) == laneIdx }
+                                val laneHasDrag = laneClips.any { it.id == draggingAnimId }
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(animTrackH)
+                                        .zIndex(if (laneHasDrag) 25f else 0f)
+                                        .background(if (draggingAnimId != null) Color.White.copy(alpha = 0.03f) else Color.Transparent, RoundedCornerShape(4.dp))
+                                ) {
+                                    laneClips.forEach { ac ->
+                                        key(ac.id) {
+                                            AnimationTimelineClipBox(
+                                                clip = ac,
+                                                allSpans = allAnimSpans,
+                                                isSelected = ac.id == selectedAnimationId,
+                                                pxPerSec = pxPerSec,
+                                                trackRowHeightPx = animTrackRowPx,
+                                                onSelect = { onSelectAnimation(ac.id) },
+                                                onEdit = { onEditAnimation(ac.id) },
+                                                onTrimStart = {
+                                                    isDraggingTrimHandle = true
+                                                    onCommitTrimSnapshot()
+                                                },
+                                                onTrimEnd = { isDraggingTrimHandle = false },
+                                                onLiveTrimLeft = { dMs -> onLiveTrimAnimationLeft(ac.id, dMs) },
+                                                onLiveTrimRight = { dMs -> onLiveTrimAnimationRight(ac.id, dMs) },
+                                                onDragActiveChanged = { active -> draggingAnimId = if (active) ac.id else null },
+                                                onCommitMove = { newStartMs, newLane -> onMoveAnimation(ac.id, newStartMs, newLane) }
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
                     } else if (showEffectLanes && !isRecordMode) {
                         val fxClips = project.editState.activeEffectsPlan?.visualEffects.orEmpty()
-                        val fxLaneCount = ((fxClips.maxOfOrNull { it.laneIndex.coerceIn(0, 4) } ?: 0) + 1).coerceIn(1, 5)
-                        val visibleFxRows = fxLaneCount.coerceAtMost(4)
+                        val usedFxLanes = ((fxClips.maxOfOrNull { it.laneIndex.coerceIn(0, 3) } ?: 0) + 1).coerceIn(1, 4)
+                        val fxLaneCount = if (draggingFxId != null) 4 else usedFxLanes
                         val fxTrackH = TextTimelineConstants.TEXT_TRACK_HEIGHT_DP.dp
                         val fxTrackGap = TextTimelineConstants.TEXT_TRACK_SPACING_DP.dp
                         val fxTrackRowPx = with(density) { (fxTrackH + fxTrackGap).toPx() }.coerceAtLeast(1f)
-                        val fxViewportH = (
-                            TextTimelineConstants.TEXT_TRACK_HEIGHT_DP * visibleFxRows +
-                                TextTimelineConstants.TEXT_TRACK_SPACING_DP * (visibleFxRows - 1).coerceAtLeast(0)
-                            ).dp
-                        val fxVScroll = rememberScrollState()
-                        var draggingFxId by remember { mutableStateOf<String?>(null) }
-
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(fxViewportH)
-                                .verticalScroll(state = fxVScroll, enabled = fxLaneCount > 4 && draggingFxId == null)
+                        val allFxSpans = remember(fxClips) {
+                            fxClips.map { StripLaneCollisionEngine.Span(it.id, it.startMs, it.durationMs, it.laneIndex) }
+                        }
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(fxTrackGap)
                         ) {
-                            Column(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalArrangement = Arrangement.spacedBy(fxTrackGap)
-                            ) {
-                                for (laneIdx in 0 until fxLaneCount) {
-                                    val laneClips = fxClips.filter { it.laneIndex.coerceIn(0, 4) == laneIdx }
-                                    val laneHasDrag = laneClips.any { it.id == draggingFxId }
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(fxTrackH)
-                                            .zIndex(if (laneHasDrag) 25f else 0f)
-                                    ) {
-                                        laneClips.forEach { fx ->
-                                            key(fx.id) {
-                                                EffectTimelineClipBox(
-                                                    clip = fx,
-                                                    isSelected = fx.id == selectedEffectId,
-                                                    pxPerSec = pxPerSec,
-                                                    trackRowHeightPx = fxTrackRowPx,
-                                                    onSelect = { onSelectEffect(fx.id) },
-                                                    onEdit = { onEditEffect(fx.id) },
-                                                    onTrimStart = {
-                                                        isDraggingTrimHandle = true
-                                                        onCommitTrimSnapshot()
-                                                    },
-                                                    onTrimEnd = { isDraggingTrimHandle = false },
-                                                    onLiveTrimLeft = { dMs -> onLiveTrimEffectLeft(fx.id, dMs) },
-                                                    onLiveTrimRight = { dMs -> onLiveTrimEffectRight(fx.id, dMs) },
-                                                    onDragActiveChanged = { active -> draggingFxId = if (active) fx.id else null },
-                                                    onCommitMove = { newStartMs, newLane -> onMoveEffect(fx.id, newStartMs, newLane) }
-                                                )
-                                            }
+                            for (laneIdx in 0 until fxLaneCount) {
+                                val laneClips = fxClips.filter { it.laneIndex.coerceIn(0, 3) == laneIdx }
+                                val laneHasDrag = laneClips.any { it.id == draggingFxId }
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(fxTrackH)
+                                        .zIndex(if (laneHasDrag) 25f else 0f)
+                                        .background(if (draggingFxId != null) Color.White.copy(alpha = 0.03f) else Color.Transparent, RoundedCornerShape(4.dp))
+                                ) {
+                                    laneClips.forEach { fx ->
+                                        key(fx.id) {
+                                            EffectTimelineClipBox(
+                                                clip = fx,
+                                                allSpans = allFxSpans,
+                                                isSelected = fx.id == selectedEffectId,
+                                                pxPerSec = pxPerSec,
+                                                trackRowHeightPx = fxTrackRowPx,
+                                                onSelect = { onSelectEffect(fx.id) },
+                                                onEdit = { onEditEffect(fx.id) },
+                                                onTrimStart = {
+                                                    isDraggingTrimHandle = true
+                                                    onCommitTrimSnapshot()
+                                                },
+                                                onTrimEnd = { isDraggingTrimHandle = false },
+                                                onLiveTrimLeft = { dMs -> onLiveTrimEffectLeft(fx.id, dMs) },
+                                                onLiveTrimRight = { dMs -> onLiveTrimEffectRight(fx.id, dMs) },
+                                                onDragActiveChanged = { active -> draggingFxId = if (active) fx.id else null },
+                                                onCommitMove = { newStartMs, newLane -> onMoveEffect(fx.id, newStartMs, newLane) }
+                                            )
                                         }
                                     }
                                 }
@@ -972,29 +963,50 @@ fun InShotCenterTimeline(
                         }
                     } else if (showAdjustmentLanes && !isRecordMode) {
                         val adjLayers = project.editState.activeEffectsPlan?.adjustmentLayers.orEmpty()
+                        val usedAdjLanes = ((adjLayers.maxOfOrNull { it.laneIndex.coerceIn(0, 3) } ?: 0) + 1).coerceIn(1, 4)
+                        val adjLaneCount = if (draggingAdjId != null) 4 else usedAdjLanes
                         val adjTrackH = TextTimelineConstants.TEXT_TRACK_HEIGHT_DP.dp
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(adjTrackH)
+                        val adjTrackGap = TextTimelineConstants.TEXT_TRACK_SPACING_DP.dp
+                        val adjTrackRowPx = with(density) { (adjTrackH + adjTrackGap).toPx() }.coerceAtLeast(1f)
+                        val allAdjSpans = remember(adjLayers) {
+                            adjLayers.map { StripLaneCollisionEngine.Span(it.id, it.startMs, it.durationMs, it.laneIndex) }
+                        }
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(adjTrackGap)
                         ) {
-                            adjLayers.forEach { al ->
-                                key(al.id) {
-                                    AdjustmentTimelineClipBox(
-                                        layer = al,
-                                        isSelected = al.id == selectedAdjustmentId,
-                                        pxPerSec = pxPerSec,
-                                        onSelect = { onSelectAdjustment(al.id) },
-                                        onEdit = { onEditAdjustment(al.id) },
-                                        onTrimStart = {
-                                            isDraggingTrimHandle = true
-                                            onCommitTrimSnapshot()
-                                        },
-                                        onTrimEnd = { isDraggingTrimHandle = false },
-                                        onLiveTrimLeft = { dMs -> onLiveTrimAdjustmentLeft(al.id, dMs) },
-                                        onLiveTrimRight = { dMs -> onLiveTrimAdjustmentRight(al.id, dMs) },
-                                        onCommitMove = { newStartMs -> onMoveAdjustment(al.id, newStartMs) }
-                                    )
+                            for (laneIdx in 0 until adjLaneCount) {
+                                val laneClips = adjLayers.filter { it.laneIndex.coerceIn(0, 3) == laneIdx }
+                                val laneHasDrag = laneClips.any { it.id == draggingAdjId }
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(adjTrackH)
+                                        .zIndex(if (laneHasDrag) 25f else 0f)
+                                        .background(if (draggingAdjId != null) Color.White.copy(alpha = 0.03f) else Color.Transparent, RoundedCornerShape(4.dp))
+                                ) {
+                                    laneClips.forEach { al ->
+                                        key(al.id) {
+                                            AdjustmentTimelineClipBox(
+                                                layer = al,
+                                                allSpans = allAdjSpans,
+                                                isSelected = al.id == selectedAdjustmentId,
+                                                pxPerSec = pxPerSec,
+                                                trackRowHeightPx = adjTrackRowPx,
+                                                onSelect = { onSelectAdjustment(al.id) },
+                                                onEdit = { onEditAdjustment(al.id) },
+                                                onTrimStart = {
+                                                    isDraggingTrimHandle = true
+                                                    onCommitTrimSnapshot()
+                                                },
+                                                onTrimEnd = { isDraggingTrimHandle = false },
+                                                onLiveTrimLeft = { dMs -> onLiveTrimAdjustmentLeft(al.id, dMs) },
+                                                onLiveTrimRight = { dMs -> onLiveTrimAdjustmentRight(al.id, dMs) },
+                                                onDragActiveChanged = { active -> draggingAdjId = if (active) al.id else null },
+                                                onCommitMove = { newStartMs, newLane -> onMoveAdjustment(al.id, newStartMs, newLane) }
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1433,29 +1445,308 @@ fun InShotCenterTimeline(
                 val maxTL = (project.editState.textClips.maxOfOrNull { it.laneIndex } ?: 0) + 1
                 maxTL.coerceIn(1, TextTimelineConstants.MAX_VISIBLE_TRACKS_BEFORE_SCROLL)
             } else 0
+            val animVisibleRows = if (showAnimationLanes && !isRecordMode) {
+                val u = ((project.editState.activeEffectsPlan?.comboAnimations?.maxOfOrNull { it.laneIndex.coerceIn(0, 3) } ?: 0) + 1).coerceIn(1, 4)
+                if (draggingAnimId != null) 4 else u
+            } else 0
+            val fxVisibleRows = if (showEffectLanes && !isRecordMode) {
+                val u = ((project.editState.activeEffectsPlan?.visualEffects?.maxOfOrNull { it.laneIndex.coerceIn(0, 3) } ?: 0) + 1).coerceIn(1, 4)
+                if (draggingFxId != null) 4 else u
+            } else 0
+            val adjVisibleRows = if (showAdjustmentLanes && !isRecordMode) {
+                val u = ((project.editState.activeEffectsPlan?.adjustmentLayers?.maxOfOrNull { it.laneIndex.coerceIn(0, 3) } ?: 0) + 1).coerceIn(1, 4)
+                if (draggingAdjId != null) 4 else u
+            } else 0
+            val stripRowStep = TextTimelineConstants.TEXT_TRACK_HEIGHT_DP + TextTimelineConstants.TEXT_TRACK_SPACING_DP
             val audioExtraHeightDp = when {
-                showTextLanes && !isRecordMode && textVisibleRows > 0 ->
-                    (textVisibleRows * (TextTimelineConstants.TEXT_TRACK_HEIGHT_DP + TextTimelineConstants.TEXT_TRACK_SPACING_DP)).dp
-                showAnimationLanes && !isRecordMode ->
-                    (TextTimelineConstants.TEXT_TRACK_HEIGHT_DP + TextTimelineConstants.TEXT_TRACK_SPACING_DP).dp
-                showEffectLanes && !isRecordMode ->
-                    (TextTimelineConstants.TEXT_TRACK_HEIGHT_DP + TextTimelineConstants.TEXT_TRACK_SPACING_DP).dp
-                showPipLanes && !isRecordMode ->
-                    (TextTimelineConstants.TEXT_TRACK_HEIGHT_DP + TextTimelineConstants.TEXT_TRACK_SPACING_DP).dp
-                showKeyframeLanes && !isRecordMode ->
-                    (TextTimelineConstants.TEXT_TRACK_HEIGHT_DP + TextTimelineConstants.TEXT_TRACK_SPACING_DP).dp
+                showTextLanes && !isRecordMode && textVisibleRows > 0 -> (textVisibleRows * stripRowStep).dp
+                showAnimationLanes && !isRecordMode -> (animVisibleRows * stripRowStep).dp
+                showEffectLanes && !isRecordMode -> (fxVisibleRows * stripRowStep).dp
+                showAdjustmentLanes && !isRecordMode -> (adjVisibleRows * stripRowStep).dp
+                showPipLanes && !isRecordMode -> stripRowStep.dp
+                showKeyframeLanes && !isRecordMode -> stripRowStep.dp
                 showAudioLanes && !isRecordMode && visibleAudioRows > 0 ->
                     (visibleAudioRows * (AudioTimelineConstants.AUDIO_TRACK_HEIGHT_DP + AudioTimelineConstants.AUDIO_TRACK_SPACING_DP)).dp
                 else -> 0.dp
             }
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .width(InShotTimelineConstants.PLAYHEAD_WIDTH_DP.dp)
-                    .height((InShotTimelineConstants.FILMSTRIP_HEIGHT_DP + 16).dp + audioExtraHeightDp)
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(Color.White)
-            )
+            if (!isVideoReorderMode) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .width(InShotTimelineConstants.PLAYHEAD_WIDTH_DP.dp)
+                        .height((InShotTimelineConstants.FILMSTRIP_HEIGHT_DP + 16).dp + audioExtraHeightDp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(Color.White)
+                )
+            }
+
+            // Build 24: Sticky Left-Anchored '+' Button — stays pinned on left edge while timeline scrolls freely!
+            if (!isRecordMode && !isVideoReorderMode) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .zIndex(40f)
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(Color(0xF5111319), Color(0xE0111319), Color.Transparent)
+                            )
+                        )
+                        .onGloballyPositioned { c ->
+                            stickyPlusRightInRootPx = c.positionInRoot().x + c.size.width.toFloat()
+                        }
+                        .padding(start = 10.dp, end = 12.dp, bottom = 18.dp, top = 4.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(InShotTimelineConstants.PLUS_BUTTON_SIZE_DP.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(Color(0xFFFF2E63), Color(0xFFFF5E7E))
+                                )
+                            )
+                            .clickable(onClick = onAppendVideoClick),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "+",
+                            color = Color.White,
+                            fontSize = 24.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                }
+            }
+
+            // Build 24: Persistent In-Place Clip Reorder Overlay (triggered by 1.5s long press, stays open on finger release, saved via Checkmark)
+            if (isVideoReorderMode && reorderDraftClips.isNotEmpty()) {
+                val reorderListState = rememberLazyListState()
+                LaunchedEffect(isVideoReorderMode, reorderInitialFocusIndex) {
+                    if (isVideoReorderMode && reorderDraftClips.isNotEmpty()) {
+                        val scrollIdx = (reorderInitialFocusIndex - 1).coerceIn(0, reorderDraftClips.lastIndex)
+                        reorderListState.scrollToItem(scrollIdx)
+                    }
+                }
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .zIndex(60f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFA141720))
+                        .border(1.dp, StudioCyan.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF252A36))
+                                .clickable {
+                                    isVideoReorderMode = false
+                                    reorderDraftClips = emptyList()
+                                    reorderDragIndex = -1
+                                    reorderHoverIndex = -1
+                                    reorderDragOffsetX = 0f
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = StudioIcons.CloseCross,
+                                contentDescription = "Cancel reorder",
+                                tint = Color(0xFFD0D5E0),
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                        Text(
+                            text = "Reorder Clips (${reorderDraftClips.size}) · Hold & drag to move",
+                            color = Color.White,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .background(StudioCyan)
+                                .clickable {
+                                    val finalOrder = reorderDraftClips
+                                    val focusId = reorderSelectedClipId
+                                    isVideoReorderMode = false
+                                    reorderDraftClips = emptyList()
+                                    reorderDragIndex = -1
+                                    reorderHoverIndex = -1
+                                    reorderDragOffsetX = 0f
+                                    latestOnCommitReorderedVideo(finalOrder, focusId)
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = StudioIcons.CheckDone,
+                                contentDescription = "Save sequence",
+                                tint = Color(0xFF071018),
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+
+                    val tileStepPx = with(density) { 64.dp.toPx() }.coerceAtLeast(1f)
+                    LazyRow(
+                        state = reorderListState,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(64.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        userScrollEnabled = reorderDragIndex < 0
+                    ) {
+                        itemsIndexed(reorderDraftClips, key = { _, item -> item.id }) { idx, vClip ->
+                            val isDragged = reorderDragIndex == idx
+                            val isSel = reorderSelectedClipId == vClip.id
+                            val tileScale by animateFloatAsState(
+                                targetValue = if (isDragged) 1.12f else 1.0f,
+                                animationSpec = tween(durationMillis = 120),
+                                label = "reorderScale"
+                            )
+                            val clipOwnFrames = clipFilmstrips[vClip.id].orEmpty()
+                            val thumbBmp = clipOwnFrames.firstOrNull() ?: TimelineCoordinateEngine.resolveThumbnailForSourceTime(
+                                sourceKey = vClip.uriString ?: vClip.id,
+                                sourceTimeMs = (vClip.trimStartRatio * vClip.durationMs).toLong(),
+                                totalSourceDurationMs = vClip.durationMs,
+                                thumbs = filmstripThumbs
+                            )
+                            val secVal = vClip.visibleDurationMs() / 1000f
+
+                            Box(
+                                modifier = Modifier
+                                    .size(56.dp)
+                                    .zIndex(if (isDragged) 30f else if (isSel) 5f else 0f)
+                                    .graphicsLayer {
+                                        translationX = if (isDragged) reorderDragOffsetX else 0f
+                                        scaleX = tileScale
+                                        scaleY = tileScale
+                                    }
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color(0xFF282C37))
+                                    .border(
+                                        width = if (isDragged || isSel) 2.2.dp else 1.dp,
+                                        color = when {
+                                            isDragged -> Color.White
+                                            isSel -> StudioCyan
+                                            else -> Color.White.copy(alpha = 0.30f)
+                                        },
+                                        shape = RoundedCornerShape(10.dp)
+                                    )
+                                    .pointerInput(vClip.id) {
+                                        detectTapGestures(
+                                            onTap = { reorderSelectedClipId = vClip.id }
+                                        )
+                                    }
+                                    .pointerInput(vClip.id, tileStepPx) {
+                                        var activeDragIdx = -1
+                                        var accumX = 0f
+                                        detectDragGesturesAfterLongPress(
+                                            onDragStart = {
+                                                val curIdx = reorderDraftClips.indexOfFirst { it.id == vClip.id }
+                                                if (curIdx >= 0) {
+                                                    activeDragIdx = curIdx
+                                                    reorderSelectedClipId = vClip.id
+                                                    reorderDragIndex = curIdx
+                                                    reorderHoverIndex = curIdx
+                                                    accumX = 0f
+                                                    reorderDragOffsetX = 0f
+                                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                }
+                                            },
+                                            onDrag = { change, dragAmount ->
+                                                change.consume()
+                                                if (activeDragIdx < 0) return@detectDragGesturesAfterLongPress
+                                                accumX += dragAmount.x
+                                                val slotShift = (accumX / tileStepPx).toInt()
+                                                if (slotShift != 0) {
+                                                    val nextIdx = (activeDragIdx + slotShift).coerceIn(0, reorderDraftClips.lastIndex)
+                                                    if (nextIdx != activeDragIdx) {
+                                                        reorderDraftClips = StripLaneCollisionEngine.moveItemInDraft(
+                                                            reorderDraftClips,
+                                                            activeDragIdx,
+                                                            nextIdx
+                                                        )
+                                                        activeDragIdx = nextIdx
+                                                        reorderDragIndex = nextIdx
+                                                        reorderHoverIndex = nextIdx
+                                                        accumX -= slotShift * tileStepPx
+                                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    }
+                                                }
+                                                reorderDragOffsetX = accumX
+                                            },
+                                            onDragEnd = {
+                                                activeDragIdx = -1
+                                                reorderDragIndex = -1
+                                                reorderHoverIndex = -1
+                                                reorderDragOffsetX = 0f
+                                            },
+                                            onDragCancel = {
+                                                activeDragIdx = -1
+                                                reorderDragIndex = -1
+                                                reorderHoverIndex = -1
+                                                reorderDragOffsetX = 0f
+                                            }
+                                        )
+                                    }
+                            ) {
+                                if (thumbBmp != null) {
+                                    Image(
+                                        bitmap = cachedTimelineImageBitmap(thumbBmp),
+                                        contentDescription = vClip.label,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopStart)
+                                        .padding(3.dp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(if (isSel) StudioCyan else Color.Black.copy(alpha = 0.72f))
+                                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                                ) {
+                                    Text(
+                                        text = "${idx + 1}",
+                                        color = if (isSel) Color.Black else Color.White,
+                                        fontSize = 8.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .fillMaxWidth()
+                                        .background(Color.Black.copy(alpha = 0.72f))
+                                        .padding(vertical = 1.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = String.format(Locale.US, "%.1fs", secVal),
+                                        color = Color.White,
+                                        fontSize = 8.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         if (!proxyStatusChipText.isNullOrBlank()) {
@@ -2448,35 +2739,46 @@ private fun TextTimelineClipBox(
 @Composable
 private fun AdjustmentTimelineClipBox(
     layer: com.neurasamu.build.neura_dub.model.EffectsAdjustmentLayer,
+    allSpans: List<StripLaneCollisionEngine.Span>,
     isSelected: Boolean,
     pxPerSec: Float,
+    trackRowHeightPx: Float = 96f,
     onSelect: () -> Unit,
     onEdit: () -> Unit,
     onTrimStart: () -> Unit,
     onTrimEnd: () -> Unit,
     onLiveTrimLeft: (Long) -> Unit,
     onLiveTrimRight: (Long) -> Unit,
-    onCommitMove: (Long) -> Unit
+    onDragActiveChanged: (Boolean) -> Unit = {},
+    onCommitMove: (Long, Int) -> Unit
 ) {
     val haptics = LocalHapticFeedback.current
     val latestLayer by rememberUpdatedState(layer)
+    val latestAllSpans by rememberUpdatedState(allSpans)
     val latestOnSelect by rememberUpdatedState(onSelect)
     val latestOnEdit by rememberUpdatedState(onEdit)
     val latestOnTrimStart by rememberUpdatedState(onTrimStart)
     val latestOnTrimEnd by rememberUpdatedState(onTrimEnd)
     val latestOnTrimLeft by rememberUpdatedState(onLiveTrimLeft)
     val latestOnTrimRight by rememberUpdatedState(onLiveTrimRight)
+    val latestOnDragActive by rememberUpdatedState(onDragActiveChanged)
     val latestOnCommitMove by rememberUpdatedState(onCommitMove)
 
     var isDragging by remember(layer.id) { mutableStateOf(false) }
+    var isOverlapping by remember(layer.id) { mutableStateOf(false) }
     var dragTx by remember(layer.id) { mutableFloatStateOf(0f) }
+    var dragTy by remember(layer.id) { mutableFloatStateOf(0f) }
 
     val clipPxPerSecDp = (pxPerSec / LocalDensity.current.density.coerceAtLeast(1f)).coerceAtLeast(1f)
     val startDp = ((layer.startMs / 1000f) * clipPxPerSecDp).dp
     val widthDp = ((layer.durationMs / 1000f) * clipPxPerSecDp).coerceAtLeast(38f).dp
     val handleWidthDp = 12.dp
 
-    val bgColor = if (isSelected) Color(0xFF0D9488) else Color(0xFF115E59)
+    val bgColor = when {
+        isDragging && isOverlapping -> Color(0xFFDC2626)
+        isSelected -> Color(0xFF0D9488)
+        else -> Color(0xFF115E59)
+    }
     val displayTitle = buildString {
         append(layer.label.ifBlank { "Adjust" })
         when {
@@ -2496,6 +2798,7 @@ private fun AdjustmentTimelineClipBox(
             .offset(x = startDp)
             .graphicsLayer {
                 translationX = dragTx
+                translationY = dragTy
                 scaleX = if (isDragging) 1.03f else 1.0f
                 scaleY = if (isDragging) 1.03f else 1.0f
             }
@@ -2504,8 +2807,12 @@ private fun AdjustmentTimelineClipBox(
             .clip(RoundedCornerShape(6.dp))
             .background(bgColor)
             .border(
-                width = if (isSelected) 1.8.dp else 1.dp,
-                color = if (isSelected) Color(0xFF5EEAD4) else Color(0xFF2DD4BF).copy(alpha = 0.55f),
+                width = if (isDragging || isSelected) 1.8.dp else 1.dp,
+                color = when {
+                    isDragging && isOverlapping -> Color(0xFFFCA5A5)
+                    isSelected -> Color(0xFF5EEAD4)
+                    else -> Color(0xFF2DD4BF).copy(alpha = 0.55f)
+                },
                 shape = RoundedCornerShape(6.dp)
             )
             .pointerInput(layer.id, isSelected) {
@@ -2519,31 +2826,68 @@ private fun AdjustmentTimelineClipBox(
                     }
                 )
             }
-            .pointerInput(layer.id, pxPerSec) {
+            .pointerInput(layer.id, pxPerSec, trackRowHeightPx) {
+                var accumDx = 0f
+                var accumDy = 0f
                 detectDragGesturesAfterLongPress(
                     onDragStart = {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         latestOnSelect()
                         latestOnTrimStart()
-                        isDragging = true
+                        accumDx = 0f
+                        accumDy = 0f
                         dragTx = 0f
+                        dragTy = 0f
+                        isOverlapping = false
+                        isDragging = true
+                        latestOnDragActive(true)
                     },
                     onDragEnd = {
-                        val deltaMs = ((dragTx / pxPerSec.coerceAtLeast(1f)) * 1000f).toLong()
+                        val deltaMs = ((accumDx / pxPerSec.coerceAtLeast(1f)) * 1000f).toLong()
                         val targetMs = (latestLayer.startMs + deltaMs).coerceAtLeast(0L)
+                        val laneDelta = (accumDy / trackRowHeightPx.coerceAtLeast(1f)).roundToInt()
+                        val targetLane = (latestLayer.laneIndex + laneDelta).coerceIn(0, StripLaneCollisionEngine.MAX_STRIP_LANES - 1)
+                        val collides = StripLaneCollisionEngine.hasOverlap(
+                            spans = latestAllSpans,
+                            laneIndex = targetLane,
+                            startMs = targetMs,
+                            durationMs = latestLayer.durationMs,
+                            excludeId = latestLayer.id
+                        )
                         isDragging = false
+                        isOverlapping = false
                         dragTx = 0f
+                        dragTy = 0f
+                        latestOnDragActive(false)
                         latestOnTrimEnd()
-                        latestOnCommitMove(targetMs)
+                        if (!collides) {
+                            latestOnCommitMove(targetMs, targetLane)
+                        }
                     },
                     onDragCancel = {
                         isDragging = false
+                        isOverlapping = false
                         dragTx = 0f
+                        dragTy = 0f
+                        latestOnDragActive(false)
                         latestOnTrimEnd()
                     },
                     onDrag = { change, dragAmount ->
                         change.consume()
-                        dragTx += dragAmount.x
+                        accumDx += dragAmount.x
+                        accumDy += dragAmount.y
+                        dragTx = accumDx
+                        dragTy = accumDy
+                        val provStart = (latestLayer.startMs + ((accumDx / pxPerSec.coerceAtLeast(1f)) * 1000f).toLong()).coerceAtLeast(0L)
+                        val provLane = (latestLayer.laneIndex + (accumDy / trackRowHeightPx.coerceAtLeast(1f)).roundToInt())
+                            .coerceIn(0, StripLaneCollisionEngine.MAX_STRIP_LANES - 1)
+                        isOverlapping = StripLaneCollisionEngine.hasOverlap(
+                            spans = latestAllSpans,
+                            laneIndex = provLane,
+                            startMs = provStart,
+                            durationMs = latestLayer.durationMs,
+                            excludeId = latestLayer.id
+                        )
                     }
                 )
             }
@@ -2652,35 +2996,46 @@ private fun AdjustmentTimelineClipBox(
 @Composable
 private fun AnimationTimelineClipBox(
     clip: com.neurasamu.build.neura_dub.model.EffectsComboAnim,
+    allSpans: List<StripLaneCollisionEngine.Span>,
     isSelected: Boolean,
     pxPerSec: Float,
+    trackRowHeightPx: Float = 96f,
     onSelect: () -> Unit,
     onEdit: () -> Unit,
     onTrimStart: () -> Unit,
     onTrimEnd: () -> Unit,
     onLiveTrimLeft: (Long) -> Unit,
     onLiveTrimRight: (Long) -> Unit,
-    onCommitMove: (Long) -> Unit
+    onDragActiveChanged: (Boolean) -> Unit = {},
+    onCommitMove: (Long, Int) -> Unit
 ) {
     val haptics = LocalHapticFeedback.current
     val latestClip by rememberUpdatedState(clip)
+    val latestAllSpans by rememberUpdatedState(allSpans)
     val latestOnSelect by rememberUpdatedState(onSelect)
     val latestOnEdit by rememberUpdatedState(onEdit)
     val latestOnTrimStart by rememberUpdatedState(onTrimStart)
     val latestOnTrimEnd by rememberUpdatedState(onTrimEnd)
     val latestOnTrimLeft by rememberUpdatedState(onLiveTrimLeft)
     val latestOnTrimRight by rememberUpdatedState(onLiveTrimRight)
+    val latestOnDragActive by rememberUpdatedState(onDragActiveChanged)
     val latestOnCommitMove by rememberUpdatedState(onCommitMove)
 
     var isDragging by remember(clip.id) { mutableStateOf(false) }
+    var isOverlapping by remember(clip.id) { mutableStateOf(false) }
     var dragTx by remember(clip.id) { mutableFloatStateOf(0f) }
+    var dragTy by remember(clip.id) { mutableFloatStateOf(0f) }
 
     val clipPxPerSecDp = (pxPerSec / LocalDensity.current.density.coerceAtLeast(1f)).coerceAtLeast(1f)
     val startDp = ((clip.startMs / 1000f) * clipPxPerSecDp).dp
     val widthDp = ((clip.durationMs / 1000f) * clipPxPerSecDp).coerceAtLeast(36f).dp
     val handleWidthDp = 12.dp
 
-    val bgColor = if (isSelected) Color(0xFF3B82F6) else Color(0xFF2563EB)
+    val bgColor = when {
+        isDragging && isOverlapping -> Color(0xFFDC2626)
+        isSelected -> Color(0xFF3B82F6)
+        else -> Color(0xFF2563EB)
+    }
 
     Box(
         modifier = Modifier
@@ -2688,6 +3043,7 @@ private fun AnimationTimelineClipBox(
             .offset(x = startDp)
             .graphicsLayer {
                 translationX = dragTx
+                translationY = dragTy
                 scaleX = if (isDragging) 1.03f else 1.0f
                 scaleY = if (isDragging) 1.03f else 1.0f
             }
@@ -2697,7 +3053,11 @@ private fun AnimationTimelineClipBox(
             .background(bgColor)
             .border(
                 width = if (isSelected || isDragging) 2.dp else 1.dp,
-                color = if (isSelected || isDragging) Color.White else Color(0xFF60A5FA),
+                color = when {
+                    isDragging && isOverlapping -> Color(0xFFFCA5A5)
+                    isSelected || isDragging -> Color.White
+                    else -> Color(0xFF60A5FA)
+                },
                 shape = RoundedCornerShape(6.dp)
             )
             .pointerInput(clip.id, isSelected) {
@@ -2705,34 +3065,68 @@ private fun AnimationTimelineClipBox(
                     onTap = { if (isSelected) latestOnEdit() else latestOnSelect() }
                 )
             }
-            .pointerInput(clip.id, pxPerSec) {
+            .pointerInput(clip.id, pxPerSec, trackRowHeightPx) {
                 var accumDx = 0f
+                var accumDy = 0f
                 detectDragGesturesAfterLongPress(
                     onDragStart = {
                         latestOnSelect()
                         latestOnTrimStart()
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         accumDx = 0f
+                        accumDy = 0f
                         dragTx = 0f
+                        dragTy = 0f
+                        isOverlapping = false
                         isDragging = true
+                        latestOnDragActive(true)
                     },
                     onDragEnd = {
-                        val dMs = ((accumDx / pxPerSec) * 1000.0).toLong()
+                        val dMs = ((accumDx / pxPerSec.coerceAtLeast(1f)) * 1000.0).toLong()
                         val targetStart = (latestClip.startMs + dMs).coerceAtLeast(0L)
-                        latestOnCommitMove(targetStart)
+                        val laneDelta = (accumDy / trackRowHeightPx.coerceAtLeast(1f)).roundToInt()
+                        val targetLane = (latestClip.laneIndex + laneDelta).coerceIn(0, StripLaneCollisionEngine.MAX_STRIP_LANES - 1)
+                        val collides = StripLaneCollisionEngine.hasOverlap(
+                            spans = latestAllSpans,
+                            laneIndex = targetLane,
+                            startMs = targetStart,
+                            durationMs = latestClip.durationMs,
+                            excludeId = latestClip.id
+                        )
                         isDragging = false
+                        isOverlapping = false
                         dragTx = 0f
+                        dragTy = 0f
+                        latestOnDragActive(false)
                         latestOnTrimEnd()
+                        if (!collides) {
+                            latestOnCommitMove(targetStart, targetLane)
+                        }
                     },
                     onDragCancel = {
                         isDragging = false
+                        isOverlapping = false
                         dragTx = 0f
+                        dragTy = 0f
+                        latestOnDragActive(false)
                         latestOnTrimEnd()
                     },
                     onDrag = { change, dragAmount ->
                         change.consume()
                         accumDx += dragAmount.x
+                        accumDy += dragAmount.y
                         dragTx = accumDx
+                        dragTy = accumDy
+                        val provStart = (latestClip.startMs + ((accumDx / pxPerSec.coerceAtLeast(1f)) * 1000.0).toLong()).coerceAtLeast(0L)
+                        val provLane = (latestClip.laneIndex + (accumDy / trackRowHeightPx.coerceAtLeast(1f)).roundToInt())
+                            .coerceIn(0, StripLaneCollisionEngine.MAX_STRIP_LANES - 1)
+                        isOverlapping = StripLaneCollisionEngine.hasOverlap(
+                            spans = latestAllSpans,
+                            laneIndex = provLane,
+                            startMs = provStart,
+                            durationMs = latestClip.durationMs,
+                            excludeId = latestClip.id
+                        )
                     }
                 )
             }
@@ -2820,6 +3214,7 @@ private fun AnimationTimelineClipBox(
 @Composable
 private fun EffectTimelineClipBox(
     clip: com.neurasamu.build.neura_dub.model.EffectsVisualItem,
+    allSpans: List<StripLaneCollisionEngine.Span>,
     isSelected: Boolean,
     pxPerSec: Float,
     trackRowHeightPx: Float = 96f,
@@ -2834,6 +3229,7 @@ private fun EffectTimelineClipBox(
 ) {
     val haptics = LocalHapticFeedback.current
     val latestClip by rememberUpdatedState(clip)
+    val latestAllSpans by rememberUpdatedState(allSpans)
     val latestOnSelect by rememberUpdatedState(onSelect)
     val latestOnEdit by rememberUpdatedState(onEdit)
     val latestOnTrimStart by rememberUpdatedState(onTrimStart)
@@ -2844,6 +3240,7 @@ private fun EffectTimelineClipBox(
     val latestOnCommitMove by rememberUpdatedState(onCommitMove)
 
     var isDragging by remember(clip.id) { mutableStateOf(false) }
+    var isOverlapping by remember(clip.id) { mutableStateOf(false) }
     var dragTx by remember(clip.id) { mutableFloatStateOf(0f) }
     var dragTy by remember(clip.id) { mutableFloatStateOf(0f) }
 
@@ -2854,6 +3251,7 @@ private fun EffectTimelineClipBox(
 
     val isSubj = clip.scope == "subject"
     val bgColor = when {
+        isDragging && isOverlapping -> Color(0xFFDC2626)
         isSubj && isSelected -> Color(0xFF0284C7)
         isSubj -> Color(0xFF0369A1)
         isSelected -> Color(0xFFA855F7)
@@ -2876,7 +3274,12 @@ private fun EffectTimelineClipBox(
             .background(bgColor)
             .border(
                 width = if (isSelected || isDragging) 2.dp else 1.dp,
-                color = if (isSelected || isDragging) Color.White else if (isSubj) Color(0xFF7DD3FC) else Color(0xFFD8B4FE),
+                color = when {
+                    isDragging && isOverlapping -> Color(0xFFFCA5A5)
+                    isSelected || isDragging -> Color.White
+                    isSubj -> Color(0xFF7DD3FC)
+                    else -> Color(0xFFD8B4FE)
+                },
                 shape = RoundedCornerShape(6.dp)
             )
             .pointerInput(clip.id, isSelected) {
@@ -2896,23 +3299,35 @@ private fun EffectTimelineClipBox(
                         accumDy = 0f
                         dragTx = 0f
                         dragTy = 0f
+                        isOverlapping = false
                         isDragging = true
                         latestOnDragActive(true)
                     },
                     onDragEnd = {
-                        val dMs = ((accumDx / pxPerSec) * 1000.0).toLong()
+                        val dMs = ((accumDx / pxPerSec.coerceAtLeast(1f)) * 1000.0).toLong()
                         val targetStart = (latestClip.startMs + dMs).coerceAtLeast(0L)
                         val laneDelta = (accumDy / trackRowHeightPx.coerceAtLeast(1f)).roundToInt()
-                        val targetLane = (latestClip.laneIndex + laneDelta).coerceIn(0, 4)
-                        latestOnCommitMove(targetStart, targetLane)
+                        val targetLane = (latestClip.laneIndex + laneDelta).coerceIn(0, StripLaneCollisionEngine.MAX_STRIP_LANES - 1)
+                        val collides = StripLaneCollisionEngine.hasOverlap(
+                            spans = latestAllSpans,
+                            laneIndex = targetLane,
+                            startMs = targetStart,
+                            durationMs = latestClip.durationMs,
+                            excludeId = latestClip.id
+                        )
                         isDragging = false
+                        isOverlapping = false
                         dragTx = 0f
                         dragTy = 0f
                         latestOnDragActive(false)
                         latestOnTrimEnd()
+                        if (!collides) {
+                            latestOnCommitMove(targetStart, targetLane)
+                        }
                     },
                     onDragCancel = {
                         isDragging = false
+                        isOverlapping = false
                         dragTx = 0f
                         dragTy = 0f
                         latestOnDragActive(false)
@@ -2924,6 +3339,16 @@ private fun EffectTimelineClipBox(
                         accumDy += dragAmount.y
                         dragTx = accumDx
                         dragTy = accumDy
+                        val provStart = (latestClip.startMs + ((accumDx / pxPerSec.coerceAtLeast(1f)) * 1000.0).toLong()).coerceAtLeast(0L)
+                        val provLane = (latestClip.laneIndex + (accumDy / trackRowHeightPx.coerceAtLeast(1f)).roundToInt())
+                            .coerceIn(0, StripLaneCollisionEngine.MAX_STRIP_LANES - 1)
+                        isOverlapping = StripLaneCollisionEngine.hasOverlap(
+                            spans = latestAllSpans,
+                            laneIndex = provLane,
+                            startMs = provStart,
+                            durationMs = latestClip.durationMs,
+                            excludeId = latestClip.id
+                        )
                     }
                 )
             }
