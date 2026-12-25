@@ -506,6 +506,13 @@ object PipLayerRenderer {
         )
         val dstRect = RectF(-halfW, -halfH, halfW, halfH)
 
+        // Build 26A: PiP-inside camera transform locals (content inside PiP frame)
+        val camPanX = clip.canvasPanX.coerceIn(-1.5f, 1.5f)
+        val camPanY = clip.canvasPanY.coerceIn(-1.5f, 1.5f)
+        val camZoom = clip.canvasZoom.coerceIn(0.1f, 5.0f)
+        val camRotDeg = clip.canvasRotationDeg
+        val hasCamera = camPanX != 0f || camPanY != 0f || camZoom != 1f || camRotDeg != 0f
+
         val hasMask = clip.maskShape != "none" && clip.maskShape.isNotBlank()
         val applyCanvasBlend = !forceNormalBlend && GpuBlendModeEngine.isTrueBlend(clip.blendMode)
         val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
@@ -532,7 +539,17 @@ object PipLayerRenderer {
                 } else null
                 val layer = canvas.saveLayer(-halfW - 24f, -halfH - 24f, halfW + 24f, halfH + 24f, layerPaint)
                 try {
-                    canvas.drawBitmap(bmp, srcRect, dstRect, bmpPaint)
+                    if (hasCamera) {
+                        canvas.save()
+                        canvas.clipRect(dstRect)
+                        if (camRotDeg != 0f) canvas.rotate(camRotDeg)
+                        if (camZoom != 1f) canvas.scale(camZoom, camZoom)
+                        if (camPanX != 0f || camPanY != 0f) canvas.translate(camPanX * boxW, camPanY * boxH)
+                        canvas.drawBitmap(bmp, srcRect, dstRect, bmpPaint)
+                        canvas.restore()
+                    } else {
+                        canvas.drawBitmap(bmp, srcRect, dstRect, bmpPaint)
+                    }
                     val shapePath = ParametricMaskRenderer.buildShapePath(clip.maskShape, boxW, boxH, clip.cornerRadius)
                     val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         color = Color.WHITE
@@ -552,10 +569,25 @@ object PipLayerRenderer {
                 }
                 canvas.save()
                 canvas.clipPath(clipPath)
+                if (hasCamera) {
+                    if (camRotDeg != 0f) canvas.rotate(camRotDeg)
+                    if (camZoom != 1f) canvas.scale(camZoom, camZoom)
+                    if (camPanX != 0f || camPanY != 0f) canvas.translate(camPanX * boxW, camPanY * boxH)
+                }
                 canvas.drawBitmap(bmp, srcRect, dstRect, bmpPaint)
                 canvas.restore()
             } else {
-                canvas.drawBitmap(bmp, srcRect, dstRect, bmpPaint)
+                if (hasCamera) {
+                    canvas.save()
+                    canvas.clipRect(dstRect)
+                    if (camRotDeg != 0f) canvas.rotate(camRotDeg)
+                    if (camZoom != 1f) canvas.scale(camZoom, camZoom)
+                    if (camPanX != 0f || camPanY != 0f) canvas.translate(camPanX * boxW, camPanY * boxH)
+                    canvas.drawBitmap(bmp, srcRect, dstRect, bmpPaint)
+                    canvas.restore()
+                } else {
+                    canvas.drawBitmap(bmp, srcRect, dstRect, bmpPaint)
+                }
             }
 
             if (clip.borderWidthDp > 0.2f && !hasMask) {

@@ -291,7 +291,15 @@ data class PipClipItem(
     val chromaKeyShadow: Float = 0.35f,
     val chromaKeySpill: Float = 0.55f,
     val laneIndex: Int = 0,
-    val keyframeChannels: Map<AnimatableProperty, KeyframeChannel> = emptyMap()
+    val keyframeChannels: Map<AnimatableProperty, KeyframeChannel> = emptyMap(),
+    // Build 26A: PiP-inside camera transform (content inside PiP frame)
+    val canvasPanX: Float = 0f,
+    val canvasPanY: Float = 0f,
+    val canvasZoom: Float = 1f,
+    val canvasRotationDeg: Float = 0f,
+    // Build 26C placeholders (fields added now, behavior wired next):
+    val isReversed: Boolean = false,
+    val backgroundColorHex: Long = 0x00000000
 )
 
 @Serializable
