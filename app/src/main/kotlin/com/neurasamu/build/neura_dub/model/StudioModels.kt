@@ -299,7 +299,9 @@ data class PipClipItem(
     val canvasRotationDeg: Float = 0f,
     // Build 26C placeholders (fields added now, behavior wired next):
     val isReversed: Boolean = false,
-    val backgroundColorHex: Long = 0x00000000
+    val backgroundColorHex: Long = 0x00000000,
+    // Build 26B-1: PiP-scoped effects plan (isolated from main timeline plan)
+    val effectsPlan: CompiledEffectsPlan? = null
 )
 
 @Serializable

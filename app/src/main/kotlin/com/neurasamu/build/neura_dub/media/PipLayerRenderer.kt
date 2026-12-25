@@ -506,11 +506,12 @@ object PipLayerRenderer {
         )
         val dstRect = RectF(-halfW, -halfH, halfW, halfH)
 
-        // Build 26A: PiP-inside camera transform locals (content inside PiP frame)
-        val camPanX = clip.canvasPanX.coerceIn(-1.5f, 1.5f)
-        val camPanY = clip.canvasPanY.coerceIn(-1.5f, 1.5f)
-        val camZoom = clip.canvasZoom.coerceIn(0.1f, 5.0f)
-        val camRotDeg = clip.canvasRotationDeg
+        // Build 26A+26B-1: PiP-inside transform locals — combine manual camera + scoped effects plan
+        val fxEval = clip.effectsPlan?.let { EffectsMotionEngine.evaluate(it, globalTimeMs) }
+        val camPanX = clip.canvasPanX.coerceIn(-1.5f, 1.5f) + (fxEval?.panX ?: 0f)
+        val camPanY = clip.canvasPanY.coerceIn(-1.5f, 1.5f) + (fxEval?.panY ?: 0f)
+        val camZoom = (clip.canvasZoom.coerceIn(0.1f, 5.0f) * (fxEval?.scale ?: 1f)).coerceIn(0.1f, 5.0f)
+        val camRotDeg = clip.canvasRotationDeg + (fxEval?.rotationDeg ?: 0f)
         val hasCamera = camPanX != 0f || camPanY != 0f || camZoom != 1f || camRotDeg != 0f
 
         val hasMask = clip.maskShape != "none" && clip.maskShape.isNotBlank()
