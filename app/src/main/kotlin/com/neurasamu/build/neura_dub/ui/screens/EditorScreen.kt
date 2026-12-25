@@ -291,6 +291,58 @@ fun EditorScreen(
         return
     }
 
+    val totalProjectDurMs = project.effectiveTotalDurationMs()
+    val effectiveClips = project.effectiveVideoClips()
+    val activeVideoClip = effectiveClips.find { it.id == selectedVideoClipId } ?: effectiveClips.firstOrNull()
+
+    // Per-clip LRU-cached thumbnail extraction (each clip owns its own frames — Clip 2 never clones Clip 1!)
+    var clipFilmstrips by remember { mutableStateOf<Map<String, List<Bitmap>>>(emptyMap()) }
+    var filmstripThumbs by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
+    var lastFilmstripKey by remember { mutableStateOf("") }
+    val uniqueSourceKey = effectiveClips.joinToString("|") {
+        "${it.id}:${it.playbackSourceString() ?: it.uriString}:${it.isPhoto}:${it.durationMs}:${(it.trimStartRatio * 100).toInt()}:${(it.trimEndRatio * 100).toInt()}"
+    }
+    LaunchedEffect(uniqueSourceKey, isRecordingDub) {
+        if (!isRecordingDub && uniqueSourceKey.isNotBlank() && uniqueSourceKey != lastFilmstripKey) {
+            val extractedMap = withContext(Dispatchers.IO) {
+                MediaMetadataHelper.extractPerClipFilmstrips(context, effectiveClips)
+            }
+            if (extractedMap.isNotEmpty()) {
+                clipFilmstrips = extractedMap
+                filmstripThumbs = effectiveClips.flatMap { c -> extractedMap[c.id].orEmpty() }
+                lastFilmstripKey = uniqueSourceKey
+            }
+        }
+    }
+
+    val isAudioSection = (dockLevel == DockLevel.AUDIO_TOOLS) ||
+        (dockLevel == DockLevel.TOOL_DETAIL && activeAudioTool != null)
+    val selectedAudioClip = project.editState.audioClips.find { it.id == selectedAudioClipId }
+
+    val canPlayNow = perfTelemetry.isProxyReady && isPlayerReady && !isDspCacheRendering
+    var isCompareOriginalHeld by remember { mutableStateOf(false) }
+    var isWatermarkEditorOpen by remember { mutableStateOf(false) }
+    var activeTransitionDotIndex by remember { mutableStateOf<Int?>(null) }
+    val isFilterAdjustMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.FILTER
+    val isCanvasToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.CANVAS
+    val isCameraToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.CAMERA
+    val isCutoutToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.CUTOUT
+    val isCropToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.CROP
+    val isMaskToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.MASK
+    val isBgToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.BACKGROUND
+    val isPipToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.PIP
+    val isKeyframeToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.KEYFRAME
+    val isTrackToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.TRACK
+    var trackSeedX by remember { mutableStateOf(0.5f) }
+    var trackSeedY by remember { mutableStateOf(0.45f) }
+    var isMainChromaReticleActive by remember { mutableStateOf(false) }
+    var isPipChromaReticleActive by remember { mutableStateOf(false) }
+    val videoToolsListState = rememberLazyListState()
+    val audioToolsListState = rememberLazyListState()
+    var selectedKeyframeId by remember { mutableStateOf<String?>(null) }
+    var isInlineCurveGraphOpen by remember { mutableStateOf(false) }
+    var selectedPipClipId by remember { mutableStateOf<String?>(null) }
+
     if (showPipMediaPicker) {
         val pipPickerContext = LocalContext.current
         val pipPickerScope = rememberCoroutineScope()
@@ -359,57 +411,6 @@ fun EditorScreen(
         return
     }
 
-    val totalProjectDurMs = project.effectiveTotalDurationMs()
-    val effectiveClips = project.effectiveVideoClips()
-    val activeVideoClip = effectiveClips.find { it.id == selectedVideoClipId } ?: effectiveClips.firstOrNull()
-
-    // Per-clip LRU-cached thumbnail extraction (each clip owns its own frames — Clip 2 never clones Clip 1!)
-    var clipFilmstrips by remember { mutableStateOf<Map<String, List<Bitmap>>>(emptyMap()) }
-    var filmstripThumbs by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
-    var lastFilmstripKey by remember { mutableStateOf("") }
-    val uniqueSourceKey = effectiveClips.joinToString("|") {
-        "${it.id}:${it.playbackSourceString() ?: it.uriString}:${it.isPhoto}:${it.durationMs}:${(it.trimStartRatio * 100).toInt()}:${(it.trimEndRatio * 100).toInt()}"
-    }
-    LaunchedEffect(uniqueSourceKey, isRecordingDub) {
-        if (!isRecordingDub && uniqueSourceKey.isNotBlank() && uniqueSourceKey != lastFilmstripKey) {
-            val extractedMap = withContext(Dispatchers.IO) {
-                MediaMetadataHelper.extractPerClipFilmstrips(context, effectiveClips)
-            }
-            if (extractedMap.isNotEmpty()) {
-                clipFilmstrips = extractedMap
-                filmstripThumbs = effectiveClips.flatMap { c -> extractedMap[c.id].orEmpty() }
-                lastFilmstripKey = uniqueSourceKey
-            }
-        }
-    }
-
-    val isAudioSection = (dockLevel == DockLevel.AUDIO_TOOLS) ||
-        (dockLevel == DockLevel.TOOL_DETAIL && activeAudioTool != null)
-    val selectedAudioClip = project.editState.audioClips.find { it.id == selectedAudioClipId }
-
-    val canPlayNow = perfTelemetry.isProxyReady && isPlayerReady && !isDspCacheRendering
-    var isCompareOriginalHeld by remember { mutableStateOf(false) }
-    var isWatermarkEditorOpen by remember { mutableStateOf(false) }
-    var activeTransitionDotIndex by remember { mutableStateOf<Int?>(null) }
-    val isFilterAdjustMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.FILTER
-    val isCanvasToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.CANVAS
-    val isCameraToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.CAMERA
-    val isCutoutToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.CUTOUT
-    val isCropToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.CROP
-    val isMaskToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.MASK
-    val isBgToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.BACKGROUND
-    val isPipToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.PIP
-    val isKeyframeToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.KEYFRAME
-    val isTrackToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.TRACK
-    var trackSeedX by remember { mutableStateOf(0.5f) }
-    var trackSeedY by remember { mutableStateOf(0.45f) }
-    var isMainChromaReticleActive by remember { mutableStateOf(false) }
-    var isPipChromaReticleActive by remember { mutableStateOf(false) }
-    val videoToolsListState = rememberLazyListState()
-    val audioToolsListState = rememberLazyListState()
-    var selectedKeyframeId by remember { mutableStateOf<String?>(null) }
-    var isInlineCurveGraphOpen by remember { mutableStateOf(false) }
-    var selectedPipClipId by remember { mutableStateOf<String?>(null) }
     var selectedMultiTrackClipId by remember { mutableStateOf<String?>(null) }
     var isMultiTrackMaskEdit by remember { mutableStateOf(false) }
     var pipEditOpenTrigger by remember { mutableStateOf(0) }

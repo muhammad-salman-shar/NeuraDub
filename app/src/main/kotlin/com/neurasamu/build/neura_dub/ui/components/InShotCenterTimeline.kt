@@ -1048,7 +1048,7 @@ fun InShotCenterTimeline(
                                         onTrimEnd = { isDraggingTrimHandle = false },
                                         onLiveTrimLeft = { dMs -> onLiveTrimPipLeft(pc.id, dMs) },
                                         onLiveTrimRight = { dMs -> onLiveTrimPipRight(pc.id, dMs) },
-                                        onCommitMove = { newStartMs -> onMovePip(pc.id, newStartMs) }
+                                        onCommitMove = { newStartMs, newLane -> onMovePip(pc.id, newStartMs, newLane) }
                                     )
                                 }
                             }
