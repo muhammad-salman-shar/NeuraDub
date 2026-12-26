@@ -280,199 +280,7 @@ object MakeEffectsSanitizer {
             ?: canvasObj?.floatAny("perspective_fov", "perspectiveFov", "fov")
         val hasPerspectiveFov = parsedFov != null
         val defaultPerspectiveFov = (parsedFov ?: 45f).coerceIn(20f, 110f)
-        val canvasOps = if (canvasObj != null || rootWatermarkObj != null || rootCropObj != null || rootBgObj != null || hasMotionTile) {
-            val co = canvasObj ?: JsonObject(emptyMap())
-            val rawPreset = normalizeToken(co.strAny("preset_id", "presetId", "canvas_preset_id", "canvasPresetId") ?: "")
-            val normPreset = when (rawPreset) {
-                "fit", "original" -> "fit"
-                "1_1", "1:1", "square" -> "1_1"
-                "4_5", "4:5" -> "4_5"
-                "9_16", "9:16", "reels", "reel", "vertical", "portrait", "shorts" -> "9_16"
-                "tiktok_9_16", "tiktok" -> "tiktok_9_16"
-                "16_9", "16:9", "youtube", "landscape" -> "16_9"
-                "3_4", "3:4" -> "3_4"
-                "4_3", "4:3" -> "4_3"
-                "2_3", "2:3" -> "2_3"
-                "3_2", "3:2" -> "3_2"
-                "235_1", "2.35:1", "cinema", "cinematic" -> "235_1"
-                "2_1", "2:1" -> "2_1"
-                "1_2", "1:2" -> "1_2"
-                else -> ""
-            }
-            val rawAr = (co.strAny("aspect_ratio", "aspectRatio", "ratio") ?: "").trim().lowercase()
-            val normAr = when (rawAr) {
-                "16_9", "landscape", "youtube" -> "16:9"
-                "9_16", "tiktok_9_16", "vertical", "portrait", "reel", "reels", "tiktok", "shorts" -> "9:16"
-                "1_1", "square" -> "1:1"
-                "4_5" -> "4:5"
-                "3_4" -> "3:4"
-                "4_3" -> "4:3"
-                "2_3" -> "2:3"
-                "3_2" -> "3:2"
-                "235_1", "cinema", "cinematic" -> "2.35:1"
-                "2_1" -> "2:1"
-                "1_2" -> "1:2"
-                else -> if (rawAr in VALID_CANVAS_RATIOS) rawAr else ""
-            }
-            val bgSub = co.objAny("background", "bg") ?: rootBgObj
-            val rawBg = normalizeToken(
-                co.strAny("background_fill", "bg_mode", "bgMode", "background", "bg_fill")
-                    ?: bgSub?.strAny("mode", "bg_mode", "type", "fill")
-                    ?: ""
-            )
-            val normBg = when (rawBg) {
-                "solid", "color", "solid_color", "green_screen", "chroma" -> "solid_color"
-                "gradient", "grad", "linear_gradient" -> "gradient"
-                "image", "photo", "picture" -> "image"
-                "blur", "blurred", "blur_bg" -> "blur"
-                "black", "none", "default", "clear" -> "black"
-                else -> if (rawBg in VALID_CANVAS_BG_MODES) rawBg else ""
-            }
-            val parsedBgHex = parseColorHex(
-                co.strAny("bg_color", "background_color", "bgColor", "color", "hex")
-                    ?: bgSub?.strAny("color", "bg_color", "start_color", "hex")
-            )
-            val parsedBgGradEnd = parseColorHex(
-                co.strAny("bg_gradient_end", "gradient_end", "bgGradientEnd", "bg_color_end")
-                    ?: bgSub?.strAny("gradient_end", "end_color", "bg_gradient_end", "color_end")
-            )
-            val parsedBgImg = (
-                co.strAny("bg_image_uri", "bgImageUri", "bg_storage_uri", "background_image")
-                    ?: bgSub?.strAny("image_uri", "bg_image_uri", "storage_uri", "uri", "image")
-                    ?: ""
-            ).trim()
-            val clearBg = (co.boolAny("clear_bg", "clearBg", "reset_bg") == true) ||
-                (bgSub?.boolAny("clear", "reset", "clear_bg") == true)
-            val effectiveBgMode = when {
-                clearBg -> "black"
-                normBg.isNotEmpty() -> normBg
-                parsedBgImg.isNotEmpty() -> "image"
-                parsedBgGradEnd != null -> "gradient"
-                parsedBgHex != null -> "solid_color"
-                else -> ""
-            }
-            val rawFit = normalizeToken(co.strAny("fit_mode", "fitMode", "clip_fit", "scale_mode") ?: "")
-            val normFit = if (rawFit in VALID_CANVAS_FIT_MODES) rawFit else ""
-            val toggleFitFill = co.boolAny("toggle_fit_fill", "toggleFitFill") == true
-            val rawAlign = normalizeToken(co.strAny("align", "edge_align", "snap_align") ?: "")
-            val normAlign = when (rawAlign) {
-                "start", "left", "top", "end", "right", "bottom", "center", "middle" -> rawAlign
-                else -> ""
-            }
-            val resetFraming = co.boolAny("reset_framing", "resetFraming", "reset") == true
-            val parsedMirror = co.boolAny("mirror_edges", "mirrorEdges", "motion_tile", "motionTile")
-                ?: root.boolAny("mirror_edges", "mirrorEdges", "motion_tile", "motionTile")
-            val parsedRot = co.floatAny("rotation_deg", "rotation", "rotationDeg")?.toInt()
-            val parsedZoomSlider = co.floatAny("zoom_slider", "zoomSlider")
-            val sliderDerivedZoom = parsedZoomSlider?.let { s ->
-                val cs = s.coerceIn(-50f, 100f)
-                if (cs <= 0f) (1.0f + (cs / 50f) * 0.5f).coerceIn(0.5f, 1.0f)
-                else (1.0f + (cs / 100f) * 2.0f).coerceIn(1.0f, 3.0f)
-            }
-            val parsedZoom = (co.floatAny("zoom", "canvas_zoom", "scale") ?: sliderDerivedZoom)?.coerceIn(0.1f, 5.0f)
-            val parsedPanX = co.floatAny("pan_x", "canvas_pan_x", "x")?.coerceIn(-1.5f, 1.5f)
-            val parsedPanY = co.floatAny("pan_y", "canvas_pan_y", "y")?.coerceIn(-1.5f, 1.5f)
-            val parsedFlip = co.boolAny("flip_horizontal", "flip_h", "flip_x", "mirror", "flipHorizontal")
-            val parsedFlipV = co.boolAny("flip_vertical", "flip_v", "flip_y", "flipVertical")
-            val applyAll = co.boolAny("apply_all", "applyAll", "apply_all_clips") == true
-            val parsedClipIdx = co.intAny("clip_index", "clipIndex") ?: -1
-            val effectiveClipIdx = if (applyAll) -1 else parsedClipIdx
-
-            val cropObj = co.objAny("crop", "crop_box", "cropBox") ?: rootCropObj
-            val cLeft = (cropObj?.floatAny("left", "x1") ?: co.floatAny("crop_left", "cropLeft"))?.coerceIn(0f, 0.92f)
-            val cTop = (cropObj?.floatAny("top", "y1") ?: co.floatAny("crop_top", "cropTop"))?.coerceIn(0f, 0.92f)
-            val cRight = (cropObj?.floatAny("right", "x2") ?: co.floatAny("crop_right", "cropRight"))?.coerceIn(0.08f, 1f)
-            val cBottom = (cropObj?.floatAny("bottom", "y2") ?: co.floatAny("crop_bottom", "cropBottom"))?.coerceIn(0.08f, 1f)
-            val hasCropExplicitBounds = (cLeft != null || cTop != null || cRight != null || cBottom != null)
-            val rawCropPreset = cropObj?.strAny("preset", "aspect_preset", "aspect_ratio", "ratio")
-                ?: co.strAny("crop_preset", "cropAspectPreset")
-            val normCropPreset = if (!rawCropPreset.isNullOrBlank()) normalizeCropPreset(rawCropPreset) else ""
-            val hasCropPreset = normCropPreset.isNotEmpty()
-            val resetCrop = (cropObj?.boolAny("reset", "reset_crop", "clear") == true) ||
-                (co.boolAny("reset_crop", "resetCrop") == true)
-            val hasCrop = hasCropExplicitBounds || hasCropPreset || resetCrop
-            val cropPreset = normCropPreset.ifBlank { "free" }
-            val cropRot90Steps = (cropObj?.intAny("rotate_steps", "rotate90_steps")
-                ?: if (cropObj?.boolAny("rotate_90", "rotate90") == true || co.boolAny("rotate_90", "rotate90") == true) 1 else 0)
-                .coerceIn(0, 3)
-            val cropExplicitRot = cropObj?.intAny("rotation_deg", "rotation", "rotate")
-            val finalParsedRot = parsedRot ?: cropExplicitRot
-            val cropExplicitFlip = cropObj?.boolAny("flip_horizontal", "flip_h", "flipHorizontal", "flip", "mirror")
-            val finalParsedFlip = parsedFlip ?: cropExplicitFlip
-            val toggleFlipH = (cropObj?.boolAny("toggle_flip", "toggle_flip_horizontal", "toggleFlip") == true) ||
-                (co.boolAny("toggle_flip", "toggle_flip_horizontal", "toggleFlip") == true)
-
-            val wmObj = co.objAny("watermark") ?: rootWatermarkObj
-            val wmEnabled = wmObj?.boolAny("enabled", "visible", "show") ?: co.boolAny("watermark_enabled", "watermarkEnabled")
-            val wmX = (wmObj?.floatAny("x") ?: co.floatAny("watermark_x", "watermarkX"))?.coerceIn(0f, 0.95f)
-            val wmY = (wmObj?.floatAny("y") ?: co.floatAny("watermark_y", "watermarkY"))?.coerceIn(0f, 0.95f)
-            val wmScale = (wmObj?.floatAny("scale") ?: co.floatAny("watermark_scale", "watermarkScale"))?.coerceIn(0.4f, 2.2f)
-            val wmOpacity = (wmObj?.floatAny("opacity", "alpha") ?: co.floatAny("watermark_opacity", "watermarkOpacity"))?.coerceIn(0.1f, 1.0f)
-
-            val isEnabled = normPreset.isNotEmpty() || normAr.isNotEmpty() || effectiveBgMode.isNotEmpty() ||
-                parsedBgHex != null || parsedBgGradEnd != null || parsedBgImg.isNotEmpty() || clearBg ||
-                normFit.isNotEmpty() || toggleFitFill || normAlign.isNotEmpty() || resetFraming ||
-                parsedMirror != null || finalParsedRot != null || parsedZoom != null ||
-                parsedPanX != null || parsedPanY != null || finalParsedFlip != null || parsedFlipV != null ||
-                hasCrop || cropRot90Steps > 0 || toggleFlipH ||
-                wmEnabled != null || wmX != null || wmY != null || wmScale != null || wmOpacity != null
-
-            EffectsCanvasOps(
-                enabled = isEnabled,
-                clipIndex = effectiveClipIdx,
-                applyAll = applyAll,
-                presetId = normPreset,
-                aspectRatio = normAr,
-                bgMode = effectiveBgMode,
-                bgColorHex = parsedBgHex ?: if (rawBg == "green_screen" || rawBg == "chroma") 0xFF00FF00 else 0xFF000000,
-                hasBgColor = parsedBgHex != null || rawBg == "green_screen" || rawBg == "chroma",
-                bgImageUri = parsedBgImg,
-                clearBg = clearBg,
-                fitMode = normFit,
-                toggleFitFill = toggleFitFill,
-                align = normAlign,
-                resetFraming = resetFraming,
-                hasMirrorEdges = parsedMirror != null,
-                mirrorEdges = parsedMirror ?: false,
-                hasRotation = finalParsedRot != null,
-                rotationDeg = if (finalParsedRot != null) ((finalParsedRot % 360) + 360) % 360 else 0,
-                hasZoom = parsedZoom != null,
-                zoom = parsedZoom ?: 1.0f,
-                hasPanX = parsedPanX != null,
-                panX = parsedPanX ?: 0f,
-                hasPanY = parsedPanY != null,
-                panY = parsedPanY ?: 0f,
-                hasFlipHorizontal = finalParsedFlip != null,
-                flipHorizontal = finalParsedFlip ?: false,
-                hasFlipVertical = parsedFlipV != null,
-                flipVertical = parsedFlipV ?: false,
-                hasBgGradientEnd = parsedBgGradEnd != null,
-                bgGradientEndHex = parsedBgGradEnd ?: 0xFF000000,
-                hasCrop = hasCrop,
-                hasCropExplicitBounds = hasCropExplicitBounds,
-                hasCropPreset = hasCropPreset,
-                resetCrop = resetCrop,
-                cropLeft = cLeft ?: 0f,
-                cropTop = cTop ?: 0f,
-                cropRight = (cRight ?: 1f).coerceAtLeast((cLeft ?: 0f) + 0.06f),
-                cropBottom = (cBottom ?: 1f).coerceAtLeast((cTop ?: 0f) + 0.06f),
-                cropAspectPreset = cropPreset.ifBlank { "free" },
-                cropRotate90Steps = cropRot90Steps,
-                toggleFlipHorizontal = toggleFlipH,
-                hasWatermarkEnabled = wmEnabled != null,
-                watermarkEnabled = wmEnabled ?: true,
-                hasWatermarkX = wmX != null,
-                watermarkX = wmX ?: 0.04f,
-                hasWatermarkY = wmY != null,
-                watermarkY = wmY ?: 0.04f,
-                hasWatermarkScale = wmScale != null,
-                watermarkScale = wmScale ?: 1.0f,
-                hasWatermarkOpacity = wmOpacity != null,
-                watermarkOpacity = wmOpacity ?: 0.88f
-            )
-        } else {
-            EffectsCanvasOps(enabled = false)
-        }
+        val canvasOps = parseCanvasOps(root, canvasObj, rootWatermarkObj, rootCropObj, rootBgObj, hasMotionTile)
 
         // 0B. Full-Control Timeline Operations (Zero-Touch Commander)
         val timelineOps = mutableListOf<EffectsTimelineOp>()
@@ -914,97 +722,7 @@ object MakeEffectsSanitizer {
         }
 
         // 5. Color Grade & Filters (100% Atomic UI Parity: Preset + Strength + Adjust + 8-Channel HSL + 5-Point Curves + 3D LUT + Reset)
-        val colorObj = root.objAny("color_grade", "color", "adjust", "filter", "colorGrade")
-        val colorGrade = if (colorObj != null) {
-            val cgReset = colorObj.boolAny("reset", "reset_all", "reset_filter") == true
-            val rawPresetStr = colorObj.strAny("preset", "filter_preset", "preset_id", "presetId")
-            val preset = normalizeToken(rawPresetStr ?: "original").ifBlank { "original" }
-            val rawPInt = colorObj.floatAny("preset_intensity", "filter_strength", "strength", "intensity", "presetIntensity")
-            val pInt = if (rawPInt == null) 1.0f else if (rawPInt > 1.5f) (rawPInt / 100f).coerceIn(0f, 1f) else rawPInt.coerceIn(0f, 1f)
-            val expRaw = colorObj.floatAny("exposure")
-            val briRaw = colorObj.floatAny("brightness", "lightness")
-            val conRaw = colorObj.floatAny("contrast")
-            val hiRaw = colorObj.floatAny("highlights", "highlight")
-            val shRaw = colorObj.floatAny("shadows", "shadow")
-            val satRaw = colorObj.floatAny("saturation")
-            val vibRaw = colorObj.floatAny("vibrance")
-            val tmpRaw = colorObj.floatAny("temperature", "warmth")
-            val tntRaw = colorObj.floatAny("tint")
-            val shpRaw = colorObj.floatAny("sharpen", "sharpness")
-            val clrRaw = colorObj.floatAny("clarity")
-            val vigRaw = colorObj.floatAny("vignette")
-            val hslHueArr = colorObj.arrAny("hsl_hue", "hslHue")
-            val hslSatArr = colorObj.arrAny("hsl_sat", "hslSat")
-            val hslLumArr = colorObj.arrAny("hsl_lum", "hslLum")
-            val cMasterArr = colorObj.arrAny("curve_master", "curveMaster")
-            val cRedArr = colorObj.arrAny("curve_red", "curveRed")
-            val cGreenArr = colorObj.arrAny("curve_green", "curveGreen")
-            val cBlueArr = colorObj.arrAny("curve_blue", "curveBlue")
-            val lutPathStr = colorObj.strAny("lut_path", "lutPath", "lut_uri")
-            val lutNameStr = colorObj.strAny("lut_name", "lutName")
-            val clearLut = colorObj.boolAny("clear_lut", "clearLut", "remove_lut") == true
-            val rawLutStr = colorObj.floatAny("lut_strength", "lutStrength")
-            val lutStr = if (rawLutStr == null) 1.0f else if (rawLutStr > 1.5f) (rawLutStr / 100f).coerceIn(0f, 1f) else rawLutStr.coerceIn(0f, 1f)
-            EffectsColorGradeSpec(
-                enabled = colorObj.boolAny("enabled") ?: true,
-                reset = cgReset,
-                hasPreset = rawPresetStr != null,
-                presetId = preset,
-                hasPresetIntensity = rawPInt != null,
-                presetIntensity = pInt,
-                hasExposure = expRaw != null,
-                exposure = normSigned(expRaw),
-                hasBrightness = briRaw != null,
-                brightness = normSigned(briRaw),
-                hasContrast = conRaw != null,
-                contrast = normSigned(conRaw),
-                hasHighlights = hiRaw != null,
-                highlights = normSigned(hiRaw),
-                hasShadows = shRaw != null,
-                shadows = normSigned(shRaw),
-                hasSaturation = satRaw != null,
-                saturation = normSigned(satRaw),
-                hasVibrance = vibRaw != null,
-                vibrance = normSigned(vibRaw),
-                hasTemperature = tmpRaw != null,
-                temperature = normSigned(tmpRaw),
-                hasTint = tntRaw != null,
-                tint = normSigned(tntRaw),
-                hasSharpen = shpRaw != null,
-                sharpen = normUnsigned(shpRaw),
-                hasClarity = clrRaw != null,
-                clarity = normUnsigned(clrRaw),
-                hasVignette = vigRaw != null,
-                vignette = normUnsigned(vigRaw),
-                fade = normUnsigned(colorObj.floatAny("fade")),
-                grain = normUnsigned(colorObj.floatAny("grain", "film_grain", "filmGrain")),
-                hslHueShift = normSigned(colorObj.floatAny("hsl_hue", "hue_shift", "hslHueShift")),
-                hslSatShift = normSigned(colorObj.floatAny("hsl_sat", "hslSatShift")),
-                hslLumShift = normSigned(colorObj.floatAny("hsl_lum", "hslLumShift")),
-                hasHslHue = hslHueArr != null,
-                hslHue = hslHueArr?.let { arr -> List(8) { i -> normSigned((arr.getOrNull(i) as? JsonPrimitive)?.content?.toFloatOrNull()) } } ?: List(8) { 0f },
-                hasHslSat = hslSatArr != null,
-                hslSat = hslSatArr?.let { arr -> List(8) { i -> normSigned((arr.getOrNull(i) as? JsonPrimitive)?.content?.toFloatOrNull()) } } ?: List(8) { 0f },
-                hasHslLum = hslLumArr != null,
-                hslLum = hslLumArr?.let { arr -> List(8) { i -> normSigned((arr.getOrNull(i) as? JsonPrimitive)?.content?.toFloatOrNull()) } } ?: List(8) { 0f },
-                hasCurveMaster = cMasterArr != null,
-                curveMaster = cMasterArr?.let { arr -> List(5) { i -> ((arr.getOrNull(i) as? JsonPrimitive)?.content?.toFloatOrNull() ?: VideoAdjustEngine.DEFAULT_CURVE[i]).coerceIn(0f, 1f) } } ?: VideoAdjustEngine.DEFAULT_CURVE,
-                hasCurveRed = cRedArr != null,
-                curveRed = cRedArr?.let { arr -> List(5) { i -> ((arr.getOrNull(i) as? JsonPrimitive)?.content?.toFloatOrNull() ?: VideoAdjustEngine.DEFAULT_CURVE[i]).coerceIn(0f, 1f) } } ?: VideoAdjustEngine.DEFAULT_CURVE,
-                hasCurveGreen = cGreenArr != null,
-                curveGreen = cGreenArr?.let { arr -> List(5) { i -> ((arr.getOrNull(i) as? JsonPrimitive)?.content?.toFloatOrNull() ?: VideoAdjustEngine.DEFAULT_CURVE[i]).coerceIn(0f, 1f) } } ?: VideoAdjustEngine.DEFAULT_CURVE,
-                hasCurveBlue = cBlueArr != null,
-                curveBlue = cBlueArr?.let { arr -> List(5) { i -> ((arr.getOrNull(i) as? JsonPrimitive)?.content?.toFloatOrNull() ?: VideoAdjustEngine.DEFAULT_CURVE[i]).coerceIn(0f, 1f) } } ?: VideoAdjustEngine.DEFAULT_CURVE,
-                hasLut = lutPathStr != null || clearLut,
-                clearLut = clearLut,
-                lutPath = lutPathStr?.take(240),
-                lutName = (lutNameStr ?: "").take(48),
-                hasLutStrength = rawLutStr != null,
-                lutStrength = lutStr
-            )
-        } else {
-            EffectsColorGradeSpec(enabled = false)
-        }
+        val colorGrade = parseColorGrade(root)
 
         // 6A. Auto Beat-Sync
         val beatObj = root.objAny("beat_sync", "beatSync", "auto_beat_sync")
@@ -1577,6 +1295,421 @@ object MakeEffectsSanitizer {
             )
         }
 
+        val pipKeyframes = parsePipKeyframes(root, warnings)
+        val autoSmoothSlowMo = smoothSlowMo ||
+            speedRamps.any { it.speed < 0.92f } ||
+            audioFx.slowedReverb
+
+        fun <T> capWithWarning(list: List<T>, limit: Int, label: String): List<T> {
+            if (list.size > limit) {
+                warnings += "Capped $label from ${list.size} to $limit (${list.size - limit} dropped)."
+            }
+            return list.take(limit)
+        }
+
+        val spec = MakeEffectsSpec(
+            schemaVersion = schemaVer,
+            mode = applyMode,
+            resetTimeline = resetTimeline,
+            deleteIds = deleteIds,
+            name = name,
+            smoothSlowMo = autoSmoothSlowMo,
+            hasMotionTile = hasMotionTile,
+            motionTile = motionTile,
+            motionTileMirror = motionTileMirror,
+            hasAutoMotionBlur = hasAutoMotionBlur,
+            autoMotionBlur = autoMotionBlur,
+            hasShutterAngle = hasShutterAngle,
+            shutterAngle = shutterAngle,
+            hasPerspectiveFov = hasPerspectiveFov,
+            perspectiveFov = defaultPerspectiveFov,
+            canvasOps = canvasOps,
+            timelineOps = capWithWarning(timelineOps, 128, "timeline_ops"),
+            audioOps = capWithWarning(audioOps, 128, "audio_ops"),
+            cuts = capWithWarning(cuts, 64, "cuts"),
+            speedRamps = capWithWarning(speedRamps.sortedBy { it.timeMs }, 64, "speed_ramps"),
+            freezeFrames = capWithWarning(freezeFrames.sortedBy { it.timestampMs }, 24, "freeze_frames"),
+            reverse = reverseFlag,
+            cameraKeyframes = capWithWarning(keyframes.sortedBy { it.timeMs }, 250, "camera_keyframes"),
+            comboAnimations = capWithWarning(comboAnims, 64, "combo_animations"),
+            visualEffects = capWithWarning(visualFx, 96, "visual_effects"),
+            transitions = capWithWarning(transitions.sortedBy { it.atMs }, 64, "transitions"),
+            colorGrade = colorGrade,
+            adjustmentLayers = capWithWarning(adjustmentLayers, 64, "adjustment_layers"),
+            beatSync = beatSync,
+            hasSubjectFx = subjObj != null,
+            subjectFx = subjectFx,
+            subjectFxLayers = capWithWarning(subjectFxLayers, 48, "subject_fx_layers"),
+            collageLayers = capWithWarning(collageLayers, 24, "collage_layers"),
+            cutoutReveals = capWithWarning(cutoutReveals, 24, "cutout_reveals"),
+            motionGraphics = capWithWarning(motionGraphics, 48, "motion_graphics"),
+            overlayLayers = capWithWarning(overlayLayers, 48, "overlay_layers"),
+            sfxLayers = capWithWarning(sfxLayers, 128, "sfx_layers"),
+            clearMaskLayers = clearMaskLayers,
+            maskLayers = capWithWarning(maskLayers, 32, "mask_layers"),
+            audioAutomations = capWithWarning(audioAutomations, 32, "audio_automation"),
+            kineticTexts = capWithWarning(kineticTexts, 160, "kinetic_texts"),
+            pipKeyframes = capWithWarning(pipKeyframes, 32, "pip_keyframes"),
+            audioFx = audioFx,
+            bakeAndReload = run {
+                val directBake = root.objAny("bake_and_reload", "bakeAndReload", "precomp")
+                val pipelineBake = root.arrAny("pipeline_ops", "pipelineOps")
+                    ?.mapNotNull { it as? JsonObject }
+                    ?.firstOrNull { o ->
+                        val op = normalizeToken(o.strAny("op", "type", "action") ?: "")
+                        op in setOf("bake_and_reload", "bake", "precomp", "pre_comp", "auto_export_reload")
+                    }
+                val bObj = directBake ?: pipelineBake
+                if (bObj == null) {
+                    com.neurasamu.build.neura_dub.model.EffectsBakeAndReloadSpec()
+                } else {
+                    val enabled = bObj.boolAny("enabled") ?: true
+                    val rawScope = normalizeToken(bObj.strAny("scope", "mode", "range") ?: "full_timeline")
+                    val scope = if (rawScope in setOf("clip_range", "range", "clips", "slice")) "clip_range" else "full_timeline"
+                    val startIdx = (bObj.intAny("start_clip_index", "startClipIndex", "from_clip_index") ?: 0).coerceIn(0, 128)
+                    val endIdx = (bObj.intAny("end_clip_index", "endClipIndex", "to_clip_index") ?: -1).coerceIn(-1, 128)
+                    val resH = (bObj.intAny("resolution_height", "resolutionHeight", "height", "resolution") ?: 1080).coerceIn(480, 2160)
+                    val fps = (bObj.intAny("fps", "frame_rate", "frameRate") ?: 60).coerceIn(24, 60)
+                    val clearFx = bObj.boolAny("clear_applied_fx", "clearAppliedFx", "clear_fx") ?: true
+                    val keepAudio = bObj.boolAny("preserve_audio_tracks", "preserveAudioTracks", "keep_audio") ?: true
+                    val saveGal = bObj.boolAny("save_to_gallery", "saveToGallery") ?: false
+                    val keepUndo = bObj.boolAny("keep_undo_snapshot", "keepUndoSnapshot") ?: true
+                    com.neurasamu.build.neura_dub.model.EffectsBakeAndReloadSpec(
+                        enabled = enabled,
+                        scope = scope,
+                        startClipIndex = startIdx,
+                        endClipIndex = endIdx,
+                        resolutionHeight = resH,
+                        fps = fps,
+                        clearAppliedFx = clearFx,
+                        preserveAudioTracks = keepAudio,
+                        saveToGallery = saveGal,
+                        keepUndoSnapshot = keepUndo
+                    )
+                }
+            }
+        )
+
+        var activeModules = 0
+        if (canvasOps.enabled || timelineOps.isNotEmpty() || audioOps.isNotEmpty() || cuts.isNotEmpty() || speedRamps.isNotEmpty() || freezeFrames.isNotEmpty() || smoothSlowMo || motionTile || autoMotionBlur || spec.bakeAndReload.enabled) activeModules++
+        if (keyframes.isNotEmpty() || comboAnims.isNotEmpty()) activeModules++
+        if (visualFx.isNotEmpty()) activeModules++
+        if (transitions.isNotEmpty()) activeModules++
+        if (colorGrade.enabled || adjustmentLayers.isNotEmpty() || subjectFxLayers.isNotEmpty() || deleteIds.isNotEmpty()) activeModules++
+        if (beatSync.enabled || subjectFx.enabled || collageLayers.isNotEmpty() || cutoutReveals.isNotEmpty() || motionGraphics.isNotEmpty()) activeModules++
+        if (kineticTexts.isNotEmpty() || pipKeyframes.isNotEmpty() || audioFx.enabled || overlayLayers.isNotEmpty() || sfxLayers.isNotEmpty() || maskLayers.isNotEmpty() || audioAutomations.isNotEmpty()) activeModules++
+
+        if (activeModules == 0) {
+            return SanitizeResult.Failure("No valid effects found in JSON. Copy a prompt card and ask AI for a NeuraDub JSON effect.")
+        }
+
+        return SanitizeResult.Success(spec = spec, warnings = warnings.distinct(), activeModuleCount = activeModules)
+    }
+
+
+    private fun parseCanvasOps(
+        root: JsonObject,
+        canvasObj: JsonObject?,
+        rootWatermarkObj: JsonObject?,
+        rootCropObj: JsonObject?,
+        rootBgObj: JsonObject?,
+        hasMotionTile: Boolean
+    ): EffectsCanvasOps {
+        val canvasOps = if (canvasObj != null || rootWatermarkObj != null || rootCropObj != null || rootBgObj != null || hasMotionTile) {
+            val co = canvasObj ?: JsonObject(emptyMap())
+            val rawPreset = normalizeToken(co.strAny("preset_id", "presetId", "canvas_preset_id", "canvasPresetId") ?: "")
+            val normPreset = when (rawPreset) {
+                "fit", "original" -> "fit"
+                "1_1", "1:1", "square" -> "1_1"
+                "4_5", "4:5" -> "4_5"
+                "9_16", "9:16", "reels", "reel", "vertical", "portrait", "shorts" -> "9_16"
+                "tiktok_9_16", "tiktok" -> "tiktok_9_16"
+                "16_9", "16:9", "youtube", "landscape" -> "16_9"
+                "3_4", "3:4" -> "3_4"
+                "4_3", "4:3" -> "4_3"
+                "2_3", "2:3" -> "2_3"
+                "3_2", "3:2" -> "3_2"
+                "235_1", "2.35:1", "cinema", "cinematic" -> "235_1"
+                "2_1", "2:1" -> "2_1"
+                "1_2", "1:2" -> "1_2"
+                else -> ""
+            }
+            val rawAr = (co.strAny("aspect_ratio", "aspectRatio", "ratio") ?: "").trim().lowercase()
+            val normAr = when (rawAr) {
+                "16_9", "landscape", "youtube" -> "16:9"
+                "9_16", "tiktok_9_16", "vertical", "portrait", "reel", "reels", "tiktok", "shorts" -> "9:16"
+                "1_1", "square" -> "1:1"
+                "4_5" -> "4:5"
+                "3_4" -> "3:4"
+                "4_3" -> "4:3"
+                "2_3" -> "2:3"
+                "3_2" -> "3:2"
+                "235_1", "cinema", "cinematic" -> "2.35:1"
+                "2_1" -> "2:1"
+                "1_2" -> "1:2"
+                else -> if (rawAr in VALID_CANVAS_RATIOS) rawAr else ""
+            }
+            val bgSub = co.objAny("background", "bg") ?: rootBgObj
+            val rawBg = normalizeToken(
+                co.strAny("background_fill", "bg_mode", "bgMode", "background", "bg_fill")
+                    ?: bgSub?.strAny("mode", "bg_mode", "type", "fill")
+                    ?: ""
+            )
+            val normBg = when (rawBg) {
+                "solid", "color", "solid_color", "green_screen", "chroma" -> "solid_color"
+                "gradient", "grad", "linear_gradient" -> "gradient"
+                "image", "photo", "picture" -> "image"
+                "blur", "blurred", "blur_bg" -> "blur"
+                "black", "none", "default", "clear" -> "black"
+                else -> if (rawBg in VALID_CANVAS_BG_MODES) rawBg else ""
+            }
+            val parsedBgHex = parseColorHex(
+                co.strAny("bg_color", "background_color", "bgColor", "color", "hex")
+                    ?: bgSub?.strAny("color", "bg_color", "start_color", "hex")
+            )
+            val parsedBgGradEnd = parseColorHex(
+                co.strAny("bg_gradient_end", "gradient_end", "bgGradientEnd", "bg_color_end")
+                    ?: bgSub?.strAny("gradient_end", "end_color", "bg_gradient_end", "color_end")
+            )
+            val parsedBgImg = (
+                co.strAny("bg_image_uri", "bgImageUri", "bg_storage_uri", "background_image")
+                    ?: bgSub?.strAny("image_uri", "bg_image_uri", "storage_uri", "uri", "image")
+                    ?: ""
+            ).trim()
+            val clearBg = (co.boolAny("clear_bg", "clearBg", "reset_bg") == true) ||
+                (bgSub?.boolAny("clear", "reset", "clear_bg") == true)
+            val effectiveBgMode = when {
+                clearBg -> "black"
+                normBg.isNotEmpty() -> normBg
+                parsedBgImg.isNotEmpty() -> "image"
+                parsedBgGradEnd != null -> "gradient"
+                parsedBgHex != null -> "solid_color"
+                else -> ""
+            }
+            val rawFit = normalizeToken(co.strAny("fit_mode", "fitMode", "clip_fit", "scale_mode") ?: "")
+            val normFit = if (rawFit in VALID_CANVAS_FIT_MODES) rawFit else ""
+            val toggleFitFill = co.boolAny("toggle_fit_fill", "toggleFitFill") == true
+            val rawAlign = normalizeToken(co.strAny("align", "edge_align", "snap_align") ?: "")
+            val normAlign = when (rawAlign) {
+                "start", "left", "top", "end", "right", "bottom", "center", "middle" -> rawAlign
+                else -> ""
+            }
+            val resetFraming = co.boolAny("reset_framing", "resetFraming", "reset") == true
+            val parsedMirror = co.boolAny("mirror_edges", "mirrorEdges", "motion_tile", "motionTile")
+                ?: root.boolAny("mirror_edges", "mirrorEdges", "motion_tile", "motionTile")
+            val parsedRot = co.floatAny("rotation_deg", "rotation", "rotationDeg")?.toInt()
+            val parsedZoomSlider = co.floatAny("zoom_slider", "zoomSlider")
+            val sliderDerivedZoom = parsedZoomSlider?.let { s ->
+                val cs = s.coerceIn(-50f, 100f)
+                if (cs <= 0f) (1.0f + (cs / 50f) * 0.5f).coerceIn(0.5f, 1.0f)
+                else (1.0f + (cs / 100f) * 2.0f).coerceIn(1.0f, 3.0f)
+            }
+            val parsedZoom = (co.floatAny("zoom", "canvas_zoom", "scale") ?: sliderDerivedZoom)?.coerceIn(0.1f, 5.0f)
+            val parsedPanX = co.floatAny("pan_x", "canvas_pan_x", "x")?.coerceIn(-1.5f, 1.5f)
+            val parsedPanY = co.floatAny("pan_y", "canvas_pan_y", "y")?.coerceIn(-1.5f, 1.5f)
+            val parsedFlip = co.boolAny("flip_horizontal", "flip_h", "flip_x", "mirror", "flipHorizontal")
+            val parsedFlipV = co.boolAny("flip_vertical", "flip_v", "flip_y", "flipVertical")
+            val applyAll = co.boolAny("apply_all", "applyAll", "apply_all_clips") == true
+            val parsedClipIdx = co.intAny("clip_index", "clipIndex") ?: -1
+            val effectiveClipIdx = if (applyAll) -1 else parsedClipIdx
+
+            val cropObj = co.objAny("crop", "crop_box", "cropBox") ?: rootCropObj
+            val cLeft = (cropObj?.floatAny("left", "x1") ?: co.floatAny("crop_left", "cropLeft"))?.coerceIn(0f, 0.92f)
+            val cTop = (cropObj?.floatAny("top", "y1") ?: co.floatAny("crop_top", "cropTop"))?.coerceIn(0f, 0.92f)
+            val cRight = (cropObj?.floatAny("right", "x2") ?: co.floatAny("crop_right", "cropRight"))?.coerceIn(0.08f, 1f)
+            val cBottom = (cropObj?.floatAny("bottom", "y2") ?: co.floatAny("crop_bottom", "cropBottom"))?.coerceIn(0.08f, 1f)
+            val hasCropExplicitBounds = (cLeft != null || cTop != null || cRight != null || cBottom != null)
+            val rawCropPreset = cropObj?.strAny("preset", "aspect_preset", "aspect_ratio", "ratio")
+                ?: co.strAny("crop_preset", "cropAspectPreset")
+            val normCropPreset = if (!rawCropPreset.isNullOrBlank()) normalizeCropPreset(rawCropPreset) else ""
+            val hasCropPreset = normCropPreset.isNotEmpty()
+            val resetCrop = (cropObj?.boolAny("reset", "reset_crop", "clear") == true) ||
+                (co.boolAny("reset_crop", "resetCrop") == true)
+            val hasCrop = hasCropExplicitBounds || hasCropPreset || resetCrop
+            val cropPreset = normCropPreset.ifBlank { "free" }
+            val cropRot90Steps = (cropObj?.intAny("rotate_steps", "rotate90_steps")
+                ?: if (cropObj?.boolAny("rotate_90", "rotate90") == true || co.boolAny("rotate_90", "rotate90") == true) 1 else 0)
+                .coerceIn(0, 3)
+            val cropExplicitRot = cropObj?.intAny("rotation_deg", "rotation", "rotate")
+            val finalParsedRot = parsedRot ?: cropExplicitRot
+            val cropExplicitFlip = cropObj?.boolAny("flip_horizontal", "flip_h", "flipHorizontal", "flip", "mirror")
+            val finalParsedFlip = parsedFlip ?: cropExplicitFlip
+            val toggleFlipH = (cropObj?.boolAny("toggle_flip", "toggle_flip_horizontal", "toggleFlip") == true) ||
+                (co.boolAny("toggle_flip", "toggle_flip_horizontal", "toggleFlip") == true)
+
+            val wmObj = co.objAny("watermark") ?: rootWatermarkObj
+            val wmEnabled = wmObj?.boolAny("enabled", "visible", "show") ?: co.boolAny("watermark_enabled", "watermarkEnabled")
+            val wmX = (wmObj?.floatAny("x") ?: co.floatAny("watermark_x", "watermarkX"))?.coerceIn(0f, 0.95f)
+            val wmY = (wmObj?.floatAny("y") ?: co.floatAny("watermark_y", "watermarkY"))?.coerceIn(0f, 0.95f)
+            val wmScale = (wmObj?.floatAny("scale") ?: co.floatAny("watermark_scale", "watermarkScale"))?.coerceIn(0.4f, 2.2f)
+            val wmOpacity = (wmObj?.floatAny("opacity", "alpha") ?: co.floatAny("watermark_opacity", "watermarkOpacity"))?.coerceIn(0.1f, 1.0f)
+
+            val isEnabled = normPreset.isNotEmpty() || normAr.isNotEmpty() || effectiveBgMode.isNotEmpty() ||
+                parsedBgHex != null || parsedBgGradEnd != null || parsedBgImg.isNotEmpty() || clearBg ||
+                normFit.isNotEmpty() || toggleFitFill || normAlign.isNotEmpty() || resetFraming ||
+                parsedMirror != null || finalParsedRot != null || parsedZoom != null ||
+                parsedPanX != null || parsedPanY != null || finalParsedFlip != null || parsedFlipV != null ||
+                hasCrop || cropRot90Steps > 0 || toggleFlipH ||
+                wmEnabled != null || wmX != null || wmY != null || wmScale != null || wmOpacity != null
+
+            EffectsCanvasOps(
+                enabled = isEnabled,
+                clipIndex = effectiveClipIdx,
+                applyAll = applyAll,
+                presetId = normPreset,
+                aspectRatio = normAr,
+                bgMode = effectiveBgMode,
+                bgColorHex = parsedBgHex ?: if (rawBg == "green_screen" || rawBg == "chroma") 0xFF00FF00 else 0xFF000000,
+                hasBgColor = parsedBgHex != null || rawBg == "green_screen" || rawBg == "chroma",
+                bgImageUri = parsedBgImg,
+                clearBg = clearBg,
+                fitMode = normFit,
+                toggleFitFill = toggleFitFill,
+                align = normAlign,
+                resetFraming = resetFraming,
+                hasMirrorEdges = parsedMirror != null,
+                mirrorEdges = parsedMirror ?: false,
+                hasRotation = finalParsedRot != null,
+                rotationDeg = if (finalParsedRot != null) ((finalParsedRot % 360) + 360) % 360 else 0,
+                hasZoom = parsedZoom != null,
+                zoom = parsedZoom ?: 1.0f,
+                hasPanX = parsedPanX != null,
+                panX = parsedPanX ?: 0f,
+                hasPanY = parsedPanY != null,
+                panY = parsedPanY ?: 0f,
+                hasFlipHorizontal = finalParsedFlip != null,
+                flipHorizontal = finalParsedFlip ?: false,
+                hasFlipVertical = parsedFlipV != null,
+                flipVertical = parsedFlipV ?: false,
+                hasBgGradientEnd = parsedBgGradEnd != null,
+                bgGradientEndHex = parsedBgGradEnd ?: 0xFF000000,
+                hasCrop = hasCrop,
+                hasCropExplicitBounds = hasCropExplicitBounds,
+                hasCropPreset = hasCropPreset,
+                resetCrop = resetCrop,
+                cropLeft = cLeft ?: 0f,
+                cropTop = cTop ?: 0f,
+                cropRight = (cRight ?: 1f).coerceAtLeast((cLeft ?: 0f) + 0.06f),
+                cropBottom = (cBottom ?: 1f).coerceAtLeast((cTop ?: 0f) + 0.06f),
+                cropAspectPreset = cropPreset.ifBlank { "free" },
+                cropRotate90Steps = cropRot90Steps,
+                toggleFlipHorizontal = toggleFlipH,
+                hasWatermarkEnabled = wmEnabled != null,
+                watermarkEnabled = wmEnabled ?: true,
+                hasWatermarkX = wmX != null,
+                watermarkX = wmX ?: 0.04f,
+                hasWatermarkY = wmY != null,
+                watermarkY = wmY ?: 0.04f,
+                hasWatermarkScale = wmScale != null,
+                watermarkScale = wmScale ?: 1.0f,
+                hasWatermarkOpacity = wmOpacity != null,
+                watermarkOpacity = wmOpacity ?: 0.88f
+            )
+        } else {
+            EffectsCanvasOps(enabled = false)
+        }
+        return canvasOps
+    }
+
+    private fun parseColorGrade(root: JsonObject): EffectsColorGradeSpec {
+        val colorObj = root.objAny("color_grade", "color", "adjust", "filter", "colorGrade")
+        val colorGrade = if (colorObj != null) {
+            val cgReset = colorObj.boolAny("reset", "reset_all", "reset_filter") == true
+            val rawPresetStr = colorObj.strAny("preset", "filter_preset", "preset_id", "presetId")
+            val preset = normalizeToken(rawPresetStr ?: "original").ifBlank { "original" }
+            val rawPInt = colorObj.floatAny("preset_intensity", "filter_strength", "strength", "intensity", "presetIntensity")
+            val pInt = if (rawPInt == null) 1.0f else if (rawPInt > 1.5f) (rawPInt / 100f).coerceIn(0f, 1f) else rawPInt.coerceIn(0f, 1f)
+            val expRaw = colorObj.floatAny("exposure")
+            val briRaw = colorObj.floatAny("brightness", "lightness")
+            val conRaw = colorObj.floatAny("contrast")
+            val hiRaw = colorObj.floatAny("highlights", "highlight")
+            val shRaw = colorObj.floatAny("shadows", "shadow")
+            val satRaw = colorObj.floatAny("saturation")
+            val vibRaw = colorObj.floatAny("vibrance")
+            val tmpRaw = colorObj.floatAny("temperature", "warmth")
+            val tntRaw = colorObj.floatAny("tint")
+            val shpRaw = colorObj.floatAny("sharpen", "sharpness")
+            val clrRaw = colorObj.floatAny("clarity")
+            val vigRaw = colorObj.floatAny("vignette")
+            val hslHueArr = colorObj.arrAny("hsl_hue", "hslHue")
+            val hslSatArr = colorObj.arrAny("hsl_sat", "hslSat")
+            val hslLumArr = colorObj.arrAny("hsl_lum", "hslLum")
+            val cMasterArr = colorObj.arrAny("curve_master", "curveMaster")
+            val cRedArr = colorObj.arrAny("curve_red", "curveRed")
+            val cGreenArr = colorObj.arrAny("curve_green", "curveGreen")
+            val cBlueArr = colorObj.arrAny("curve_blue", "curveBlue")
+            val lutPathStr = colorObj.strAny("lut_path", "lutPath", "lut_uri")
+            val lutNameStr = colorObj.strAny("lut_name", "lutName")
+            val clearLut = colorObj.boolAny("clear_lut", "clearLut", "remove_lut") == true
+            val rawLutStr = colorObj.floatAny("lut_strength", "lutStrength")
+            val lutStr = if (rawLutStr == null) 1.0f else if (rawLutStr > 1.5f) (rawLutStr / 100f).coerceIn(0f, 1f) else rawLutStr.coerceIn(0f, 1f)
+            EffectsColorGradeSpec(
+                enabled = colorObj.boolAny("enabled") ?: true,
+                reset = cgReset,
+                hasPreset = rawPresetStr != null,
+                presetId = preset,
+                hasPresetIntensity = rawPInt != null,
+                presetIntensity = pInt,
+                hasExposure = expRaw != null,
+                exposure = normSigned(expRaw),
+                hasBrightness = briRaw != null,
+                brightness = normSigned(briRaw),
+                hasContrast = conRaw != null,
+                contrast = normSigned(conRaw),
+                hasHighlights = hiRaw != null,
+                highlights = normSigned(hiRaw),
+                hasShadows = shRaw != null,
+                shadows = normSigned(shRaw),
+                hasSaturation = satRaw != null,
+                saturation = normSigned(satRaw),
+                hasVibrance = vibRaw != null,
+                vibrance = normSigned(vibRaw),
+                hasTemperature = tmpRaw != null,
+                temperature = normSigned(tmpRaw),
+                hasTint = tntRaw != null,
+                tint = normSigned(tntRaw),
+                hasSharpen = shpRaw != null,
+                sharpen = normUnsigned(shpRaw),
+                hasClarity = clrRaw != null,
+                clarity = normUnsigned(clrRaw),
+                hasVignette = vigRaw != null,
+                vignette = normUnsigned(vigRaw),
+                fade = normUnsigned(colorObj.floatAny("fade")),
+                grain = normUnsigned(colorObj.floatAny("grain", "film_grain", "filmGrain")),
+                hslHueShift = normSigned(colorObj.floatAny("hsl_hue", "hue_shift", "hslHueShift")),
+                hslSatShift = normSigned(colorObj.floatAny("hsl_sat", "hslSatShift")),
+                hslLumShift = normSigned(colorObj.floatAny("hsl_lum", "hslLumShift")),
+                hasHslHue = hslHueArr != null,
+                hslHue = hslHueArr?.let { arr -> List(8) { i -> normSigned((arr.getOrNull(i) as? JsonPrimitive)?.content?.toFloatOrNull()) } } ?: List(8) { 0f },
+                hasHslSat = hslSatArr != null,
+                hslSat = hslSatArr?.let { arr -> List(8) { i -> normSigned((arr.getOrNull(i) as? JsonPrimitive)?.content?.toFloatOrNull()) } } ?: List(8) { 0f },
+                hasHslLum = hslLumArr != null,
+                hslLum = hslLumArr?.let { arr -> List(8) { i -> normSigned((arr.getOrNull(i) as? JsonPrimitive)?.content?.toFloatOrNull()) } } ?: List(8) { 0f },
+                hasCurveMaster = cMasterArr != null,
+                curveMaster = cMasterArr?.let { arr -> List(5) { i -> ((arr.getOrNull(i) as? JsonPrimitive)?.content?.toFloatOrNull() ?: VideoAdjustEngine.DEFAULT_CURVE[i]).coerceIn(0f, 1f) } } ?: VideoAdjustEngine.DEFAULT_CURVE,
+                hasCurveRed = cRedArr != null,
+                curveRed = cRedArr?.let { arr -> List(5) { i -> ((arr.getOrNull(i) as? JsonPrimitive)?.content?.toFloatOrNull() ?: VideoAdjustEngine.DEFAULT_CURVE[i]).coerceIn(0f, 1f) } } ?: VideoAdjustEngine.DEFAULT_CURVE,
+                hasCurveGreen = cGreenArr != null,
+                curveGreen = cGreenArr?.let { arr -> List(5) { i -> ((arr.getOrNull(i) as? JsonPrimitive)?.content?.toFloatOrNull() ?: VideoAdjustEngine.DEFAULT_CURVE[i]).coerceIn(0f, 1f) } } ?: VideoAdjustEngine.DEFAULT_CURVE,
+                hasCurveBlue = cBlueArr != null,
+                curveBlue = cBlueArr?.let { arr -> List(5) { i -> ((arr.getOrNull(i) as? JsonPrimitive)?.content?.toFloatOrNull() ?: VideoAdjustEngine.DEFAULT_CURVE[i]).coerceIn(0f, 1f) } } ?: VideoAdjustEngine.DEFAULT_CURVE,
+                hasLut = lutPathStr != null || clearLut,
+                clearLut = clearLut,
+                lutPath = lutPathStr?.take(240),
+                lutName = (lutNameStr ?: "").take(48),
+                hasLutStrength = rawLutStr != null,
+                lutStrength = lutStr
+            )
+        } else {
+            EffectsColorGradeSpec(enabled = false)
+        }
+        return colorGrade
+    }
+
+    private fun parsePipKeyframes(
+        root: JsonObject,
+        warnings: MutableList<String>
+    ): List<EffectsPipKeyframeSpec> {
         val pipKeyframes = mutableListOf<EffectsPipKeyframeSpec>()
         root.arrAny("pip_keyframes", "pipKeyframes", "pip_animations", "pip_ops")?.forEach { el ->
             val o = el as? JsonObject ?: return@forEach
@@ -1951,115 +2084,7 @@ object MakeEffectsSanitizer {
                 )
             }
         }
-
-        val autoSmoothSlowMo = smoothSlowMo ||
-            speedRamps.any { it.speed < 0.92f } ||
-            audioFx.slowedReverb
-
-        fun <T> capWithWarning(list: List<T>, limit: Int, label: String): List<T> {
-            if (list.size > limit) {
-                warnings += "Capped $label from ${list.size} to $limit (${list.size - limit} dropped)."
-            }
-            return list.take(limit)
-        }
-
-        val spec = MakeEffectsSpec(
-            schemaVersion = schemaVer,
-            mode = applyMode,
-            resetTimeline = resetTimeline,
-            deleteIds = deleteIds,
-            name = name,
-            smoothSlowMo = autoSmoothSlowMo,
-            hasMotionTile = hasMotionTile,
-            motionTile = motionTile,
-            motionTileMirror = motionTileMirror,
-            hasAutoMotionBlur = hasAutoMotionBlur,
-            autoMotionBlur = autoMotionBlur,
-            hasShutterAngle = hasShutterAngle,
-            shutterAngle = shutterAngle,
-            hasPerspectiveFov = hasPerspectiveFov,
-            perspectiveFov = defaultPerspectiveFov,
-            canvasOps = canvasOps,
-            timelineOps = capWithWarning(timelineOps, 128, "timeline_ops"),
-            audioOps = capWithWarning(audioOps, 128, "audio_ops"),
-            cuts = capWithWarning(cuts, 64, "cuts"),
-            speedRamps = capWithWarning(speedRamps.sortedBy { it.timeMs }, 64, "speed_ramps"),
-            freezeFrames = capWithWarning(freezeFrames.sortedBy { it.timestampMs }, 24, "freeze_frames"),
-            reverse = reverseFlag,
-            cameraKeyframes = capWithWarning(keyframes.sortedBy { it.timeMs }, 250, "camera_keyframes"),
-            comboAnimations = capWithWarning(comboAnims, 64, "combo_animations"),
-            visualEffects = capWithWarning(visualFx, 96, "visual_effects"),
-            transitions = capWithWarning(transitions.sortedBy { it.atMs }, 64, "transitions"),
-            colorGrade = colorGrade,
-            adjustmentLayers = capWithWarning(adjustmentLayers, 64, "adjustment_layers"),
-            beatSync = beatSync,
-            hasSubjectFx = subjObj != null,
-            subjectFx = subjectFx,
-            subjectFxLayers = capWithWarning(subjectFxLayers, 48, "subject_fx_layers"),
-            collageLayers = capWithWarning(collageLayers, 24, "collage_layers"),
-            cutoutReveals = capWithWarning(cutoutReveals, 24, "cutout_reveals"),
-            motionGraphics = capWithWarning(motionGraphics, 48, "motion_graphics"),
-            overlayLayers = capWithWarning(overlayLayers, 48, "overlay_layers"),
-            sfxLayers = capWithWarning(sfxLayers, 128, "sfx_layers"),
-            clearMaskLayers = clearMaskLayers,
-            maskLayers = capWithWarning(maskLayers, 32, "mask_layers"),
-            audioAutomations = capWithWarning(audioAutomations, 32, "audio_automation"),
-            kineticTexts = capWithWarning(kineticTexts, 160, "kinetic_texts"),
-            pipKeyframes = capWithWarning(pipKeyframes, 32, "pip_keyframes"),
-            audioFx = audioFx,
-            bakeAndReload = run {
-                val directBake = root.objAny("bake_and_reload", "bakeAndReload", "precomp")
-                val pipelineBake = root.arrAny("pipeline_ops", "pipelineOps")
-                    ?.mapNotNull { it as? JsonObject }
-                    ?.firstOrNull { o ->
-                        val op = normalizeToken(o.strAny("op", "type", "action") ?: "")
-                        op in setOf("bake_and_reload", "bake", "precomp", "pre_comp", "auto_export_reload")
-                    }
-                val bObj = directBake ?: pipelineBake
-                if (bObj == null) {
-                    com.neurasamu.build.neura_dub.model.EffectsBakeAndReloadSpec()
-                } else {
-                    val enabled = bObj.boolAny("enabled") ?: true
-                    val rawScope = normalizeToken(bObj.strAny("scope", "mode", "range") ?: "full_timeline")
-                    val scope = if (rawScope in setOf("clip_range", "range", "clips", "slice")) "clip_range" else "full_timeline"
-                    val startIdx = (bObj.intAny("start_clip_index", "startClipIndex", "from_clip_index") ?: 0).coerceIn(0, 128)
-                    val endIdx = (bObj.intAny("end_clip_index", "endClipIndex", "to_clip_index") ?: -1).coerceIn(-1, 128)
-                    val resH = (bObj.intAny("resolution_height", "resolutionHeight", "height", "resolution") ?: 1080).coerceIn(480, 2160)
-                    val fps = (bObj.intAny("fps", "frame_rate", "frameRate") ?: 60).coerceIn(24, 60)
-                    val clearFx = bObj.boolAny("clear_applied_fx", "clearAppliedFx", "clear_fx") ?: true
-                    val keepAudio = bObj.boolAny("preserve_audio_tracks", "preserveAudioTracks", "keep_audio") ?: true
-                    val saveGal = bObj.boolAny("save_to_gallery", "saveToGallery") ?: false
-                    val keepUndo = bObj.boolAny("keep_undo_snapshot", "keepUndoSnapshot") ?: true
-                    com.neurasamu.build.neura_dub.model.EffectsBakeAndReloadSpec(
-                        enabled = enabled,
-                        scope = scope,
-                        startClipIndex = startIdx,
-                        endClipIndex = endIdx,
-                        resolutionHeight = resH,
-                        fps = fps,
-                        clearAppliedFx = clearFx,
-                        preserveAudioTracks = keepAudio,
-                        saveToGallery = saveGal,
-                        keepUndoSnapshot = keepUndo
-                    )
-                }
-            }
-        )
-
-        var activeModules = 0
-        if (canvasOps.enabled || timelineOps.isNotEmpty() || audioOps.isNotEmpty() || cuts.isNotEmpty() || speedRamps.isNotEmpty() || freezeFrames.isNotEmpty() || smoothSlowMo || motionTile || autoMotionBlur || spec.bakeAndReload.enabled) activeModules++
-        if (keyframes.isNotEmpty() || comboAnims.isNotEmpty()) activeModules++
-        if (visualFx.isNotEmpty()) activeModules++
-        if (transitions.isNotEmpty()) activeModules++
-        if (colorGrade.enabled || adjustmentLayers.isNotEmpty() || subjectFxLayers.isNotEmpty() || deleteIds.isNotEmpty()) activeModules++
-        if (beatSync.enabled || subjectFx.enabled || collageLayers.isNotEmpty() || cutoutReveals.isNotEmpty() || motionGraphics.isNotEmpty()) activeModules++
-        if (kineticTexts.isNotEmpty() || pipKeyframes.isNotEmpty() || audioFx.enabled || overlayLayers.isNotEmpty() || sfxLayers.isNotEmpty() || maskLayers.isNotEmpty() || audioAutomations.isNotEmpty()) activeModules++
-
-        if (activeModules == 0) {
-            return SanitizeResult.Failure("No valid effects found in JSON. Copy a prompt card and ask AI for a NeuraDub JSON effect.")
-        }
-
-        return SanitizeResult.Success(spec = spec, warnings = warnings.distinct(), activeModuleCount = activeModules)
+        return pipKeyframes
     }
 
     private fun extractJsonObjectString(raw: String): String? {
