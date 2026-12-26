@@ -67,7 +67,8 @@ class Build26PipMainToolsParityTest {
                 adjustmentLayers = listOf(EffectsAdjustmentLayer(id = "adj1", brightness = 0.25f))
             )
         )
-        assertFalse(PipEffectsRuntime.shouldUseHardwareVideoPip(adjPip, apiLevel = 34))
+        // Build 30: PiP Adjustment Layers now run on 60fps Hardware TextureView GPU ColorMatrix/RenderEffect!
+        assertTrue(PipEffectsRuntime.shouldUseHardwareVideoPip(adjPip, apiLevel = 34))
         assertTrue(PipEffectsRuntime.hasScopedToolEdits(adjPip, "adjust"))
 
         val fxPip = plainVideoPip.copy(
