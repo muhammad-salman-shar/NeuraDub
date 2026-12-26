@@ -227,6 +227,7 @@ class EditorCoreCallbacks(
     val onDeleteEffectsPreset: (String) -> Unit = {},
     val onClearEffectsApplyState: () -> Unit = {},
     val onCancelBackgroundTask: () -> Unit = {},
+    val onStartChunkedCutout: (Int, String, String?) -> Unit = { _, _, _ -> },
     val onSetVideoClipSmoothSlowMo: (Boolean) -> Unit = {},
     val onSetVideoClipStabilizeLevel: (String) -> Unit = {},
     val onRunAutoReframe: (String, Float) -> Unit = { _, _ -> },

@@ -201,6 +201,7 @@ fun SaMuDubAppRoot(
                     onDeleteEffectsPreset = viewModel::deleteEffectsPreset,
                     onClearEffectsApplyState = viewModel::clearEffectsApplyState,
                     onCancelBackgroundTask = viewModel::cancelActiveBackgroundTask,
+                    onStartChunkedCutout = viewModel::startChunkedCutout,
                     onSetVideoClipSmoothSlowMo = viewModel::setVideoClipSmoothSlowMo,
                     onSetVideoClipStabilizeLevel = viewModel::stabilizeSelectedVideoClip,
                     onRunAutoReframe = { ratio, smooth -> viewModel.runAutoReframe(ratio, smooth) },

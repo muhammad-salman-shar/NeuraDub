@@ -1,5 +1,9 @@
 package com.neurasamu.build.neura_dub.audio
 
+import com.neurasamu.build.neura_dub.media.EffectsMotionEngine
+import com.neurasamu.build.neura_dub.model.CompiledEffectsPlan
+import com.neurasamu.build.neura_dub.model.EffectsSpeedRampPoint
+
 import android.content.Context
 import android.media.AudioFormat
 import android.media.MediaCodec
@@ -135,15 +139,20 @@ object StudioDspEngine {
     fun getOrRenderVideoClipAudio48kStereo(
         context: Context,
         clip: VideoClipItem,
-        globalSpeed: Float
+        globalSpeed: Float,
+        speedRamps: List<EffectsSpeedRampPoint> = emptyList(),
+        clipStartGlobalMs: Long = 0L
     ): FloatArray? {
         val uriStr = clip.uriString ?: return null
         val effSpeed = (clip.speed * globalSpeed).coerceIn(0.1f, 4.0f)
         val audioTrimStart = if (clip.isReversed && clip.preReverseDurationMs > 0L) clip.preReverseTrimStart else clip.trimStartRatio
         val audioTrimEnd = if (clip.isReversed && clip.preReverseDurationMs > 0L) clip.preReverseTrimEnd else clip.trimEndRatio
         val audioTotalDurMs = if (clip.isReversed && clip.preReverseDurationMs > 0L) clip.preReverseDurationMs else clip.durationMs
+        val rampSig = if (speedRamps.size >= 2) {
+            speedRamps.joinToString(";") { "${it.timeMs}:${(it.speed * 100).toInt()}" }
+        } else ""
         val sig = listOf(
-            "video",
+            "video_v29",
             clip.id,
             uriStr,
             clip.isReversed,
@@ -156,7 +165,9 @@ object StudioDspEngine {
             clip.eqBands.joinToString(","),
             clip.fadeInSec,
             clip.fadeOutSec,
-            clip.fx.toString()
+            clip.fx.toString(),
+            rampSig,
+            clipStartGlobalMs
         ).joinToString("|")
 
         renderOnceCache[sig]?.let { return it }
@@ -183,9 +194,20 @@ object StudioDspEngine {
             raw48kDecoded
         }
 
+        val preWarped = if (speedRamps.size >= 2) {
+            applySpeedCurveTo48kStereo(
+                interleaved48kStereo = raw48k,
+                baseSpeed = effSpeed,
+                speedRamps = speedRamps,
+                clipStartGlobalMs = clipStartGlobalMs,
+                targetDurationMs = clip.visibleDurationMs()
+            )
+        } else {
+            raw48k
+        }
         val processed = buildClipGraph(
-            interleaved48kStereo = raw48k,
-            speed = effSpeed,
+            interleaved48kStereo = preWarped,
+            speed = if (speedRamps.size >= 2) 1.0f else effSpeed,
             keepPitch = clip.keepPitch,
             pitchSemitones = clip.pitchSemitones,
             enhanceEnabled = false,
@@ -517,7 +539,12 @@ object StudioDspEngine {
         val extractor = MediaExtractor()
         var decoder: MediaCodec? = null
         try {
-            extractor.setDataSource(context, uri, null)
+            val rawStr = uri.toString()
+            if (rawStr.startsWith("/") && File(rawStr).exists()) {
+                extractor.setDataSource(rawStr)
+            } else {
+                extractor.setDataSource(context, uri, null)
+            }
             var audioTrackIndex = -1
             var trackFormat: MediaFormat? = null
             for (i in 0 until extractor.trackCount) {
@@ -761,31 +788,111 @@ object StudioDspEngine {
     }
 
     /**
-     * WSOLA Overlap-Add Time-Stretch (Changes duration by 1/speed while preserving original pitch).
+     * Build 29: True Cross-Correlated WSOLA Time-Stretch (48kHz).
+     * Changes duration by exact 1/speed while keeping pitch natural and phase-coherent
+     * (zero metallic comb/echo artifacts during slow-motion 0.1x..0.8x).
      */
-    private fun timeStretchWsola(input: FloatArray, speed: Float): FloatArray {
+    internal fun timeStretchWsola(input: FloatArray, speed: Float): FloatArray {
         val n = input.size
-        if (n < 2048) return resampleLinear(input, speed)
-        val outLen = (n / speed).toInt().coerceAtLeast(512)
+        val safeSpeed = speed.coerceIn(0.1f, 4.0f)
+        if (n < 2048) return resampleLinear(input, safeSpeed)
+        val outLen = (n.toDouble() / safeSpeed.toDouble()).toInt().coerceAtLeast(512)
         val output = FloatArray(outLen)
-        val winSize = 1024
+        val normAcc = FloatArray(outLen)
+        val winSize = 2048
         val halfWin = winSize / 2
+        val searchRadius = 256
         val hann = FloatArray(winSize) { j ->
-            0.5f * (1f - cos((2.0 * PI * j / winSize).toFloat()))
+            0.5f * (1f - cos((2.0 * PI * j / (winSize - 1)).toFloat()))
         }
 
-        var outPos = 0
+        // Seed first grain directly at 0
+        val firstLen = minOf(winSize, outLen, n)
+        for (j in 0 until firstLen) {
+            output[j] = input[j] * hann[j]
+            normAcc[j] = hann[j]
+        }
+
+        var outPos = halfWin
+        var lastChosenIn = 0
         while (outPos < outLen) {
-            val inCenter = (outPos * speed).toInt().coerceIn(0, n - 1)
-            for (j in 0 until winSize) {
-                val oIdx = outPos + j
-                if (oIdx >= outLen) break
-                val iIdx = (inCenter + j).coerceIn(0, n - 1)
-                output[oIdx] += input[iIdx] * hann[j]
+            val nominalIn = (outPos.toDouble() * safeSpeed.toDouble()).toInt().coerceIn(0, (n - winSize).coerceAtLeast(0))
+            // Natural continuation target from previous grain for seamless phase continuity
+            val refStart = (lastChosenIn + halfWin).coerceIn(0, (n - halfWin).coerceAtLeast(0))
+            val searchMin = (nominalIn - searchRadius).coerceAtLeast(0)
+            val searchMax = (nominalIn + searchRadius).coerceAtMost((n - winSize).coerceAtLeast(0))
+
+            var bestIn = nominalIn
+            var bestScore = Float.NEGATIVE_INFINITY
+            if (searchMax > searchMin && refStart + halfWin <= n) {
+                var cand = searchMin
+                while (cand <= searchMax) {
+                    var corr = 0f
+                    var k = 0
+                    while (k < halfWin) {
+                        corr += input[refStart + k] * input[cand + k]
+                        k += 4
+                    }
+                    if (corr > bestScore) {
+                        bestScore = corr
+                        bestIn = cand
+                    }
+                    cand += 4
+                }
+            }
+
+            lastChosenIn = bestIn
+            val copyLen = minOf(winSize, outLen - outPos)
+            for (j in 0 until copyLen) {
+                val iIdx = (bestIn + j).coerceAtMost(n - 1)
+                val w = hann[j]
+                output[outPos + j] += input[iIdx] * w
+                normAcc[outPos + j] += w
             }
             outPos += halfWin
         }
+
+        for (i in 0 until outLen) {
+            val d = normAcc[i]
+            if (d > 0.001f) {
+                output[i] = (output[i] / d).coerceIn(-1f, 1f)
+            }
+        }
         return output
+    }
+
+    /**
+     * Build 29: Speed-curve synchronized stereo PCM warp so audio dynamically slows down
+     * and speeds up in exact lockstep with visual Speed Ramps.
+     */
+    internal fun applySpeedCurveTo48kStereo(
+        interleaved48kStereo: FloatArray,
+        baseSpeed: Float,
+        speedRamps: List<EffectsSpeedRampPoint>,
+        clipStartGlobalMs: Long,
+        targetDurationMs: Long
+    ): FloatArray {
+        val inFrames = interleaved48kStereo.size / MASTER_CHANNELS
+        if (inFrames < 64 || speedRamps.size < 2) return interleaved48kStereo
+        val plan = CompiledEffectsPlan(schemaVersion = 4, name = "AudioCurve", speedRamps = speedRamps)
+        val outFrames = ((targetDurationMs.coerceAtLeast(100L) / 1000.0) * MASTER_SAMPLE_RATE).toInt().coerceAtLeast(64)
+        val out = FloatArray(outFrames * MASTER_CHANNELS)
+        var srcCursor = 0.0
+        for (f in 0 until outFrames) {
+            val globalMs = clipStartGlobalMs + (f * 1000L) / MASTER_SAMPLE_RATE
+            val curveMul = EffectsMotionEngine.evaluateSpeedCurveMultiplier(plan, globalMs)
+            val instSpeed = (baseSpeed * curveMul).coerceIn(0.1f, 4.0f)
+            val i0 = srcCursor.toInt().coerceIn(0, inFrames - 1)
+            val i1 = (i0 + 1).coerceAtMost(inFrames - 1)
+            val frac = (srcCursor - i0).toFloat().coerceIn(0f, 1f)
+            val l = interleaved48kStereo[i0 * 2] + frac * (interleaved48kStereo[i1 * 2] - interleaved48kStereo[i0 * 2])
+            val r = interleaved48kStereo[i0 * 2 + 1] + frac * (interleaved48kStereo[i1 * 2 + 1] - interleaved48kStereo[i0 * 2 + 1])
+            out[f * 2] = l
+            out[f * 2 + 1] = r
+            srcCursor += instSpeed.toDouble()
+            if (srcCursor >= inFrames - 1) srcCursor = (inFrames - 1).toDouble()
+        }
+        return out
     }
 
     private fun resampleLinear(input: FloatArray, speed: Float): FloatArray {

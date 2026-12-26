@@ -1,5 +1,8 @@
 package com.neurasamu.build.neura_dub.media
 
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -82,6 +85,36 @@ object SubjectCutoutEngine {
         return bmp
     }
 
+    const val DEFAULT_CHUNK_DURATION_MS = 10_000L
+
+    data class ChunkWindow(
+        val index: Int,
+        val startOffsetMs: Long,
+        val endOffsetMs: Long
+    ) {
+        val durationMs: Long get() = (endOffsetMs - startOffsetMs).coerceAtLeast(1L)
+    }
+
+    /**
+     * Pure-Kotlin 10s progressive chunk planner (e.g. 35s -> [0..10s], [10..20s], [20..30s], [30..35s]).
+     */
+    fun computeChunkWindows(
+        totalDurationMs: Long,
+        chunkSizeMs: Long = DEFAULT_CHUNK_DURATION_MS
+    ): List<ChunkWindow> {
+        val safeTotal = totalDurationMs.coerceAtLeast(100L)
+        val safeChunk = chunkSizeMs.coerceAtLeast(1_000L)
+        val out = mutableListOf<ChunkWindow>()
+        var offset = 0L
+        var idx = 0
+        while (offset < safeTotal) {
+            val end = (offset + safeChunk).coerceAtMost(safeTotal)
+            out.add(ChunkWindow(idx++, offset, end))
+            offset = end
+        }
+        return out
+    }
+
     fun loadCutoutFrameAt(path: String?, elapsedMs: Long): Bitmap? {
         if (path.isNullOrBlank()) return null
         if (!path.startsWith("seq:")) return loadCachedBitmap(path)
@@ -90,9 +123,148 @@ object SubjectCutoutEngine {
         val dir = parts[0]
         val stepMs = parts[1].toLongOrNull()?.coerceAtLeast(33L) ?: 80L
         val count = parts[2].toIntOrNull()?.coerceAtLeast(1) ?: 1
-        val idx = (elapsedMs.coerceAtLeast(0L) / stepMs).toInt().coerceIn(0, count - 1)
+        val isPartial = parts.getOrNull(3) == "partial"
+        val rawIdx = (elapsedMs.coerceAtLeast(0L) / stepMs).toInt()
+        if (isPartial && rawIdx >= count) return null
+        val idx = rawIdx.coerceIn(0, count - 1)
         val webpPath = "$dir/f_$idx.webp"
         return if (File(webpPath).exists()) loadCachedBitmap(webpPath) else loadCachedBitmap("$dir/f_$idx.png")
+    }
+
+    /**
+     * Build 29: 10s-Chunked Progressive Cutout for Main Video and PiP (no 15s cap!).
+     * Processes full clip in 10-second chunks and fires [onChunkReady] immediately after each chunk
+     * so 0..10s is playable immediately while 10..20s -> 20..30s -> 100% continue in background.
+     */
+    suspend fun extractCleanCutoutChunked(
+        context: Context,
+        clip: VideoClipItem?,
+        startMs: Long,
+        durationMs: Long,
+        mode: String,
+        cacheTag: String,
+        maxDim: Int = 720,
+        chunkSizeMs: Long = DEFAULT_CHUNK_DURATION_MS,
+        onProgress: (Float, Long, Long) -> Unit = { _, _, _ -> },
+        onChunkReady: (seqPath: String, coveredDurationMs: Long, isFinal: Boolean) -> Unit = { _, _, _ -> }
+    ): String? = withContext(Dispatchers.IO) {
+        if (clip == null) return@withContext null
+        if (clip.isPhoto) {
+            val path = extractCleanCutoutToCache(
+                context = context,
+                clip = clip,
+                startMs = startMs,
+                durationMs = durationMs,
+                mode = mode,
+                cacheTag = cacheTag,
+                maxDim = maxOf(maxDim, 2048),
+                onProgress = { p -> onProgress(p, durationMs, durationMs) }
+            )
+            if (path != null) onChunkReady(path, durationMs, true)
+            return@withContext path
+        }
+
+        val isBgMode = mode == "background"
+        val totalSpanMs = durationMs.coerceAtLeast(300L)
+        val stepMs = 125L // 8fps crisp progressive matte
+        val fastVideoDim = maxDim.coerceAtMost(720)
+        val chunks = computeChunkWindows(totalSpanMs, chunkSizeMs)
+        val totalFramesEst = ((totalSpanMs / stepMs).toInt() + 1).coerceAtLeast(1)
+
+        val subjectOptions = SubjectSegmenterOptions.Builder()
+            .enableForegroundConfidenceMask()
+            .enableForegroundBitmap()
+            .build()
+        val subjectSegmenter = try { SubjectSegmentation.getClient(subjectOptions) } catch (_: Throwable) { null }
+        val selfieOptions = SelfieSegmenterOptions.Builder()
+            .setDetectorMode(SelfieSegmenterOptions.STREAM_MODE)
+            .build()
+        val selfieSegmenter = try { Segmentation.getClient(selfieOptions) } catch (_: Throwable) { null }
+
+        val seqDir = File(File(context.cacheDir, "make_effects_assets"), "seq_${mode}_${cacheTag}")
+        if (!seqDir.exists()) seqDir.mkdirs()
+
+        val src = clip.playbackSourceString() ?: return@withContext null
+        val retriever = MediaMetadataRetriever()
+        var savedCount = 0
+        var lastPublishedPath: String? = null
+        try {
+            if (src.startsWith("content://") || src.startsWith("file://")) {
+                retriever.setDataSource(context, Uri.parse(src))
+            } else {
+                retriever.setDataSource(src)
+            }
+            val clipMaxSrcMs = (clip.durationMs - 30L).coerceAtLeast(0L)
+            val clipSpeed = clip.speed.coerceIn(0.1f, 4.0f)
+
+            for ((cIdx, chunk) in chunks.withIndex()) {
+                currentCoroutineContext().ensureActive()
+                val startFrameIdx = (chunk.startOffsetMs / stepMs).toInt()
+                val endFrameIdx = ((chunk.endOffsetMs - 1L).coerceAtLeast(chunk.startOffsetMs) / stepMs).toInt()
+                for (fi in startFrameIdx..endFrameIdx) {
+                    currentCoroutineContext().ensureActive()
+                    val timelineOffsetMs = fi * stepMs
+                    val srcOffsetMs = if (clip.hasValidSlowMoBake()) timelineOffsetMs else (timelineOffsetMs * clipSpeed).toLong()
+                    val sampleMs = (startMs + srcOffsetMs).coerceIn(0L, clipMaxSrcMs)
+                    val rawBmp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                        retriever.getScaledFrameAtTime(sampleMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST, fastVideoDim, fastVideoDim)
+                            ?: retriever.getScaledFrameAtTime(sampleMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, fastVideoDim, fastVideoDim)
+                    } else {
+                        retriever.getFrameAtTime(sampleMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
+                            ?: retriever.getFrameAtTime(sampleMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    } ?: continue
+                    val scaled = scaleDownIfNeeded(rawBmp, fastVideoDim)
+                    val finalBmp = segmentWithDualAiMatte(
+                        subjectSegmenter = subjectSegmenter,
+                        selfieSegmenter = selfieSegmenter,
+                        fullResOrig = scaled,
+                        invertToBg = isBgMode,
+                        maxInferDim = 480
+                    ) ?: buildSmartBorderObjectMatte(scaled, invertToBg = isBgMode)
+
+                    val outFile = File(seqDir, "f_$savedCount.webp")
+                    FileOutputStream(outFile).use { fos ->
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            finalBmp.compress(Bitmap.CompressFormat.WEBP_LOSSY, 86, fos)
+                        } else {
+                            @Suppress("DEPRECATION")
+                            finalBmp.compress(Bitmap.CompressFormat.WEBP, 86, fos)
+                        }
+                    }
+                    if (savedCount < 14) {
+                        bitmapMemCache[outFile.absolutePath] = finalBmp
+                    } else if (!finalBmp.isRecycled) {
+                        finalBmp.recycle()
+                    }
+                    if (scaled !== finalBmp && !scaled.isRecycled) scaled.recycle()
+                    savedCount++
+                    val pct = (savedCount.toFloat() / totalFramesEst.toFloat()).coerceIn(0.01f, 0.99f)
+                    onProgress(pct, chunk.endOffsetMs, totalSpanMs)
+                }
+
+                if (savedCount > 0) {
+                    val isFinal = cIdx == chunks.lastIndex
+                    val seqToken = if (isFinal) {
+                        "seq:${seqDir.absolutePath}|$stepMs|$savedCount"
+                    } else {
+                        "seq:${seqDir.absolutePath}|$stepMs|$savedCount|partial"
+                    }
+                    lastPublishedPath = seqToken
+                    onChunkReady(seqToken, chunk.endOffsetMs, isFinal)
+                }
+            }
+            if (lastPublishedPath != null) {
+                onProgress(1f, totalSpanMs, totalSpanMs)
+            }
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+        } finally {
+            try { retriever.release() } catch (_: Exception) {}
+            try { subjectSegmenter?.close() } catch (_: Exception) {}
+            try { selfieSegmenter?.close() } catch (_: Exception) {}
+        }
+        lastPublishedPath
     }
 
     /**

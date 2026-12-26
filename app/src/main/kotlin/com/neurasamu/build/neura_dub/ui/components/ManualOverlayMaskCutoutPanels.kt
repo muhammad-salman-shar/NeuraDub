@@ -130,6 +130,9 @@ fun ManualCutoutSheet(
     currentTimeMs: Long,
     onUpdateEdit: ((EditSnapshot) -> EditSnapshot) -> Unit,
     selectedPipClipId: String? = null,
+    externalCutoutRunning: Boolean = false,
+    externalCutoutPercent: Int = 0,
+    onStartBackgroundCutout: ((clipIndex: Int, mode: String, pipClipId: String?) -> Unit)? = null,
     onOpenBackgroundTool: () -> Unit = {},
     isChromaReticleActive: Boolean = false,
     onToggleChromaReticle: (Boolean) -> Unit = {},
@@ -208,7 +211,16 @@ fun ManualCutoutSheet(
         }
     }
 
+    val effectiveExtracting = isExtracting || externalCutoutRunning
+    val effectiveProgressPct = if (externalCutoutRunning) externalCutoutPercent else progressPct
+
     fun runCutout(mode: String) {
+        if (onStartBackgroundCutout != null) {
+            onToggleChromaReticle(false)
+            onStartBackgroundCutout(activeClipIdx, mode, targetPip?.id)
+            status = "Running 10s-chunked cutout in background — first 10s plays as soon as ready!"
+            return
+        }
         if (targetPip != null) {
             val pip = targetPip
             onToggleChromaReticle(false)
@@ -442,33 +454,33 @@ fun ManualCutoutSheet(
             ) {
                 Button(
                     onClick = { runCutout("person") },
-                    enabled = !isExtracting,
+                    enabled = !effectiveExtracting,
                     modifier = Modifier.weight(1f).height(42.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = StudioCyan, contentColor = Color.Black)
                 ) {
                     Text(
-                        text = if (isExtracting) "Processing $progressPct%" else "Cutout Subject",
+                        text = if (effectiveExtracting) "Cutout $effectiveProgressPct%" else "Cutout Subject",
                         fontWeight = FontWeight.Bold,
                         fontSize = 12.5.sp
                     )
                 }
                 Button(
                     onClick = { runCutout("background") },
-                    enabled = !isExtracting,
+                    enabled = !effectiveExtracting,
                     modifier = Modifier.weight(1f).height(42.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF282832), contentColor = Color.White)
                 ) {
                     Text(
-                        text = if (isExtracting) "Working..." else "Keep Background",
+                        text = if (effectiveExtracting) "Chunking..." else "Keep Background",
                         fontWeight = FontWeight.Bold,
                         fontSize = 12.5.sp
                     )
                 }
             }
 
-            if (isExtracting) {
+            if (effectiveExtracting) {
                 LinearProgressIndicator(
-                    progress = { (progressPct / 100f).coerceIn(0.02f, 1f) },
+                    progress = { (effectiveProgressPct / 100f).coerceIn(0.02f, 1f) },
                     modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(4.dp)),
                     color = StudioCyan,
                     trackColor = Color(0xFF2A2A34)

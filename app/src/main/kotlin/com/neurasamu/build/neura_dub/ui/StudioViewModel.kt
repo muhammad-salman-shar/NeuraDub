@@ -1,5 +1,9 @@
 package com.neurasamu.build.neura_dub.ui
 
+import com.neurasamu.build.neura_dub.media.slowmo.SmoothSlowMoBakeEngine
+import com.neurasamu.build.neura_dub.model.CompiledEffectsPlan
+import com.neurasamu.build.neura_dub.model.EffectsCutoutRevealItem
+
 import com.neurasamu.build.neura_dub.media.AiProjectInspector
 import com.neurasamu.build.neura_dub.media.ai.AgentConversationTurn
 import com.neurasamu.build.neura_dub.media.ai.McpAgentRunner
@@ -829,6 +833,8 @@ class StudioViewModel @Inject constructor(
     private var stabilizeClipJob: Job? = null
     private var motionTrackJob: Job? = null
     private var mcpAgentJob: Job? = null
+    private var cutoutJob: Job? = null
+    private var slowMoBakeJob: Job? = null
     private val _mcpAgentState = MutableStateFlow(McpAgentUiState())
     val mcpAgentState: StateFlow<McpAgentUiState> = _mcpAgentState.asStateFlow()
     private val _isMcpWorkspaceOpen = MutableStateFlow(false)
@@ -1301,6 +1307,8 @@ class StudioViewModel @Inject constructor(
         proxyBuildJob?.cancel()
         audioOnlyClockJob?.cancel()
         countdownJob?.cancel()
+        cutoutJob?.cancel()
+        slowMoBakeJob?.cancel()
         masterAudioEngine.pause()
 
         _countdownSeconds.value = 0
@@ -2770,11 +2778,20 @@ class StudioViewModel @Inject constructor(
         val clamped = requestedSpeed.coerceIn(AudioFxConstants.MIN_SPEED, AudioFxConstants.MAX_SPEED)
         val clips = current.effectiveVideoClips()
         val targetId = _selectedVideoClipId.value ?: clips.firstOrNull()?.id ?: return
+        var targetSmoothEnabled = false
         val updatedClips = clips.map { c ->
-            if (c.id == targetId) c.copy(speed = clamped) else c
+            if (c.id == targetId) {
+                targetSmoothEnabled = c.smoothSlowMo
+                val keepBake = c.hasValidSlowMoBake() && kotlin.math.abs(c.slowMoBakedSpeed - clamped) <= 0.02f
+                c.copy(
+                    speed = clamped,
+                    slowMoBakedPath = if (keepBake) c.slowMoBakedPath else null,
+                    slowMoBakedSpeed = if (keepBake) c.slowMoBakedSpeed else 1.0f
+                )
+            } else c
         }
         val newTotalDur = updatedClips.sumOf { it.visibleDurationMs() }.coerceAtLeast(100L)
-        updateEdit { it.copy(videoClips = updatedClips) }
+        updateEdit(rebuildAudio = false) { it.copy(videoClips = updatedClips) }
         val latest = _activeProject.value
         if (latest != null) {
             val synced = latest.copy(durationMs = newTotalDur)
@@ -2782,7 +2799,12 @@ class StudioViewModel @Inject constructor(
             if (_currentTimeMs.value > newTotalDur) {
                 _currentTimeMs.value = newTotalDur
             }
-            scheduleAudioCacheRebuild(synced)
+            scheduleAudioCacheRebuild(synced, debounceMs = 180L)
+            if (targetSmoothEnabled && clamped < 0.98f) {
+                scheduleSmoothSlowMoBake(targetId)
+            } else {
+                slowMoBakeJob?.cancel()
+            }
         }
     }
 
@@ -2793,7 +2815,8 @@ class StudioViewModel @Inject constructor(
         val updatedClips = clips.map { c ->
             if (c.id == targetId) c.copy(keepPitch = keepPitch) else c
         }
-        updateEdit { it.copy(videoClips = updatedClips) }
+        updateEdit(rebuildAudio = false) { it.copy(videoClips = updatedClips) }
+        _activeProject.value?.let { scheduleAudioCacheRebuild(it, debounceMs = 120L) }
     }
 
     fun applyAudioPreset(preset: VoiceFxPreset) {
@@ -3641,6 +3664,10 @@ class StudioViewModel @Inject constructor(
         stabilizeClipJob = null
         motionTrackJob?.cancel()
         motionTrackJob = null
+        cutoutJob?.cancel()
+        cutoutJob = null
+        slowMoBakeJob?.cancel()
+        slowMoBakeJob = null
         mcpAgentJob?.cancel()
         mcpAgentJob = null
         _mcpAgentState.value = _mcpAgentState.value.copy(isRunning = false, activeStepStatus = "")
@@ -4363,8 +4390,15 @@ class StudioViewModel @Inject constructor(
         val current = _activeProject.value ?: return
         val clips = current.effectiveVideoClips()
         val targetId = _selectedVideoClipId.value ?: clips.firstOrNull()?.id
+        val targetClip = clips.firstOrNull { it.id == targetId } ?: clips.firstOrNull()
         val updatedClips = clips.map { c ->
-            if (targetId == null || c.id == targetId) c.copy(smoothSlowMo = enabled) else c
+            if (targetId == null || c.id == targetId) {
+                c.copy(
+                    smoothSlowMo = enabled,
+                    slowMoBakedPath = if (enabled) c.slowMoBakedPath else null,
+                    slowMoBakedSpeed = if (enabled) c.slowMoBakedSpeed else 1.0f
+                )
+            } else c
         }
         val oldSnap = current.editState
         val newSnap = oldSnap.copy(
@@ -4376,7 +4410,190 @@ class StudioViewModel @Inject constructor(
         val updated = current.copy(editState = newSnap, updatedAt = System.currentTimeMillis())
         _activeProject.value = updated
         scheduleDebouncedDraftSave(updated)
-        showBanner(if (enabled) "Smooth Slow-Mo ON (GPU Optical Flow)" else "Smooth Slow-Mo off")
+        if (enabled && targetClip != null && !targetClip.isPhoto && targetClip.speed < 0.98f) {
+            scheduleSmoothSlowMoBake(targetClip.id)
+        } else {
+            slowMoBakeJob?.cancel()
+            showBanner(if (enabled) "Smooth Slow-Mo ON (set speed < 1.0x to bake)" else "Smooth Slow-Mo off")
+        }
+    }
+
+    private fun scheduleSmoothSlowMoBake(clipId: String) {
+        slowMoBakeJob?.cancel()
+        slowMoBakeJob = viewModelScope.launch {
+            delay(380L)
+            val current = _activeProject.value ?: return@launch
+            val target = current.effectiveVideoClips().firstOrNull { it.id == clipId } ?: return@launch
+            if (target.isPhoto || !target.smoothSlowMo || target.speed >= 0.98f) return@launch
+            _effectsApplyState.value = MakeEffectsUiState(
+                stage = EffectsApplyStage.LOADING,
+                progress = 0.04f,
+                statusLine = "Slow-Mo"
+            )
+            val result = SmoothSlowMoBakeEngine.bakeSmoothSlowMoMp4(appContext, target) { p ->
+                _effectsApplyState.value = MakeEffectsUiState(
+                    stage = EffectsApplyStage.LOADING,
+                    progress = (0.04f + p * 0.94f).coerceIn(0.04f, 0.99f),
+                    statusLine = "Slow-Mo"
+                )
+            }
+            if (result != null) {
+                val latest = _activeProject.value ?: return@launch
+                val nextClips = latest.effectiveVideoClips().map { c ->
+                    if (c.id == clipId && c.smoothSlowMo && kotlin.math.abs(c.speed - result.bakedSpeed) <= 0.02f) {
+                        c.copy(slowMoBakedPath = result.outputPath, slowMoBakedSpeed = result.bakedSpeed)
+                    } else c
+                }
+                val synced = latest.copy(
+                    editState = latest.editState.copy(videoClips = nextClips),
+                    updatedAt = System.currentTimeMillis()
+                )
+                _activeProject.value = synced
+                scheduleDebouncedDraftSave(synced)
+                _effectsApplyState.value = MakeEffectsUiState()
+                showBanner("Smooth Slow-Mo baked (${String.format("%.2fx", result.bakedSpeed)})")
+            } else {
+                _effectsApplyState.value = MakeEffectsUiState()
+                showBanner("Smooth Slow-Mo fallback active")
+            }
+        }
+    }
+
+    /**
+     * Build 29: 10s-Chunked Background Cutout (Main Video & PiP).
+     * Applies every 10s chunk immediately (10s -> 20s -> 30s -> 100%) while running in viewModelScope
+     * and displaying live percentage in the Undo/Redo transport pill.
+     */
+    fun startChunkedCutout(clipIndex: Int, mode: String, pipClipId: String? = null) {
+        val proj = _activeProject.value ?: return
+        cutoutJob?.cancel()
+
+        if (pipClipId != null) {
+            val pip = proj.editState.pipClips.firstOrNull { it.id == pipClipId } ?: return
+            val oldSnap = proj.editState
+            _undoStack.value = (_undoStack.value + oldSnap).takeLast(40)
+            _redoStack.value = emptyList()
+            cutoutJob = viewModelScope.launch {
+                _effectsApplyState.value = MakeEffectsUiState(
+                    stage = EffectsApplyStage.LOADING,
+                    progress = 0.03f,
+                    statusLine = "PIP Cutout"
+                )
+                val synthClip = VideoClipItem(
+                    id = pip.id,
+                    uriString = pip.uriString,
+                    label = pip.label,
+                    isPhoto = pip.isPhoto,
+                    durationMs = pip.sourceDurationMs.coerceAtLeast(pip.durationMs),
+                    speed = pip.speed
+                )
+                val finalPath = SubjectCutoutEngine.extractCleanCutoutChunked(
+                    context = appContext,
+                    clip = synthClip,
+                    startMs = pip.trimStartMs,
+                    durationMs = pip.durationMs.coerceAtLeast(300L),
+                    mode = mode,
+                    cacheTag = "pip_${pip.id}_${System.currentTimeMillis()}",
+                    maxDim = if (pip.isPhoto) 1600 else 720,
+                    onProgress = { pct, _, _ ->
+                        _effectsApplyState.value = MakeEffectsUiState(
+                            stage = EffectsApplyStage.LOADING,
+                            progress = pct.coerceIn(0.03f, 0.99f),
+                            statusLine = "PIP Cutout"
+                        )
+                    },
+                    onChunkReady = { seqPath, coveredMs, isFinal ->
+                        val latest = _activeProject.value ?: return@extractCleanCutoutChunked
+                        val nextSnap = latest.editState.copy(
+                            pipClips = latest.editState.pipClips.map { pc ->
+                                if (pc.id == pipClipId) pc.copy(cutoutPath = seqPath) else pc
+                            }
+                        )
+                        val updated = latest.copy(editState = nextSnap, updatedAt = System.currentTimeMillis())
+                        _activeProject.value = updated
+                        if (isFinal) scheduleDebouncedDraftSave(updated)
+                        else showBanner("PIP Cutout ready up to ${(coveredMs / 1000L).coerceAtLeast(1L)}s")
+                    }
+                )
+                _effectsApplyState.value = MakeEffectsUiState()
+                showBanner(if (finalPath != null) "PIP Cutout complete (100%)" else "Could not detect PIP subject")
+            }
+            return
+        }
+
+        val clips = proj.effectiveVideoClips()
+        val safeIdx = clipIndex.coerceIn(0, (clips.size - 1).coerceAtLeast(0))
+        val targetClip = clips.getOrNull(safeIdx) ?: return
+        var clipStartGlobalMs = 0L
+        for (i in 0 until safeIdx) clipStartGlobalMs += clips[i].visibleDurationMs()
+        val clipVisDur = targetClip.visibleDurationMs().coerceAtLeast(300L)
+        val clipTrimStartMs = if (targetClip.hasValidSlowMoBake()) 0L
+            else (targetClip.trimStartRatio * targetClip.durationMs).toLong().coerceAtLeast(0L)
+        val styleToken = if (mode == "person") "clean_person" else "clean_background"
+        val cutId = "cut_${UUID.randomUUID().toString().take(8)}"
+
+        val oldSnap = proj.editState
+        _undoStack.value = (_undoStack.value + oldSnap).takeLast(40)
+        _redoStack.value = emptyList()
+
+        cutoutJob = viewModelScope.launch {
+            _effectsApplyState.value = MakeEffectsUiState(
+                stage = EffectsApplyStage.LOADING,
+                progress = 0.03f,
+                statusLine = "Cutout"
+            )
+            val finalPath = SubjectCutoutEngine.extractCleanCutoutChunked(
+                context = appContext,
+                clip = targetClip,
+                startMs = clipTrimStartMs,
+                durationMs = clipVisDur,
+                mode = mode,
+                cacheTag = "${proj.id}_${targetClip.id}_${System.currentTimeMillis()}",
+                maxDim = if (targetClip.isPhoto) 2048 else 720,
+                onProgress = { pct, _, _ ->
+                    _effectsApplyState.value = MakeEffectsUiState(
+                        stage = EffectsApplyStage.LOADING,
+                        progress = pct.coerceIn(0.03f, 0.99f),
+                        statusLine = "Cutout"
+                    )
+                },
+                onChunkReady = { seqPath, coveredMs, isFinal ->
+                    val latest = _activeProject.value ?: return@extractCleanCutoutChunked
+                    val snap = latest.editState
+                    val plan = snap.activeEffectsPlan ?: CompiledEffectsPlan(schemaVersion = 4, name = "Manual Edit")
+                    val cut = EffectsCutoutRevealItem(
+                        id = cutId,
+                        startMs = clipStartGlobalMs,
+                        durationMs = if (isFinal) clipVisDur else coveredMs.coerceIn(300L, clipVisDur),
+                        frameMs = clipTrimStartMs,
+                        clipIndex = safeIdx,
+                        silhouetteDurationMs = 0L,
+                        revealStyle = styleToken,
+                        startScale = 1.0f,
+                        endScale = 1.0f,
+                        offsetX = 0f,
+                        offsetY = 0f,
+                        bgBlur = 0f,
+                        glowColorHex = 0x00000000,
+                        cachedCutoutPath = seqPath
+                    )
+                    val nonClean = plan.cutoutReveals.filterNot {
+                        (it.revealStyle == "clean_person" || it.revealStyle == "clean_background") &&
+                            it.clipIndex == safeIdx
+                    }
+                    val nextSnap = snap.copy(activeEffectsPlan = plan.copy(cutoutReveals = nonClean + cut))
+                    val updated = latest.copy(editState = nextSnap, updatedAt = System.currentTimeMillis())
+                    _activeProject.value = updated
+                    if (isFinal) {
+                        scheduleDebouncedDraftSave(updated)
+                    } else {
+                        showBanner("Cutout #${safeIdx + 1} ready: ${(coveredMs / 1000L).coerceAtLeast(1L)}s / ${(clipVisDur / 1000L).coerceAtLeast(1L)}s")
+                    }
+                }
+            )
+            _effectsApplyState.value = MakeEffectsUiState()
+            showBanner(if (finalPath != null) "Cutout applied to Clip #${safeIdx + 1} (100%)" else "Could not detect subject clearly")
+        }
     }
 
     fun startNewProjectWithMedia(items: List<DeviceMediaItem>) {

@@ -1,5 +1,7 @@
 package com.neurasamu.build.neura_dub.ui.components
 
+import androidx.compose.ui.draw.alpha
+
 import android.graphics.ColorMatrix
 import com.neurasamu.build.neura_dub.media.VideoAdjustEngine
 import com.neurasamu.build.neura_dub.media.VideoStabilizerEngine
@@ -342,10 +344,14 @@ fun resolveGlobalTimeMsToClip(
         val effDur = c.visibleDurationMs()
         if (globalTimeMs < accMs + effDur || idx == safeClips.lastIndex) {
             val offsetInClip = (globalTimeMs - accMs).coerceIn(0L, effDur)
-            val sourceOffset = (offsetInClip * c.speed.coerceIn(0.1f, 4.0f)).toLong()
-            val localMs = ((c.trimStartRatio * c.durationMs).toLong() + sourceOffset)
-                .toInt()
-                .coerceAtLeast(0)
+            val localMs = if (c.hasValidSlowMoBake()) {
+                offsetInClip.toInt().coerceAtLeast(0)
+            } else {
+                val sourceOffset = (offsetInClip * c.speed.coerceIn(0.1f, 4.0f)).toLong()
+                ((c.trimStartRatio * c.durationMs).toLong() + sourceOffset)
+                    .toInt()
+                    .coerceAtLeast(0)
+            }
             return Triple(idx, c, localMs)
         }
         accMs += effDur
@@ -400,9 +406,12 @@ fun StudioVideoSurfacePlayer(
     for (i in 0 until safeIndex) {
         clipStartGlobalMs += clips[i].visibleDurationMs()
     }
-    val trimStartMs = (activeClip.trimStartRatio * activeClip.durationMs).toInt().coerceAtLeast(0)
-    val trimEndMs = (activeClip.trimEndRatio * activeClip.durationMs).toInt().coerceAtLeast(trimStartMs + 100)
-    val clipSpeed = (activeClip.speed * editState.playbackSpeed).coerceIn(0.1f, 4.0f)
+    val isUsingBakedSlowMo = activeClip.hasValidSlowMoBake()
+    val trimStartMs = if (isUsingBakedSlowMo) 0 else (activeClip.trimStartRatio * activeClip.durationMs).toInt().coerceAtLeast(0)
+    val trimEndMs = if (isUsingBakedSlowMo) activeClip.visibleDurationMs().toInt().coerceAtLeast(100)
+        else (activeClip.trimEndRatio * activeClip.durationMs).toInt().coerceAtLeast(trimStartMs + 100)
+    val clipSpeed = if (isUsingBakedSlowMo) editState.playbackSpeed.coerceIn(0.1f, 4.0f)
+        else (activeClip.speed * editState.playbackSpeed).coerceIn(0.1f, 4.0f)
 
     var mediaPlayer by remember(activeSource) { mutableStateOf<MediaPlayer?>(null) }
     var isPrepared by remember(activeSource, activeClip.isPhoto) { mutableStateOf(activeClip.isPhoto) }
@@ -553,7 +562,9 @@ fun StudioVideoSurfacePlayer(
                     val vH = if (isSwappedRotation) activeClip.height else rawH
                     nativeVideoWidth = vW
                     nativeVideoHeight = vH
-                    latestOnMeta(activeClip.id, realDur.toLong(), vW, vH)
+                    if (!isUsingBakedSlowMo) {
+                        latestOnMeta(activeClip.id, realDur.toLong(), vW, vH)
+                    }
 
                     preparedMp.setVolume(0f, 0f)
                     playbackController.attach(preparedMp, isReady = true)
@@ -657,11 +668,13 @@ fun StudioVideoSurfacePlayer(
                     }
                 }
                 val initSpd = latestClipSpeed.coerceIn(0.1f, 4.0f)
-                if (initSpd >= 0.5f && abs(initSpd - 1.0f) > 0.02f) {
+                if (initSpd >= 0.5f) {
                     try {
                         val p = mp.playbackParams
-                        p.speed = initSpd
-                        mp.playbackParams = p
+                        if (abs(p.speed - initSpd) > 0.01f) {
+                            p.speed = initSpd
+                            mp.playbackParams = p
+                        }
                     } catch (_: Exception) {}
                 }
                 if (initSpd >= 0.5f) {
@@ -1181,14 +1194,7 @@ fun StudioVideoSurfacePlayer(
             } else null
         } else null
 
-        if (activeCutoutBmp != null) {
-            Image(
-                bitmap = activeCutoutBmp.asImageBitmap(),
-                contentDescription = "Subject Cutout",
-                contentScale = ContentScale.FillBounds,
-                modifier = stageModifier
-            )
-        } else if (isPhotoClip) {
+        if (isPhotoClip) {
             val rawPhotoBmp = photoBitmap
             val bmp = if (rawPhotoBmp != null && activeClip.chromaKeyEnabled && !bypassColorAdjust && !isCropToolActive && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
                 remember(rawPhotoBmp, activeClip.chromaKeyColorHex, activeClip.chromaKeyStrength, activeClip.chromaKeyFeather, activeClip.chromaKeyShadow, activeClip.chromaKeySpill) {
@@ -1219,7 +1225,7 @@ fun StudioVideoSurfacePlayer(
             val liveAdjForView = remember(editState, bypassColorAdjust) { VideoAdjustEngine.resolve(editState) }
             val viewAdjustTrigger = liveAdjForView.hashCode() * 31 + (if (bypassColorAdjust) 1 else 0)
             AndroidView(
-                modifier = stageModifier,
+                modifier = if (activeCutoutBmp != null) stageModifier.alpha(0f) else stageModifier,
                 factory = { ctx ->
                     TextureView(ctx).apply {
                         isOpaque = false
@@ -1271,6 +1277,14 @@ fun StudioVideoSurfacePlayer(
                         tv.invalidate()
                     }
                 }
+            )
+        }
+        if (activeCutoutBmp != null) {
+            Image(
+                bitmap = activeCutoutBmp.asImageBitmap(),
+                contentDescription = "Subject Cutout",
+                contentScale = ContentScale.FillBounds,
+                modifier = stageModifier
             )
         }
         if (!bypassColorAdjust && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {

@@ -96,6 +96,7 @@ class MasterAudioMixerEngine(private val context: Context) {
         snapshotRef.set(state)
 
         val built = mutableListOf<PreparedAudioSegment>()
+        val activeRamps = state.activeEffectsPlan?.speedRamps.orEmpty()
         var videoCursorMs = 0L
         for (vClip in project.effectiveVideoClips()) {
             val visDurMs = vClip.visibleDurationMs()
@@ -103,7 +104,9 @@ class MasterAudioMixerEngine(private val context: Context) {
                 val buf = StudioDspEngine.getOrRenderVideoClipAudio48kStereo(
                     context = context,
                     clip = vClip,
-                    globalSpeed = state.playbackSpeed
+                    globalSpeed = state.playbackSpeed,
+                    speedRamps = activeRamps,
+                    clipStartGlobalMs = videoCursorMs
                 )
                 if (buf != null && buf.isNotEmpty()) {
                     val startFrame = ((videoCursorMs / 1000.0) * SAMPLE_RATE).toLong().coerceAtLeast(0L)

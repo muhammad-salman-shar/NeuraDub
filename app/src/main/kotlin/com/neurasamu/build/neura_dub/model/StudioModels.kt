@@ -67,6 +67,8 @@ data class VideoClipItem(
     val sourceMaxRatio: Float = 1f,
     val speed: Float = 1.0f,
     val smoothSlowMo: Boolean = false,
+    val slowMoBakedPath: String? = null,
+    val slowMoBakedSpeed: Float = 1.0f,
     val isReversed: Boolean = false,
     val reversedFilePath: String? = null,
     val preReverseTrimStart: Float = 0f,
@@ -119,7 +121,15 @@ data class VideoClipItem(
         return ((durationMs.toDouble() * span.toDouble()) / spd.toDouble()).roundToLong().coerceAtLeast(80L)
     }
 
+    fun hasValidSlowMoBake(): Boolean {
+        if (isPhoto || !smoothSlowMo || speed >= 0.98f) return false
+        val path = slowMoBakedPath ?: return false
+        if (kotlin.math.abs(slowMoBakedSpeed - speed) > 0.02f) return false
+        return path.isNotBlank() && java.io.File(path).exists()
+    }
+
     fun playbackSourceString(): String? {
+        if (hasValidSlowMoBake()) return slowMoBakedPath
         if (isReversed && !reversedFilePath.isNullOrBlank()) return reversedFilePath
         return proxyFilePath?.takeIf { it.isNotBlank() && java.io.File(it).exists() } ?: uriString
     }

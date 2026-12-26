@@ -856,8 +856,8 @@ fun EditorScreen(
             effectsApplyState.stage == EffectsApplyStage.LOADING ||
             effectsApplyState.stage == EffectsApplyStage.APPLYING
         val bgTaskLabel = when {
-            activeTaskRunning -> effectsApplyState.statusLine.ifBlank { "Processing" }
-            isDspCacheRendering -> "Syncing Speed & Audio"
+            activeTaskRunning -> effectsApplyState.statusLine.ifBlank { "Working" }
+            isDspCacheRendering -> "Speed Sync"
             else -> null
         }
         val bgTaskPct = when {
@@ -1165,11 +1165,17 @@ fun EditorScreen(
             } else if (isCutoutToolMode) {
                 val liveCutMs by currentTimeMsState.collectAsState()
                 val pipCutId = activePipSubToolId
+                val bgCutoutRunning = activeTaskRunning && effectsApplyState.statusLine.contains("Cutout", ignoreCase = true)
                 ManualCutoutSheet(
                     project = project,
                     currentTimeMs = liveCutMs,
                     onUpdateEdit = onUpdateEdit,
                     selectedPipClipId = pipCutId,
+                    externalCutoutRunning = bgCutoutRunning,
+                    externalCutoutPercent = (effectsApplyState.progress * 100f).toInt().coerceIn(0, 100),
+                    onStartBackgroundCutout = { cIdx, mode, pid ->
+                        onStartChunkedCutout(cIdx, mode, pid)
+                    },
                     onOpenBackgroundTool = {
                         isMainChromaReticleActive = false
                         isPipChromaReticleActive = false
@@ -3238,11 +3244,13 @@ private fun InShotTransportBar(
                         color = StudioCyan,
                         strokeWidth = 1.8.dp
                     )
+                    val shortTag = backgroundTaskLabel.substringBefore("(").trim().take(10)
                     Text(
-                        text = if (backgroundTaskPercent != null) "${backgroundTaskPercent}%" else "Sync",
+                        text = if (backgroundTaskPercent != null) "$shortTag ${backgroundTaskPercent}%" else shortTag.ifBlank { "Sync" },
                         color = Color.White,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
                     )
                     if (canCancelBackgroundTask) {
                         Box(
