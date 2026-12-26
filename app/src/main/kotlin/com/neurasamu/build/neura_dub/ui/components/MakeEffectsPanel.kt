@@ -494,6 +494,57 @@ fun MakeEffectsBottomSheetContent(
                     )
                 }
             }
+            val refClonerCopied = copiedPromptId == "reference_cloner"
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(if (refClonerCopied) StudioGreen.copy(alpha = 0.22f) else StudioViolet.copy(alpha = 0.22f))
+                    .border(1.dp, if (refClonerCopied) StudioGreen else StudioViolet.copy(alpha = 0.85f), RoundedCornerShape(9.dp))
+                    .clickable {
+                        val refPrompt = MakeEffectsPrompts.buildReferenceClonerPrompt(
+                            videoDurationMs = videoDurationMs,
+                            videoWidth = videoWidth,
+                            videoHeight = videoHeight,
+                            clipCount = clipCount,
+                            clipSummary = clipSummary,
+                            beatSummary = beatSummary,
+                            canvasSummary = canvasSummary,
+                            audioSummary = audioSummary,
+                            safeZoneSummary = safeZoneSummary
+                        )
+                        clipboard.setText(AnnotatedString(refPrompt))
+                        copiedPromptId = "reference_cloner"
+                    }
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = StudioIcons.SparklesMagic,
+                        contentDescription = "Reference Cloner",
+                        tint = if (refClonerCopied) StudioGreen else Color(0xFFE0C3FC),
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = if (refClonerCopied) "Reference Cloner Copied!" else "Reference Cloner (Full App Control)",
+                        color = if (refClonerCopied) StudioGreen else Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1
+                    )
+                }
+                Text(
+                    text = if (refClonerCopied) "COPIED" else "COPY",
+                    color = if (refClonerCopied) StudioGreen else StudioCyan,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)

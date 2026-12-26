@@ -752,6 +752,17 @@ class StudioViewModel @Inject constructor(
             MotionTrackingEngine.computeAutoReframeForTimeline(appContext, nextSnap.videoClips, ratio, reframeOp.reframeSmooth)
                 ?.let { nextSnap = MotionTrackingEngine.applyAutoReframeToEditSnapshot(nextSnap, it) }
         }
+        if (spec.timelineOps.any { it.op == "set_clip_stabilize" } && nextSnap.videoClips.isNotEmpty()) {
+            val stabClips = nextSnap.videoClips.toMutableList()
+            for (i in stabClips.indices) {
+                val c = stabClips[i]
+                if (!c.isPhoto && c.stabilizeLevel != "off" && !VideoStabilizerEngine.isCurrentVersionTrack(c.stabilizeTrackPath)) {
+                    val trackPath = VideoStabilizerEngine.analyzeClipTrajectory(appContext, c) {}
+                    if (trackPath != null) stabClips[i] = c.copy(stabilizeTrackPath = trackPath)
+                }
+            }
+            nextSnap = nextSnap.copy(videoClips = stabClips)
+        }
 
         _undoStack.value = (_undoStack.value + oldSnap).takeLast(40)
         _redoStack.value = emptyList()
@@ -4061,6 +4072,24 @@ class StudioViewModel @Inject constructor(
                     }
                 }
                 finalSnapAfterReverse = finalSnapAfterReverse.copy(videoClips = mutableClips)
+            }
+
+            // Auto-analyze 2-pass video stabilization for clips updated via set_clip_stabilize
+            if (spec.timelineOps.any { it.op == "set_clip_stabilize" } && finalSnapAfterReverse.videoClips.isNotEmpty()) {
+                val stabClips = finalSnapAfterReverse.videoClips.toMutableList()
+                for (i in stabClips.indices) {
+                    val c = stabClips[i]
+                    if (!c.isPhoto && c.stabilizeLevel != "off" && !VideoStabilizerEngine.isCurrentVersionTrack(c.stabilizeTrackPath)) {
+                        _effectsApplyState.value = MakeEffectsUiState(
+                            stage = EffectsApplyStage.LOADING,
+                            progress = 0.92f,
+                            statusLine = "AI Stabilizing Clip #${i + 1} (${c.stabilizeLevel})..."
+                        )
+                        val trackPath = VideoStabilizerEngine.analyzeClipTrajectory(appContext, c) {}
+                        if (trackPath != null) stabClips[i] = c.copy(stabilizeTrackPath = trackPath)
+                    }
+                }
+                finalSnapAfterReverse = finalSnapAfterReverse.copy(videoClips = stabClips)
             }
 
             // Build 18: Execute AI JSON Auto-Reframe & Motion Track timeline_ops

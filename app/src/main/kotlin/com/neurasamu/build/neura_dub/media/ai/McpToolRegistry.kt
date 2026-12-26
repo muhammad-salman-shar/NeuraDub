@@ -76,7 +76,7 @@ object McpToolRegistry {
                 McpToolParamSpec(
                     name = "scope",
                     type = "string",
-                    description = "Inspection scope: 'all', 'timeline', 'camera', 'effects', 'audio', 'text', 'pip', 'storage', or 'tools'. Defaults to 'all'.",
+                    description = "Inspection scope: 'all', 'timeline', 'canvas', 'camera', 'crop', 'animation', 'effects', 'mask', 'cutout', 'background', 'filter', 'audio', 'text', 'pip', 'storage', or 'tools'. Defaults to 'all'.",
                     required = false
                 )
             )
@@ -101,7 +101,7 @@ object McpToolRegistry {
         ),
         McpToolSpec(
             name = TOOL_APPLY_EDIT_PATCH,
-            description = "Execute a real NeuraDub v4 JSON edit patch on the live timeline (timeline_ops, canvas_ops, camera_keyframes, visual_effects, adjustment_layers, overlay_layers, kinetic_texts, audio_ops, storage:// clips/PiP/bg, auto_reframe, motion_track). Automatically saves an Undo checkpoint.",
+            description = "Execute a real NeuraDub v4 JSON edit patch on the live timeline (timeline_ops, canvas_ops, crop, camera_keyframes, pip_ops, visual_effects, adjustment_layers, overlay_layers, kinetic_texts, audio_ops, storage:// clips/PiP/bg, auto_reframe, motion_track). Automatically saves an Undo checkpoint.",
             params = listOf(
                 McpToolParamSpec(
                     name = "patch_json",

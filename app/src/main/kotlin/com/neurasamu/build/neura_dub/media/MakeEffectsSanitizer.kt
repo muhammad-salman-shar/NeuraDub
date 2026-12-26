@@ -63,7 +63,7 @@ object MakeEffectsSanitizer {
     private val VALID_VISUAL_TYPES = setOf(
         "shake", "rotational_shake", "flash", "strobe", "motion_blur",
         "radial_blur", "rgb_split", "chromatic_aberration", "glitch",
-        "bloom", "glow", "lens_flare", "vhs", "scanlines", "ripple",
+        "smooth_bloom", "bloom", "glow", "lens_flare", "vhs", "scanlines", "ripple",
         "embers", "dust", "rain", "snow", "particles",
         "defocus", "blur_in", "blur_out", "invert_flash", "solarize",
         "ghost_echo", "stretch_reveal", "crt_bars", "toon_shade", "cartoon",
@@ -84,7 +84,16 @@ object MakeEffectsSanitizer {
         "add_blank_clip", "screenshot_at_ms",
         "auto_reframe", "motion_track",
         "add_clip_from_storage", "add_pip_from_storage", "set_canvas_bg_from_storage",
-        "apply_canvas_to_all", "reset_canvas_framing"
+        "apply_canvas_to_all", "reset_canvas_framing",
+        "reset_clip_camera", "clear_camera_keyframes",
+        "set_crop", "reset_crop",
+        "clear_combo_animations", "clear_visual_effects", "clear_overlay_layers", "clear_subject_fx",
+        "clear_masks", "reset_mask",
+        "reset_clip_chroma_key", "clear_cutouts",
+        "set_background", "reset_background",
+        "reset_filter", "clear_adjustment_layers",
+        "clear_texts", "clear_speed_ramps", "set_clip_stabilize",
+        "split_pip", "copy_pip", "duplicate_pip", "delete_pip"
     )
 
     private val VALID_AUDIO_OPS = setOf(
@@ -251,19 +260,27 @@ object MakeEffectsSanitizer {
         //     zoom_slider [-50..100], edge-align arrows, mirror_edges ON/OFF, BG color/gradient/blur/image, watermark, crop)
         val canvasObj = root.objAny("canvas_ops", "canvasOps", "canvas")
         val rootWatermarkObj = root.objAny("watermark")
+        val rootCropObj = root.objAny("crop", "crop_ops", "cropOps", "crop_box", "cropBox")
+        val rootBgObj = root.objAny("background", "bg", "add_bg", "canvas_bg", "background_ops")
         val parsedMotionTile = root.boolAny("motion_tile", "motionTile", "mirror_edges", "mirrorEdges")
             ?: canvasObj?.boolAny("motion_tile", "motionTile", "mirror_edges", "mirrorEdges")
         val hasMotionTile = parsedMotionTile != null
         val motionTile = parsedMotionTile ?: false
         val motionTileMirror = (root.boolAny("motion_tile_mirror", "motionTileMirror")
             ?: canvasObj?.boolAny("motion_tile_mirror", "motionTileMirror")) ?: true
-        val autoMotionBlur = (root.boolAny("auto_motion_blur", "autoMotionBlur", "velocity_motion_blur")
-            ?: canvasObj?.boolAny("auto_motion_blur", "autoMotionBlur", "velocity_motion_blur")) ?: false
-        val shutterAngle = (root.floatAny("shutter_angle", "shutterAngle")
-            ?: canvasObj?.floatAny("shutter_angle", "shutterAngle") ?: 180f).coerceIn(15f, 360f)
-        val defaultPerspectiveFov = (root.floatAny("perspective_fov", "perspectiveFov", "fov")
-            ?: canvasObj?.floatAny("perspective_fov", "perspectiveFov", "fov") ?: 45f).coerceIn(20f, 110f)
-        val canvasOps = if (canvasObj != null || rootWatermarkObj != null || hasMotionTile) {
+        val parsedAutoBlur = root.boolAny("auto_motion_blur", "autoMotionBlur", "velocity_motion_blur")
+            ?: canvasObj?.boolAny("auto_motion_blur", "autoMotionBlur", "velocity_motion_blur")
+        val hasAutoMotionBlur = parsedAutoBlur != null
+        val autoMotionBlur = parsedAutoBlur ?: false
+        val parsedShutter = root.floatAny("shutter_angle", "shutterAngle")
+            ?: canvasObj?.floatAny("shutter_angle", "shutterAngle")
+        val hasShutterAngle = parsedShutter != null
+        val shutterAngle = (parsedShutter ?: 180f).coerceIn(15f, 360f)
+        val parsedFov = root.floatAny("perspective_fov", "perspectiveFov", "fov")
+            ?: canvasObj?.floatAny("perspective_fov", "perspectiveFov", "fov")
+        val hasPerspectiveFov = parsedFov != null
+        val defaultPerspectiveFov = (parsedFov ?: 45f).coerceIn(20f, 110f)
+        val canvasOps = if (canvasObj != null || rootWatermarkObj != null || rootCropObj != null || rootBgObj != null || hasMotionTile) {
             val co = canvasObj ?: JsonObject(emptyMap())
             val rawPreset = normalizeToken(co.strAny("preset_id", "presetId", "canvas_preset_id", "canvasPresetId") ?: "")
             val normPreset = when (rawPreset) {
@@ -297,19 +314,35 @@ object MakeEffectsSanitizer {
                 "1_2" -> "1:2"
                 else -> if (rawAr in VALID_CANVAS_RATIOS) rawAr else ""
             }
-            val rawBg = normalizeToken(co.strAny("background_fill", "bg_mode", "bgMode", "background", "bg_fill") ?: "")
+            val bgSub = co.objAny("background", "bg") ?: rootBgObj
+            val rawBg = normalizeToken(
+                co.strAny("background_fill", "bg_mode", "bgMode", "background", "bg_fill")
+                    ?: bgSub?.strAny("mode", "bg_mode", "type", "fill")
+                    ?: ""
+            )
             val normBg = when (rawBg) {
                 "solid", "color", "solid_color", "green_screen", "chroma" -> "solid_color"
                 "gradient", "grad", "linear_gradient" -> "gradient"
                 "image", "photo", "picture" -> "image"
                 "blur", "blurred", "blur_bg" -> "blur"
-                "black", "none", "default" -> "black"
+                "black", "none", "default", "clear" -> "black"
                 else -> if (rawBg in VALID_CANVAS_BG_MODES) rawBg else ""
             }
-            val parsedBgHex = parseColorHex(co.strAny("bg_color", "background_color", "bgColor", "color", "hex"))
-            val parsedBgGradEnd = parseColorHex(co.strAny("bg_gradient_end", "gradient_end", "bgGradientEnd", "bg_color_end"))
-            val parsedBgImg = (co.strAny("bg_image_uri", "bgImageUri", "bg_storage_uri", "background_image") ?: "").trim()
-            val clearBg = co.boolAny("clear_bg", "clearBg", "reset_bg") == true
+            val parsedBgHex = parseColorHex(
+                co.strAny("bg_color", "background_color", "bgColor", "color", "hex")
+                    ?: bgSub?.strAny("color", "bg_color", "start_color", "hex")
+            )
+            val parsedBgGradEnd = parseColorHex(
+                co.strAny("bg_gradient_end", "gradient_end", "bgGradientEnd", "bg_color_end")
+                    ?: bgSub?.strAny("gradient_end", "end_color", "bg_gradient_end", "color_end")
+            )
+            val parsedBgImg = (
+                co.strAny("bg_image_uri", "bgImageUri", "bg_storage_uri", "background_image")
+                    ?: bgSub?.strAny("image_uri", "bg_image_uri", "storage_uri", "uri", "image")
+                    ?: ""
+            ).trim()
+            val clearBg = (co.boolAny("clear_bg", "clearBg", "reset_bg") == true) ||
+                (bgSub?.boolAny("clear", "reset", "clear_bg") == true)
             val effectiveBgMode = when {
                 clearBg -> "black"
                 normBg.isNotEmpty() -> normBg
@@ -345,13 +378,29 @@ object MakeEffectsSanitizer {
             val parsedClipIdx = co.intAny("clip_index", "clipIndex") ?: -1
             val effectiveClipIdx = if (applyAll) -1 else parsedClipIdx
 
-            val cropObj = co.objAny("crop", "crop_box", "cropBox")
+            val cropObj = co.objAny("crop", "crop_box", "cropBox") ?: rootCropObj
             val cLeft = (cropObj?.floatAny("left", "x1") ?: co.floatAny("crop_left", "cropLeft"))?.coerceIn(0f, 0.92f)
             val cTop = (cropObj?.floatAny("top", "y1") ?: co.floatAny("crop_top", "cropTop"))?.coerceIn(0f, 0.92f)
             val cRight = (cropObj?.floatAny("right", "x2") ?: co.floatAny("crop_right", "cropRight"))?.coerceIn(0.08f, 1f)
             val cBottom = (cropObj?.floatAny("bottom", "y2") ?: co.floatAny("crop_bottom", "cropBottom"))?.coerceIn(0.08f, 1f)
-            val hasCrop = (cLeft != null || cTop != null || cRight != null || cBottom != null)
-            val cropPreset = normalizeToken(cropObj?.strAny("preset", "aspect_preset") ?: co.strAny("crop_preset", "cropAspectPreset") ?: "free")
+            val hasCropExplicitBounds = (cLeft != null || cTop != null || cRight != null || cBottom != null)
+            val rawCropPreset = cropObj?.strAny("preset", "aspect_preset", "aspect_ratio", "ratio")
+                ?: co.strAny("crop_preset", "cropAspectPreset")
+            val normCropPreset = if (!rawCropPreset.isNullOrBlank()) normalizeCropPreset(rawCropPreset) else ""
+            val hasCropPreset = normCropPreset.isNotEmpty()
+            val resetCrop = (cropObj?.boolAny("reset", "reset_crop", "clear") == true) ||
+                (co.boolAny("reset_crop", "resetCrop") == true)
+            val hasCrop = hasCropExplicitBounds || hasCropPreset || resetCrop
+            val cropPreset = normCropPreset.ifBlank { "free" }
+            val cropRot90Steps = (cropObj?.intAny("rotate_steps", "rotate90_steps")
+                ?: if (cropObj?.boolAny("rotate_90", "rotate90") == true || co.boolAny("rotate_90", "rotate90") == true) 1 else 0)
+                .coerceIn(0, 3)
+            val cropExplicitRot = cropObj?.intAny("rotation_deg", "rotation", "rotate")
+            val finalParsedRot = parsedRot ?: cropExplicitRot
+            val cropExplicitFlip = cropObj?.boolAny("flip_horizontal", "flip_h", "flipHorizontal", "flip", "mirror")
+            val finalParsedFlip = parsedFlip ?: cropExplicitFlip
+            val toggleFlipH = (cropObj?.boolAny("toggle_flip", "toggle_flip_horizontal", "toggleFlip") == true) ||
+                (co.boolAny("toggle_flip", "toggle_flip_horizontal", "toggleFlip") == true)
 
             val wmObj = co.objAny("watermark") ?: rootWatermarkObj
             val wmEnabled = wmObj?.boolAny("enabled", "visible", "show") ?: co.boolAny("watermark_enabled", "watermarkEnabled")
@@ -363,9 +412,10 @@ object MakeEffectsSanitizer {
             val isEnabled = normPreset.isNotEmpty() || normAr.isNotEmpty() || effectiveBgMode.isNotEmpty() ||
                 parsedBgHex != null || parsedBgGradEnd != null || parsedBgImg.isNotEmpty() || clearBg ||
                 normFit.isNotEmpty() || toggleFitFill || normAlign.isNotEmpty() || resetFraming ||
-                parsedMirror != null || parsedRot != null || parsedZoom != null ||
-                parsedPanX != null || parsedPanY != null || parsedFlip != null || parsedFlipV != null ||
-                hasCrop || wmEnabled != null || wmX != null || wmY != null || wmScale != null || wmOpacity != null
+                parsedMirror != null || finalParsedRot != null || parsedZoom != null ||
+                parsedPanX != null || parsedPanY != null || finalParsedFlip != null || parsedFlipV != null ||
+                hasCrop || cropRot90Steps > 0 || toggleFlipH ||
+                wmEnabled != null || wmX != null || wmY != null || wmScale != null || wmOpacity != null
 
             EffectsCanvasOps(
                 enabled = isEnabled,
@@ -384,26 +434,31 @@ object MakeEffectsSanitizer {
                 resetFraming = resetFraming,
                 hasMirrorEdges = parsedMirror != null,
                 mirrorEdges = parsedMirror ?: false,
-                hasRotation = parsedRot != null,
-                rotationDeg = if (parsedRot != null) ((parsedRot % 360) + 360) % 360 else 0,
+                hasRotation = finalParsedRot != null,
+                rotationDeg = if (finalParsedRot != null) ((finalParsedRot % 360) + 360) % 360 else 0,
                 hasZoom = parsedZoom != null,
                 zoom = parsedZoom ?: 1.0f,
                 hasPanX = parsedPanX != null,
                 panX = parsedPanX ?: 0f,
                 hasPanY = parsedPanY != null,
                 panY = parsedPanY ?: 0f,
-                hasFlipHorizontal = parsedFlip != null,
-                flipHorizontal = parsedFlip ?: false,
+                hasFlipHorizontal = finalParsedFlip != null,
+                flipHorizontal = finalParsedFlip ?: false,
                 hasFlipVertical = parsedFlipV != null,
                 flipVertical = parsedFlipV ?: false,
                 hasBgGradientEnd = parsedBgGradEnd != null,
                 bgGradientEndHex = parsedBgGradEnd ?: 0xFF000000,
                 hasCrop = hasCrop,
+                hasCropExplicitBounds = hasCropExplicitBounds,
+                hasCropPreset = hasCropPreset,
+                resetCrop = resetCrop,
                 cropLeft = cLeft ?: 0f,
                 cropTop = cTop ?: 0f,
                 cropRight = (cRight ?: 1f).coerceAtLeast((cLeft ?: 0f) + 0.06f),
                 cropBottom = (cBottom ?: 1f).coerceAtLeast((cTop ?: 0f) + 0.06f),
                 cropAspectPreset = cropPreset.ifBlank { "free" },
+                cropRotate90Steps = cropRot90Steps,
+                toggleFlipHorizontal = toggleFlipH,
                 hasWatermarkEnabled = wmEnabled != null,
                 watermarkEnabled = wmEnabled ?: true,
                 hasWatermarkX = wmX != null,
@@ -483,11 +538,17 @@ object MakeEffectsSanitizer {
                 transitionMs = (o.longAny("transition_ms", "transitionMs", "duration_ms") ?: 350L).coerceIn(150L, 1200L),
                 volume = (o.floatAny("volume", "gain") ?: 1.0f).coerceIn(0f, 2.0f),
                 muted = o.boolAny("muted", "is_muted", "mute") ?: false,
+                hasChromaEnabled = o.boolAny("enabled", "chroma_enabled", "active") != null,
                 chromaEnabled = o.boolAny("enabled", "chroma_enabled", "active") ?: true,
+                hasChromaColor = o.strAny("color", "color_hex", "colorHex", "key_color") != null,
                 chromaColorHex = ckColorHex,
+                hasChromaStrength = o.floatAny("strength", "intensity", "similarity") != null,
                 chromaStrength = normCk01(o.floatAny("strength", "intensity", "similarity") ?: 0.36f).coerceIn(0.02f, 1f),
+                hasChromaFeather = o.floatAny("feather", "edge_feather", "smoothness") != null,
                 chromaFeather = normCk01(o.floatAny("feather", "edge_feather", "smoothness") ?: 0.22f),
+                hasChromaShadow = o.floatAny("shadow", "shadow_tolerance") != null,
                 chromaShadow = normCk01(o.floatAny("shadow", "shadow_tolerance") ?: 0.35f),
+                hasChromaSpill = o.floatAny("spill", "despill", "spill_suppression") != null,
                 chromaSpill = normCk01(o.floatAny("spill", "despill", "spill_suppression") ?: 0.55f),
                 hasCameraPanX = o.floatAny("pan_x", "panX", "x", "pos_x") != null,
                 cameraPanX = (o.floatAny("pan_x", "panX", "x", "pos_x") ?: 0f).coerceIn(-1.5f, 1.5f),
@@ -513,7 +574,34 @@ object MakeEffectsSanitizer {
                 pipY = (o.floatAny("y", "pos_y", "posY") ?: 0.5f).coerceIn(-0.5f, 1.5f),
                 pipWidth = (o.floatAny("width", "width_frac", "widthFrac", "size") ?: 0.44f).coerceIn(0.08f, 2.0f),
                 pipOpacity = (o.floatAny("opacity", "alpha") ?: 1.0f).coerceIn(0f, 1f),
-                pipBlendMode = GpuBlendModeEngine.normalize(o.strAny("blend_mode", "blendMode", "blend"), fallback = "normal")
+                pipBlendMode = GpuBlendModeEngine.normalize(o.strAny("blend_mode", "blendMode", "blend"), fallback = "normal"),
+                cropPreset = normalizeCropPreset(o.strAny("preset", "aspect_preset", "crop_preset", "aspect_ratio", "ratio") ?: ""),
+                hasCropBounds = (o.floatAny("left", "x1", "crop_left") != null || o.floatAny("top", "y1", "crop_top") != null ||
+                    o.floatAny("right", "x2", "crop_right") != null || o.floatAny("bottom", "y2", "crop_bottom") != null),
+                cropLeft = (o.floatAny("left", "x1", "crop_left") ?: 0f).coerceIn(0f, 0.92f),
+                cropTop = (o.floatAny("top", "y1", "crop_top") ?: 0f).coerceIn(0f, 0.92f),
+                cropRight = (o.floatAny("right", "x2", "crop_right") ?: 1f).coerceIn(0.08f, 1f),
+                cropBottom = (o.floatAny("bottom", "y2", "crop_bottom") ?: 1f).coerceIn(0.08f, 1f),
+                cropRotate90Steps = (o.intAny("rotate_steps", "rotate90_steps") ?: if (o.boolAny("rotate_90", "rotate90") == true) 1 else 0).coerceIn(0, 3),
+                toggleFlipHorizontal = o.boolAny("toggle_flip", "toggle_flip_horizontal", "toggleFlip") == true,
+                pipIndex = (o.intAny("pip_index", "pipIndex") ?: -1).coerceIn(-1, 32),
+                pipId = o.strAny("pip_id", "pipId")?.take(64).orEmpty(),
+                bgMode = normalizeToken(o.strAny("mode", "bg_mode", "bgMode") ?: ""),
+                hasBgColor = parseColorHex(o.strAny("color", "bg_color", "start_color", "hex")) != null,
+                bgColorHex = parseColorHex(o.strAny("color", "bg_color", "start_color", "hex")) ?: 0xFF000000L,
+                hasBgGradientEnd = parseColorHex(o.strAny("gradient_end", "bg_gradient_end", "end_color")) != null,
+                bgGradientEndHex = parseColorHex(o.strAny("gradient_end", "bg_gradient_end", "end_color")) ?: 0xFF000000L,
+                hasKeepPitch = o.boolAny("keep_pitch", "keepPitch", "preserve_pitch") != null,
+                keepPitch = o.boolAny("keep_pitch", "keepPitch", "preserve_pitch") ?: true,
+                hasSmoothSlowMo = o.boolAny("smooth_slow_mo", "smoothSlowMo", "optical_flow") != null,
+                smoothSlowMo = o.boolAny("smooth_slow_mo", "smoothSlowMo", "optical_flow") ?: false,
+                stabilizeLevel = when (normalizeToken(o.strAny("level", "stabilize_level", "strength", "mode") ?: "")) {
+                    "off", "none", "original", "disable", "disabled" -> "off"
+                    "low", "mild", "light", "minimal" -> "low"
+                    "standard", "medium", "normal", "balanced" -> "standard"
+                    "most_stable", "high", "max", "ultra", "cinematic", "strong" -> "most_stable"
+                    else -> if (resolvedOp == "set_clip_stabilize") "standard" else ""
+                }
             )
         }
 
@@ -600,7 +688,7 @@ object MakeEffectsSanitizer {
         root.arrAny("camera_keyframes", "keyframes", "cameraKeyframes")?.forEach { el ->
             val o = el as? JsonObject ?: return@forEach
             val tMs = o.longAny("time_ms", "timestamp_ms", "at_ms", "timeMs") ?: return@forEach
-            val scale = (o.floatAny("scale", "zoom") ?: 1.0f).coerceIn(0.5f, 2.6f)
+            val scale = (o.floatAny("scale", "zoom") ?: 1.0f).coerceIn(0.1f, 5.0f)
             val panX = (o.floatAny("pan_x", "x", "panX") ?: 0f).coerceIn(-1.6f, 1.6f)
             val panY = (o.floatAny("pan_y", "y", "panY") ?: 0f).coerceIn(-1.6f, 1.6f)
             val rot = (o.floatAny("rotation", "rotation_deg", "rotationDeg") ?: 0f).coerceIn(-180f, 180f)
@@ -635,12 +723,29 @@ object MakeEffectsSanitizer {
                 return@forEach
             }
             if (rawType != origType) warnings += "Auto-mapped animation '$origType' -> '$rawType'."
-            val phase = normalizeToken(o.strAny("phase", "mode") ?: "combo")
-            val startMs = (o.longAny("start_ms", "time_ms", "startMs") ?: 0L).coerceIn(0L, 3_600_000L)
-            val durMs = (o.longAny("duration_ms", "durationMs") ?: 500L).coerceIn(120L, 5000L)
+            val rawPhase = normalizeToken(o.strAny("phase", "mode") ?: "combo")
+            val phase = if (rawPhase in setOf("in", "out", "combo", "custom")) rawPhase else "combo"
+            val startMs = (o.timeMsAny("start_ms", "time_ms", "startMs", secKeys = arrayOf("start_sec", "time_sec")) ?: 0L).coerceIn(0L, 3_600_000L)
+            val endOpt = o.timeMsAny("end_ms", "endMs", secKeys = arrayOf("end_sec"))
+            val durMs = (o.timeMsAny("duration_ms", "durationMs", secKeys = arrayOf("duration_sec")) ?: if (endOpt != null) (endOpt - startMs) else 500L)
+                .coerceIn(120L, 5000L)
             val rawInt = o.floatAny("intensity", "strength") ?: 65f
-            val normInt = if (rawInt > 1.5f) (rawInt / 100f).coerceIn(0.05f, 1f) else rawInt.coerceIn(0.05f, 1f)
+            val normInt = if (rawInt <= 1.5f) (rawInt * 100f).coerceIn(5f, 100f) else rawInt.coerceIn(5f, 100f)
             val cbId = o.strAny("id")?.take(48)?.ifBlank { null } ?: "combo_${comboAnims.size}"
+            val cbLane = (o.intAny("lane_index", "laneIndex", "lane") ?: 0).coerceIn(0, 12)
+            val cbLabel = o.strAny("display_name", "displayName", "label")?.take(48).orEmpty()
+            val subSteps = o.arrAny("compound_steps", "compoundSteps", "steps")?.mapNotNull { sel ->
+                val so = sel as? JsonObject ?: return@mapNotNull null
+                val stType = resolveComboAnim(normalizeToken(so.strAny("type", "name") ?: return@mapNotNull null)) ?: return@mapNotNull null
+                val sRawInt = so.floatAny("intensity", "strength") ?: 65f
+                val sInt = if (sRawInt <= 1.5f) (sRawInt * 100f).coerceIn(5f, 100f) else sRawInt.coerceIn(5f, 100f)
+                com.neurasamu.build.neura_dub.model.CompoundAnimSubStep(
+                    type = stType,
+                    intensity = sInt,
+                    offsetMs = (so.longAny("offset_ms", "offsetMs") ?: 0L).coerceIn(0L, 5000L),
+                    durationMs = (so.longAny("duration_ms", "durationMs") ?: 0L).coerceIn(0L, 5000L)
+                )
+            }.orEmpty()
             comboAnims += EffectsComboAnim(
                 id = cbId,
                 type = rawType,
@@ -649,6 +754,9 @@ object MakeEffectsSanitizer {
                 durationMs = durMs,
                 intensity = normInt,
                 clipIndex = (o.intAny("clip_index", "clipIndex") ?: -1).coerceIn(-1, 64),
+                laneIndex = cbLane,
+                displayName = cbLabel,
+                compoundSteps = subSteps,
                 keyframeChannels = parseKeyframeChannels(
                     arr = o.arrAny("keyframes", "keyframe_channels", "kf"),
                     allowedProps = setOf(AnimatableProperty.FX_INTENSITY),
@@ -730,6 +838,13 @@ object MakeEffectsSanitizer {
             val yAmp = (o.floatAny("y_amp", "yAmp", "amp_y") ?: 1.0f).coerceIn(0f, 3.0f)
             val sliceSize = (o.floatAny("slice_size", "sliceSize", "thickness") ?: 1.0f).coerceIn(0.25f, 4.0f)
             val rgbOffset = (o.floatAny("rgb_offset", "rgbOffset", "chroma_offset") ?: 1.0f).coerceIn(0.2f, 3.0f)
+            val rawScope = normalizeToken(o.strAny("scope") ?: "")
+            val fxScope = when {
+                rawType.startsWith("subject_") || rawScope == "subject" -> "subject"
+                else -> "scene"
+            }
+            val fxLane = (o.intAny("lane_index", "laneIndex", "lane") ?: 0).coerceIn(0, 12)
+            val fxLabel = o.strAny("display_name", "displayName", "label")?.take(48).orEmpty()
             visualFx += EffectsVisualItem(
                 id = fxId,
                 type = rawType,
@@ -745,6 +860,9 @@ object MakeEffectsSanitizer {
                 sliceSize = sliceSize,
                 rgbOffset = rgbOffset,
                 clipIndex = (o.intAny("clip_index", "clipIndex") ?: -1).coerceIn(-1, 64),
+                laneIndex = fxLane,
+                displayName = fxLabel,
+                scope = fxScope,
                 keyframeChannels = parseKeyframeChannels(
                     arr = o.arrAny("keyframes", "keyframe_channels", "kf"),
                     allowedProps = setOf(AnimatableProperty.FX_INTENSITY),
@@ -795,33 +913,94 @@ object MakeEffectsSanitizer {
             )
         }
 
-        // 5. Color Grade & Filters
+        // 5. Color Grade & Filters (100% Atomic UI Parity: Preset + Strength + Adjust + 8-Channel HSL + 5-Point Curves + 3D LUT + Reset)
         val colorObj = root.objAny("color_grade", "color", "adjust", "filter", "colorGrade")
         val colorGrade = if (colorObj != null) {
-            val preset = normalizeToken(colorObj.strAny("preset", "lut", "preset_id", "presetId") ?: "original")
-            val rawPInt = colorObj.floatAny("preset_intensity", "intensity", "presetIntensity") ?: 100f
-            val pInt = if (rawPInt > 1.5f) (rawPInt / 100f).coerceIn(0f, 1f) else rawPInt.coerceIn(0f, 1f)
+            val cgReset = colorObj.boolAny("reset", "reset_all", "reset_filter") == true
+            val rawPresetStr = colorObj.strAny("preset", "filter_preset", "preset_id", "presetId")
+            val preset = normalizeToken(rawPresetStr ?: "original").ifBlank { "original" }
+            val rawPInt = colorObj.floatAny("preset_intensity", "filter_strength", "strength", "intensity", "presetIntensity")
+            val pInt = if (rawPInt == null) 1.0f else if (rawPInt > 1.5f) (rawPInt / 100f).coerceIn(0f, 1f) else rawPInt.coerceIn(0f, 1f)
+            val expRaw = colorObj.floatAny("exposure")
+            val briRaw = colorObj.floatAny("brightness", "lightness")
+            val conRaw = colorObj.floatAny("contrast")
+            val hiRaw = colorObj.floatAny("highlights", "highlight")
+            val shRaw = colorObj.floatAny("shadows", "shadow")
+            val satRaw = colorObj.floatAny("saturation")
+            val vibRaw = colorObj.floatAny("vibrance")
+            val tmpRaw = colorObj.floatAny("temperature", "warmth")
+            val tntRaw = colorObj.floatAny("tint")
+            val shpRaw = colorObj.floatAny("sharpen", "sharpness")
+            val clrRaw = colorObj.floatAny("clarity")
+            val vigRaw = colorObj.floatAny("vignette")
+            val hslHueArr = colorObj.arrAny("hsl_hue", "hslHue")
+            val hslSatArr = colorObj.arrAny("hsl_sat", "hslSat")
+            val hslLumArr = colorObj.arrAny("hsl_lum", "hslLum")
+            val cMasterArr = colorObj.arrAny("curve_master", "curveMaster")
+            val cRedArr = colorObj.arrAny("curve_red", "curveRed")
+            val cGreenArr = colorObj.arrAny("curve_green", "curveGreen")
+            val cBlueArr = colorObj.arrAny("curve_blue", "curveBlue")
+            val lutPathStr = colorObj.strAny("lut_path", "lutPath", "lut_uri")
+            val lutNameStr = colorObj.strAny("lut_name", "lutName")
+            val clearLut = colorObj.boolAny("clear_lut", "clearLut", "remove_lut") == true
+            val rawLutStr = colorObj.floatAny("lut_strength", "lutStrength")
+            val lutStr = if (rawLutStr == null) 1.0f else if (rawLutStr > 1.5f) (rawLutStr / 100f).coerceIn(0f, 1f) else rawLutStr.coerceIn(0f, 1f)
             EffectsColorGradeSpec(
-                enabled = true,
+                enabled = colorObj.boolAny("enabled") ?: true,
+                reset = cgReset,
+                hasPreset = rawPresetStr != null,
                 presetId = preset,
+                hasPresetIntensity = rawPInt != null,
                 presetIntensity = pInt,
-                exposure = normSigned(colorObj.floatAny("exposure")),
-                brightness = normSigned(colorObj.floatAny("brightness", "lightness")),
-                contrast = normSigned(colorObj.floatAny("contrast")),
-                highlights = normSigned(colorObj.floatAny("highlights", "highlight")),
-                shadows = normSigned(colorObj.floatAny("shadows", "shadow")),
-                saturation = normSigned(colorObj.floatAny("saturation")),
-                vibrance = normSigned(colorObj.floatAny("vibrance")),
-                temperature = normSigned(colorObj.floatAny("temperature", "warmth")),
-                tint = normSigned(colorObj.floatAny("tint")),
-                sharpen = normUnsigned(colorObj.floatAny("sharpen", "sharpness")),
-                clarity = normUnsigned(colorObj.floatAny("clarity")),
-                vignette = normUnsigned(colorObj.floatAny("vignette")),
+                hasExposure = expRaw != null,
+                exposure = normSigned(expRaw),
+                hasBrightness = briRaw != null,
+                brightness = normSigned(briRaw),
+                hasContrast = conRaw != null,
+                contrast = normSigned(conRaw),
+                hasHighlights = hiRaw != null,
+                highlights = normSigned(hiRaw),
+                hasShadows = shRaw != null,
+                shadows = normSigned(shRaw),
+                hasSaturation = satRaw != null,
+                saturation = normSigned(satRaw),
+                hasVibrance = vibRaw != null,
+                vibrance = normSigned(vibRaw),
+                hasTemperature = tmpRaw != null,
+                temperature = normSigned(tmpRaw),
+                hasTint = tntRaw != null,
+                tint = normSigned(tntRaw),
+                hasSharpen = shpRaw != null,
+                sharpen = normUnsigned(shpRaw),
+                hasClarity = clrRaw != null,
+                clarity = normUnsigned(clrRaw),
+                hasVignette = vigRaw != null,
+                vignette = normUnsigned(vigRaw),
                 fade = normUnsigned(colorObj.floatAny("fade")),
                 grain = normUnsigned(colorObj.floatAny("grain", "film_grain", "filmGrain")),
                 hslHueShift = normSigned(colorObj.floatAny("hsl_hue", "hue_shift", "hslHueShift")),
                 hslSatShift = normSigned(colorObj.floatAny("hsl_sat", "hslSatShift")),
-                hslLumShift = normSigned(colorObj.floatAny("hsl_lum", "hslLumShift"))
+                hslLumShift = normSigned(colorObj.floatAny("hsl_lum", "hslLumShift")),
+                hasHslHue = hslHueArr != null,
+                hslHue = hslHueArr?.let { arr -> List(8) { i -> normSigned((arr.getOrNull(i) as? JsonPrimitive)?.content?.toFloatOrNull()) } } ?: List(8) { 0f },
+                hasHslSat = hslSatArr != null,
+                hslSat = hslSatArr?.let { arr -> List(8) { i -> normSigned((arr.getOrNull(i) as? JsonPrimitive)?.content?.toFloatOrNull()) } } ?: List(8) { 0f },
+                hasHslLum = hslLumArr != null,
+                hslLum = hslLumArr?.let { arr -> List(8) { i -> normSigned((arr.getOrNull(i) as? JsonPrimitive)?.content?.toFloatOrNull()) } } ?: List(8) { 0f },
+                hasCurveMaster = cMasterArr != null,
+                curveMaster = cMasterArr?.let { arr -> List(5) { i -> ((arr.getOrNull(i) as? JsonPrimitive)?.content?.toFloatOrNull() ?: VideoAdjustEngine.DEFAULT_CURVE[i]).coerceIn(0f, 1f) } } ?: VideoAdjustEngine.DEFAULT_CURVE,
+                hasCurveRed = cRedArr != null,
+                curveRed = cRedArr?.let { arr -> List(5) { i -> ((arr.getOrNull(i) as? JsonPrimitive)?.content?.toFloatOrNull() ?: VideoAdjustEngine.DEFAULT_CURVE[i]).coerceIn(0f, 1f) } } ?: VideoAdjustEngine.DEFAULT_CURVE,
+                hasCurveGreen = cGreenArr != null,
+                curveGreen = cGreenArr?.let { arr -> List(5) { i -> ((arr.getOrNull(i) as? JsonPrimitive)?.content?.toFloatOrNull() ?: VideoAdjustEngine.DEFAULT_CURVE[i]).coerceIn(0f, 1f) } } ?: VideoAdjustEngine.DEFAULT_CURVE,
+                hasCurveBlue = cBlueArr != null,
+                curveBlue = cBlueArr?.let { arr -> List(5) { i -> ((arr.getOrNull(i) as? JsonPrimitive)?.content?.toFloatOrNull() ?: VideoAdjustEngine.DEFAULT_CURVE[i]).coerceIn(0f, 1f) } } ?: VideoAdjustEngine.DEFAULT_CURVE,
+                hasLut = lutPathStr != null || clearLut,
+                clearLut = clearLut,
+                lutPath = lutPathStr?.take(240),
+                lutName = (lutNameStr ?: "").take(48),
+                hasLutStrength = rawLutStr != null,
+                lutStrength = lutStr
             )
         } else {
             EffectsColorGradeSpec(enabled = false)
@@ -1292,9 +1471,23 @@ object MakeEffectsSanitizer {
         }
 
         val maskLayers = mutableListOf<EffectsMaskLayer>()
+        var clearMaskLayers = false
+        val rootMaskObj = root.objAny("mask")
+        val maskElements = mutableListOf<JsonObject>()
+        if (rootMaskObj != null) maskElements += rootMaskObj
         root.arrAny("mask_layers", "masks", "maskLayers")?.forEach { el ->
-            val o = el as? JsonObject ?: return@forEach
+            (el as? JsonObject)?.let { maskElements += it }
+        }
+        maskElements.forEach { o ->
+            if (o.boolAny("clear", "remove") == true) {
+                clearMaskLayers = true
+                return@forEach
+            }
             val rawShape = normalizeToken(o.strAny("shape", "type", "mask_type") ?: "circle")
+            if (rawShape == "none" || rawShape == "off") {
+                clearMaskLayers = true
+                return@forEach
+            }
             val shape = when (rawShape) {
                 "circle", "oval", "ellipse", "radial" -> "circle"
                 "rect", "rectangle", "box", "frame" -> "rect"
@@ -1327,8 +1520,8 @@ object MakeEffectsSanitizer {
                 clipIndex = (o.intAny("clip_index", "clipIndex") ?: -1).coerceIn(-1, 64),
                 x = (o.floatAny("x", "pos_x") ?: 0.5f).coerceIn(0f, 1f),
                 y = (o.floatAny("y", "pos_y") ?: 0.5f).coerceIn(0f, 1f),
-                width = (o.floatAny("width", "w", "size") ?: 0.65f).coerceIn(0.05f, 1.5f),
-                height = (o.floatAny("height", "h", "size") ?: 0.65f).coerceIn(0.05f, 1.5f),
+                width = (o.floatAny("width", "w", "size") ?: 0.65f).coerceIn(0.05f, 1.6f),
+                height = (o.floatAny("height", "h", "size") ?: 0.65f).coerceIn(0.05f, 1.6f),
                 rotationDeg = (o.floatAny("rotation", "rotation_deg", "angle_deg") ?: 0f).coerceIn(-180f, 180f),
                 feather = feather,
                 cornerRadius = (o.floatAny("corner_radius", "cornerRadius", "radius") ?: 0.08f).coerceIn(0f, 0.5f),
@@ -1406,13 +1599,355 @@ object MakeEffectsSanitizer {
                 clipStartMs = (o.longAny("start_ms", "startMs") ?: 0L).coerceAtLeast(0L),
                 clipDurationMs = (o.longAny("duration_ms", "durationMs") ?: 60_000L).coerceAtLeast(100L)
             )
-            if (channels.isNotEmpty() || blend.isNotEmpty() || blurVal != null) {
+            val camObj = o.objAny("camera")
+            val pPanX = camObj?.floatAny("pan_x", "panX", "x") ?: o.floatAny("camera_pan_x", "canvas_pan_x", "pan_x")
+            val pPanY = camObj?.floatAny("pan_y", "panY", "y") ?: o.floatAny("camera_pan_y", "canvas_pan_y", "pan_y")
+            val pZoom = camObj?.floatAny("zoom", "scale") ?: o.floatAny("camera_zoom", "canvas_zoom", "zoom")
+            val pCamRot = camObj?.floatAny("rotation_deg", "rotation", "rotate") ?: o.floatAny("camera_rotation_deg", "canvas_rotation_deg")
+            val pResetCam = (camObj?.boolAny("reset") == true) || (o.boolAny("reset_camera", "resetCamera") == true)
+            val pClearCamKf = (camObj?.boolAny("clear_keyframes") == true) || (o.boolAny("clear_camera_keyframes", "clearCameraKeyframes") == true)
+            val pCamKfs = mutableListOf<EffectsCameraKeyframe>()
+            (camObj?.arrAny("keyframes", "camera_keyframes") ?: o.arrAny("camera_keyframes", "cameraKeyframes"))?.forEach { kel ->
+                val ko = kel as? JsonObject ?: return@forEach
+                val ktMs = ko.longAny("time_ms", "timestamp_ms", "at_ms", "timeMs") ?: return@forEach
+                val kEase = normalizeToken(ko.strAny("easing", "curve") ?: "ease_in_out")
+                    .let { if (it in VALID_EASINGS) it else "ease_in_out" }
+                pCamKfs += EffectsCameraKeyframe(
+                    id = ko.strAny("id")?.take(48)?.ifBlank { null } ?: "pkf_${pCamKfs.size}",
+                    timeMs = ktMs.coerceIn(0L, 3_600_000L),
+                    scale = (ko.floatAny("scale", "zoom") ?: 1.0f).coerceIn(0.1f, 5.0f),
+                    panX = (ko.floatAny("pan_x", "x", "panX") ?: 0f).coerceIn(-1.6f, 1.6f),
+                    panY = (ko.floatAny("pan_y", "y", "panY") ?: 0f).coerceIn(-1.6f, 1.6f),
+                    rotationDeg = (ko.floatAny("rotation", "rotation_deg", "rotationDeg") ?: 0f).coerceIn(-180f, 180f),
+                    tiltDeg = (ko.floatAny("rotate_x", "rotateX", "tilt") ?: 0f).coerceIn(-75f, 75f),
+                    rotateYDeg = (ko.floatAny("rotate_y", "rotateY", "yaw") ?: 0f).coerceIn(-75f, 75f),
+                    perspectiveFov = (ko.floatAny("perspective_fov", "perspectiveFov", "fov") ?: defaultPerspectiveFov).coerceIn(20f, 110f),
+                    easing = kEase,
+                    cubicBezier = parseCubicBezier(ko)
+                )
+            }
+            val pCropObj = o.objAny("crop", "crop_box", "cropBox")
+            val pcL = (pCropObj?.floatAny("left", "x1") ?: o.floatAny("crop_left", "cropLeft"))?.coerceIn(0f, 0.92f)
+            val pcT = (pCropObj?.floatAny("top", "y1") ?: o.floatAny("crop_top", "cropTop"))?.coerceIn(0f, 0.92f)
+            val pcR = (pCropObj?.floatAny("right", "x2") ?: o.floatAny("crop_right", "cropRight"))?.coerceIn(0.08f, 1f)
+            val pcB = (pCropObj?.floatAny("bottom", "y2") ?: o.floatAny("crop_bottom", "cropBottom"))?.coerceIn(0.08f, 1f)
+            val pHasExplicitBounds = pcL != null || pcT != null || pcR != null || pcB != null
+            val pCropPreset = normalizeCropPreset(pCropObj?.strAny("preset", "aspect_preset", "aspect_ratio", "ratio")
+                ?: o.strAny("crop_preset", "cropAspectPreset") ?: "")
+            val pResetCrop = (pCropObj?.boolAny("reset", "reset_crop", "clear") == true) || (o.boolAny("reset_crop", "resetCrop") == true)
+            val pHasCrop = pHasExplicitBounds || pCropPreset.isNotEmpty() || pResetCrop
+            val pRotVal = pCropObj?.floatAny("rotation_deg", "rotation") ?: o.floatAny("rotation_deg", "rotation")
+            val pRot90 = (pCropObj?.intAny("rotate_steps") ?: o.intAny("rotate_steps")
+                ?: if (pCropObj?.boolAny("rotate_90", "rotate90") == true || o.boolAny("rotate_90", "rotate90") == true) 1 else 0).coerceIn(0, 3)
+            val pFlipVal = pCropObj?.boolAny("flip_horizontal", "flip_h", "flip") ?: o.boolAny("flip_horizontal", "flip_h", "flipHorizontal")
+            val pToggleFlip = (pCropObj?.boolAny("toggle_flip", "toggle_flip_horizontal") == true) || (o.boolAny("toggle_flip", "toggle_flip_horizontal") == true)
+
+            val pAnimIn = normalizeToken(o.strAny("animation_in", "anim_in", "animationIn") ?: "")
+            val pAnimOut = normalizeToken(o.strAny("animation_out", "anim_out", "animationOut") ?: "")
+            val pClearAnims = o.boolAny("clear_combo_animations", "clear_animations", "clearAnimations") == true
+            val pComboAnims = mutableListOf<EffectsComboAnim>()
+            o.arrAny("combo_animations", "animations")?.forEach { ael ->
+                val ao = ael as? JsonObject ?: return@forEach
+                val at = resolveComboAnim(normalizeToken(ao.strAny("type", "name") ?: return@forEach)) ?: return@forEach
+                val aPhase = normalizeToken(ao.strAny("phase", "mode") ?: "combo").let { if (it in setOf("in", "out", "combo", "custom")) it else "combo" }
+                val aStart = (ao.longAny("start_ms", "time_ms", "startMs") ?: 0L).coerceIn(0L, 3_600_000L)
+                val aDur = (ao.longAny("duration_ms", "durationMs") ?: 500L).coerceIn(120L, 5000L)
+                val aRawInt = ao.floatAny("intensity", "strength") ?: 65f
+                val aInt = if (aRawInt <= 1.5f) (aRawInt * 100f).coerceIn(5f, 100f) else aRawInt.coerceIn(5f, 100f)
+                pComboAnims += EffectsComboAnim(
+                    id = ao.strAny("id")?.take(48)?.ifBlank { null } ?: "pcombo_${pComboAnims.size}",
+                    type = at, phase = aPhase, startMs = aStart, durationMs = aDur, intensity = aInt
+                )
+            }
+            val pClearFx = o.boolAny("clear_visual_effects", "clear_effects", "clearEffects") == true
+            val pVisFx = mutableListOf<EffectsVisualItem>()
+            o.arrAny("visual_effects", "effects")?.forEach { fel ->
+                val fo = fel as? JsonObject ?: return@forEach
+                val ft = resolveVisualEffect(normalizeToken(fo.strAny("type", "name", "effect") ?: return@forEach)) ?: return@forEach
+                val fStart = (fo.longAny("start_ms", "time_ms", "startMs") ?: 0L).coerceIn(0L, 3_600_000L)
+                val fDur = (fo.longAny("duration_ms", "durationMs") ?: 1200L).coerceIn(80L, 3_600_000L)
+                val fInt = (fo.floatAny("intensity", "strength") ?: 50f).coerceIn(0f, 100f)
+                val fSpd = (fo.floatAny("speed", "frequency") ?: 1.0f).coerceIn(0.2f, 4.0f)
+                val fCol = parseColorHex(fo.strAny("color", "color_hex", "colorHex")) ?: 0xFFFFFFFF
+                pVisFx += EffectsVisualItem(
+                    id = fo.strAny("id")?.take(48)?.ifBlank { null } ?: "pfx_${pVisFx.size}",
+                    type = ft, startMs = fStart, durationMs = fDur, intensity = fInt, speed = fSpd,
+                    colorHex = fCol, scope = if (ft.startsWith("subject_")) "subject" else "scene"
+                )
+            }
+            val pClearOv = o.boolAny("clear_overlay_layers", "clear_overlays") == true
+            val pOvs = mutableListOf<EffectsOverlayLayer>()
+            o.arrAny("overlay_layers", "overlays")?.forEach { oel ->
+                val oo = oel as? JsonObject ?: return@forEach
+                val ot = resolveOverlayType(normalizeToken(oo.strAny("type", "overlay", "name") ?: return@forEach)) ?: return@forEach
+                val oStart = (oo.longAny("start_ms", "startMs") ?: 0L).coerceIn(0L, 3_600_000L)
+                val oDur = (oo.longAny("duration_ms", "durationMs") ?: 2000L).coerceIn(100L, 600_000L)
+                val oRawOp = oo.floatAny("opacity", "alpha", "intensity") ?: 0.75f
+                val oOp = if (oRawOp > 1.5f) (oRawOp / 100f).coerceIn(0.05f, 1f) else oRawOp.coerceIn(0.05f, 1f)
+                pOvs += EffectsOverlayLayer(
+                    id = oo.strAny("id")?.take(48)?.ifBlank { null } ?: "pov_${pOvs.size}",
+                    type = ot,
+                    blendMode = GpuBlendModeEngine.normalize(oo.strAny("blend_mode", "blendMode", "blend"), fallback = "screen"),
+                    startMs = oStart, durationMs = oDur, opacity = oOp,
+                    colorHex = parseColorHex(oo.strAny("color", "color_hex", "colorHex")) ?: 0xFFFFFFFF
+                )
+            }
+
+            // PiP Mask
+            val pMaskObj = o.objAny("mask")
+            val rawPMaskShape = pMaskObj?.strAny("shape", "type") ?: o.strAny("mask_shape", "maskShape")
+            val normPMaskShape = rawPMaskShape?.let {
+                val t = normalizeToken(it)
+                when (t) {
+                    "none", "off" -> "none"
+                    "circle", "oval", "ellipse" -> "circle"
+                    "rect", "rectangle", "box" -> "rect"
+                    "linear", "line" -> "linear"
+                    "split", "mirror", "bars" -> "split"
+                    "heart", "pill", "teardrop", "triangle", "star" -> t
+                    else -> "circle"
+                }
+            }
+            val pMaskFeatherRaw = pMaskObj?.floatAny("feather", "softness") ?: o.floatAny("mask_feather", "maskFeather")
+            val pMaskFeather = pMaskFeatherRaw?.let { if (it > 1.5f) (it / 100f).coerceIn(0f, 1f) else it.coerceIn(0f, 1f) }
+            val pMaskX = (pMaskObj?.floatAny("x", "pos_x") ?: o.floatAny("mask_pos_x", "maskPosX"))?.coerceIn(0f, 1f)
+            val pMaskY = (pMaskObj?.floatAny("y", "pos_y") ?: o.floatAny("mask_pos_y", "maskPosY"))?.coerceIn(0f, 1f)
+            val pMaskRot = (pMaskObj?.floatAny("rotation", "rotation_deg") ?: o.floatAny("mask_rotation_deg", "maskRotationDeg"))?.coerceIn(-180f, 180f)
+            val pMaskSpaceStr = pMaskObj?.strAny("mask_space", "space") ?: o.strAny("mask_space", "maskSpace")
+            val pMaskSpace = pMaskSpaceStr?.let { if (normalizeToken(it) in setOf("world", "screen")) "world" else "local" }
+            val pResetMask = (pMaskObj?.boolAny("reset") == true) || (o.boolAny("reset_mask", "resetMask") == true)
+            val pClearMaskLayers = (pMaskObj?.boolAny("clear") == true) || (o.boolAny("clear_masks", "clear_mask_layers") == true)
+            val pMaskLayers = mutableListOf<EffectsMaskLayer>()
+            o.arrAny("mask_layers", "masks")?.forEach { mel ->
+                val mo = mel as? JsonObject ?: return@forEach
+                val mShape = normalizeToken(mo.strAny("shape", "type") ?: "circle").let {
+                    if (it in setOf("circle", "rect", "linear", "split", "heart", "pill", "teardrop", "triangle", "star")) it else "circle"
+                }
+                val mRawF = mo.floatAny("feather", "softness") ?: 0.12f
+                val mF = if (mRawF > 1.5f) (mRawF / 100f).coerceIn(0f, 1f) else mRawF.coerceIn(0f, 1f)
+                pMaskLayers += EffectsMaskLayer(
+                    id = mo.strAny("id")?.take(48)?.ifBlank { null } ?: "pmask_${pMaskLayers.size}",
+                    shape = mShape,
+                    startMs = (mo.longAny("start_ms", "startMs") ?: 0L).coerceIn(0L, 3_600_000L),
+                    durationMs = (mo.longAny("duration_ms", "durationMs") ?: 2000L).coerceIn(100L, 600_000L),
+                    x = (mo.floatAny("x", "pos_x") ?: 0.5f).coerceIn(0f, 1f),
+                    y = (mo.floatAny("y", "pos_y") ?: 0.5f).coerceIn(0f, 1f),
+                    width = (mo.floatAny("width", "w") ?: 0.65f).coerceIn(0.05f, 1.6f),
+                    height = (mo.floatAny("height", "h") ?: 0.65f).coerceIn(0.05f, 1.6f),
+                    rotationDeg = (mo.floatAny("rotation", "rotation_deg") ?: 0f).coerceIn(-180f, 180f),
+                    feather = mF,
+                    cornerRadius = (mo.floatAny("corner_radius", "cornerRadius") ?: 0.08f).coerceIn(0f, 0.5f),
+                    invert = mo.boolAny("invert", "inverted") ?: false
+                )
+            }
+
+            // PiP Cutout & Chroma Key
+            val pCkObj = o.objAny("chroma_key", "chromaKey", "chroma")
+            val pCkEn = pCkObj?.boolAny("enabled", "active") ?: o.boolAny("chroma_enabled", "chromaKeyEnabled")
+            val pCkCol = parseColorHex(pCkObj?.strAny("color", "color_hex", "key_color") ?: o.strAny("chroma_color", "chromaKeyColor"))
+            val pCkStr = (pCkObj?.floatAny("strength", "intensity") ?: o.floatAny("chroma_strength"))?.let { if (it > 1.5f) (it / 100f).coerceIn(0.02f, 1f) else it.coerceIn(0.02f, 1f) }
+            val pCkFth = (pCkObj?.floatAny("feather", "edge_feather") ?: o.floatAny("chroma_feather"))?.let { if (it > 1.5f) (it / 100f).coerceIn(0f, 1f) else it.coerceIn(0f, 1f) }
+            val pCkShd = (pCkObj?.floatAny("shadow", "shadow_tolerance") ?: o.floatAny("chroma_shadow"))?.let { if (it > 1.5f) (it / 100f).coerceIn(0f, 1f) else it.coerceIn(0f, 1f) }
+            val pCkSpl = (pCkObj?.floatAny("spill", "despill") ?: o.floatAny("chroma_spill"))?.let { if (it > 1.5f) (it / 100f).coerceIn(0f, 1f) else it.coerceIn(0f, 1f) }
+            val pResetCk = (pCkObj?.boolAny("reset") == true) || (o.boolAny("reset_chroma_key", "reset_chroma") == true)
+            val pClearCutout = o.boolAny("clear_cutout", "remove_cutout", "clearCutout") == true
+            val pCutoutPath = o.strAny("cutout_path", "cutoutPath")
+
+            // PiP Background
+            val pBgCol = parseColorHex(o.strAny("background_color", "bg_color", "backgroundColor"))
+            val pClearBg = o.boolAny("clear_background", "clear_bg", "reset_background") == true
+
+            // PiP Filter & Adjustment Layers
+            val pFilterPreset = o.strAny("filter_preset", "filterPreset", "filter")?.let { normalizeToken(it) }
+            val pClearAdj = o.boolAny("clear_adjustment_layers", "clear_adjustments", "reset_filter") == true
+            val pAdjLayers = mutableListOf<EffectsAdjustmentLayer>()
+            o.arrAny("adjustment_layers", "adjustments")?.forEach { ael ->
+                val ao = ael as? JsonObject ?: return@forEach
+                pAdjLayers += EffectsAdjustmentLayer(
+                    id = ao.strAny("id")?.take(48)?.ifBlank { null } ?: "padj_${pAdjLayers.size}",
+                    startMs = (ao.longAny("start_ms", "startMs") ?: 0L).coerceIn(0L, 3_600_000L),
+                    durationMs = (ao.longAny("duration_ms", "durationMs") ?: 2000L).coerceIn(100L, 600_000L),
+                    opacity = (ao.floatAny("opacity", "strength") ?: 1f).coerceIn(0f, 1f),
+                    brightness = normSigned(ao.floatAny("brightness", "lightness")),
+                    contrast = normSigned(ao.floatAny("contrast")),
+                    saturation = normSigned(ao.floatAny("saturation")),
+                    temperature = normSigned(ao.floatAny("temperature", "warmth")),
+                    highlights = normSigned(ao.floatAny("highlights", "highlight")),
+                    shadows = normSigned(ao.floatAny("shadows", "shadow")),
+                    vignette = normUnsigned(ao.floatAny("vignette")),
+                    sharpen = normUnsigned(ao.floatAny("sharpen", "sharpness")),
+                    clarity = normUnsigned(ao.floatAny("clarity")),
+                    filterPresetId = normalizeToken(ao.strAny("filter_preset", "preset") ?: "original").ifBlank { "original" },
+                    filterStrength = (ao.floatAny("filter_strength") ?: 1f).coerceIn(0f, 1f)
+                )
+            }
+
+            // PiP Full Internal Controls: Edit, Duration, Speed, Reverse, Volume, Replace, Split/Copy/Duplicate/Delete
+            val pPosX = o.floatAny("x", "pos_x", "posX")?.coerceIn(-0.5f, 1.5f)
+            val pPosY = o.floatAny("y", "pos_y", "posY")?.coerceIn(-0.5f, 1.5f)
+            val pWidthFrac = o.floatAny("width", "width_frac", "widthFrac", "size")?.coerceIn(0.08f, 2.0f)
+            val pOpacityRaw = o.floatAny("opacity", "alpha")
+            val pOpacity = pOpacityRaw?.let { if (it > 1.5f) (it / 100f).coerceIn(0f, 1f) else it.coerceIn(0f, 1f) }
+            val pCornerRad = o.floatAny("corner_radius", "cornerRadius", "radius")?.coerceIn(0f, 0.5f)
+            val pBorderW = o.floatAny("border_width", "border_width_dp", "borderWidthDp")?.coerceIn(0f, 24f)
+            val pBorderCol = parseColorHex(o.strAny("border_color", "borderColor", "border_color_hex"))
+            val pStartMs = o.timeMsAny("start_ms", "startMs", "start_time_ms", secKeys = arrayOf("start_sec"))?.coerceIn(0L, 3_600_000L)
+            val pDurMs = o.timeMsAny("duration_ms", "durationMs", secKeys = arrayOf("duration_sec"))?.coerceIn(200L, 600_000L)
+            val pTrimStart = o.longAny("trim_start_ms", "trimStartMs")?.coerceIn(0L, 3_600_000L)
+            val pLane = o.intAny("lane_index", "laneIndex", "lane")?.coerceIn(0, 12)
+            val pSpeed = o.floatAny("speed", "rate")?.coerceIn(0.1f, 4.0f)
+            val pClearRamps = o.boolAny("clear_speed_ramps", "clearSpeedRamps") == true
+            val pSpeedRamps = mutableListOf<EffectsSpeedRampPoint>()
+            o.arrAny("speed_ramps", "speedRamps")?.forEach { rel ->
+                val ro = rel as? JsonObject ?: return@forEach
+                val rt = ro.longAny("time_ms", "at_ms", "timeMs") ?: return@forEach
+                val rs = (ro.floatAny("speed", "rate") ?: 1.0f).coerceIn(0.1f, 4.0f)
+                val re = normalizeToken(ro.strAny("easing", "curve") ?: "ease_in_out").let { if (it in VALID_EASINGS) it else "ease_in_out" }
+                pSpeedRamps += EffectsSpeedRampPoint(timeMs = rt.coerceIn(0L, 3_600_000L), speed = rs, easing = re)
+            }
+            val pVolRaw = o.floatAny("volume", "gain")
+            val pVol = pVolRaw?.let { if (it > 2.5f) (it / 100f).coerceIn(0f, 2f) else it.coerceIn(0f, 2f) }
+            val pRevVal = o.boolAny("is_reversed", "reversed", "reverse")
+            val pToggleRev = o.boolAny("toggle_reverse", "toggleReverse") == true
+            val pReplaceUri = (o.strAny("replace_uri", "replace_storage_uri", "storage_uri") ?: "").trim().take(160)
+            val rawPipAct = normalizeToken(o.strAny("action", "op") ?: "")
+            val pAction = when {
+                o.boolAny("delete", "remove") == true || rawPipAct in setOf("delete", "remove", "delete_pip") -> "delete"
+                o.longAny("split_at_ms", "splitAtMs") != null || rawPipAct in setOf("split", "split_pip") -> "split"
+                rawPipAct in setOf("copy", "copy_pip") -> "copy"
+                rawPipAct in setOf("duplicate", "dup", "duplicate_pip") -> "duplicate"
+                else -> ""
+            }
+            val pActionAtMs = o.timeMsAny("split_at_ms", "splitAtMs", "at_ms", "atMs", secKeys = arrayOf("at_sec")) ?: -1L
+
+            val hasPipMutation = channels.isNotEmpty() || blend.isNotEmpty() || blurVal != null ||
+                pPanX != null || pPanY != null || pZoom != null || pCamRot != null ||
+                pResetCam || pClearCamKf || pCamKfs.isNotEmpty() ||
+                pHasCrop || pRotVal != null || pRot90 > 0 || pFlipVal != null || pToggleFlip ||
+                pAnimIn.isNotEmpty() || pAnimOut.isNotEmpty() || pClearAnims || pComboAnims.isNotEmpty() ||
+                pClearFx || pVisFx.isNotEmpty() || pClearOv || pOvs.isNotEmpty() ||
+                normPMaskShape != null || pMaskFeather != null || pMaskX != null || pMaskY != null ||
+                pMaskRot != null || pMaskSpace != null || pResetMask || pClearMaskLayers || pMaskLayers.isNotEmpty() ||
+                pCkEn != null || pCkCol != null || pCkStr != null || pCkFth != null || pCkShd != null ||
+                pCkSpl != null || pResetCk || pClearCutout || pCutoutPath != null ||
+                pBgCol != null || pClearBg || pFilterPreset != null || pClearAdj || pAdjLayers.isNotEmpty() ||
+                pPosX != null || pPosY != null || pWidthFrac != null || pOpacity != null ||
+                pCornerRad != null || pBorderW != null || pBorderCol != null ||
+                pStartMs != null || pDurMs != null || pTrimStart != null || pLane != null ||
+                pSpeed != null || pClearRamps || pSpeedRamps.isNotEmpty() || pVol != null ||
+                pRevVal != null || pToggleRev || pReplaceUri.isNotEmpty() || pAction.isNotEmpty()
+            if (hasPipMutation) {
                 pipKeyframes += EffectsPipKeyframeSpec(
                     pipIndex = pipIdx,
                     pipId = pipId,
                     blendMode = blend,
                     blurRadius = blurVal,
-                    keyframeChannels = channels
+                    keyframeChannels = channels,
+                    hasCameraPanX = pPanX != null,
+                    cameraPanX = (pPanX ?: 0f).coerceIn(-1.5f, 1.5f),
+                    hasCameraPanY = pPanY != null,
+                    cameraPanY = (pPanY ?: 0f).coerceIn(-1.5f, 1.5f),
+                    hasCameraZoom = pZoom != null,
+                    cameraZoom = (pZoom ?: 1.0f).coerceIn(0.1f, 5.0f),
+                    hasCameraRotation = pCamRot != null,
+                    cameraRotationDeg = (pCamRot ?: 0f).coerceIn(-180f, 180f),
+                    resetCamera = pResetCam,
+                    clearCameraKeyframes = pClearCamKf,
+                    cameraKeyframes = pCamKfs,
+                    hasCrop = pHasCrop,
+                    hasCropExplicitBounds = pHasExplicitBounds,
+                    resetCrop = pResetCrop,
+                    cropLeft = pcL ?: 0f,
+                    cropTop = pcT ?: 0f,
+                    cropRight = (pcR ?: 1f).coerceAtLeast((pcL ?: 0f) + 0.06f),
+                    cropBottom = (pcB ?: 1f).coerceAtLeast((pcT ?: 0f) + 0.06f),
+                    cropAspectPreset = pCropPreset.ifBlank { "free" },
+                    hasRotation = pRotVal != null,
+                    rotationDeg = pRotVal ?: 0f,
+                    rotate90Steps = pRot90,
+                    hasFlipHorizontal = pFlipVal != null,
+                    flipHorizontal = pFlipVal ?: false,
+                    toggleFlipHorizontal = pToggleFlip,
+                    animationIn = pAnimIn,
+                    animationOut = pAnimOut,
+                    clearComboAnimations = pClearAnims,
+                    comboAnimations = pComboAnims,
+                    clearVisualEffects = pClearFx,
+                    visualEffects = pVisFx,
+                    clearOverlayLayers = pClearOv,
+                    overlayLayers = pOvs,
+                    hasMaskShape = normPMaskShape != null,
+                    maskShape = normPMaskShape ?: "none",
+                    hasMaskFeather = pMaskFeather != null,
+                    maskFeather = pMaskFeather ?: 0.05f,
+                    hasMaskPosX = pMaskX != null,
+                    maskPosX = pMaskX ?: 0.5f,
+                    hasMaskPosY = pMaskY != null,
+                    maskPosY = pMaskY ?: 0.5f,
+                    hasMaskRotation = pMaskRot != null,
+                    maskRotationDeg = pMaskRot ?: 0f,
+                    hasMaskSpace = pMaskSpace != null,
+                    maskSpace = pMaskSpace ?: "local",
+                    resetMask = pResetMask,
+                    clearMaskLayers = pClearMaskLayers,
+                    maskLayers = pMaskLayers,
+                    hasChromaEnabled = pCkEn != null,
+                    chromaEnabled = pCkEn ?: false,
+                    hasChromaColor = pCkCol != null,
+                    chromaColorHex = pCkCol ?: 0xFF00FF00L,
+                    hasChromaStrength = pCkStr != null,
+                    chromaStrength = pCkStr ?: 0.36f,
+                    hasChromaFeather = pCkFth != null,
+                    chromaFeather = pCkFth ?: 0.22f,
+                    hasChromaShadow = pCkShd != null,
+                    chromaShadow = pCkShd ?: 0.35f,
+                    hasChromaSpill = pCkSpl != null,
+                    chromaSpill = pCkSpl ?: 0.55f,
+                    resetChromaKey = pResetCk,
+                    clearCutout = pClearCutout,
+                    hasCutoutPath = pCutoutPath != null,
+                    cutoutPath = pCutoutPath,
+                    hasBgColor = pBgCol != null,
+                    backgroundColorHex = pBgCol ?: 0x00000000L,
+                    clearBackground = pClearBg,
+                    hasFilterPreset = pFilterPreset != null,
+                    filterPresetId = pFilterPreset ?: "original",
+                    clearAdjustmentLayers = pClearAdj,
+                    adjustmentLayers = pAdjLayers,
+                    hasPosX = pPosX != null,
+                    posX = pPosX ?: 0.5f,
+                    hasPosY = pPosY != null,
+                    posY = pPosY ?: 0.5f,
+                    hasWidthFrac = pWidthFrac != null,
+                    widthFrac = pWidthFrac ?: 0.44f,
+                    hasOpacity = pOpacity != null,
+                    opacity = pOpacity ?: 1.0f,
+                    hasCornerRadius = pCornerRad != null,
+                    cornerRadius = pCornerRad ?: 0f,
+                    hasBorderWidth = pBorderW != null,
+                    borderWidthDp = pBorderW ?: 0f,
+                    hasBorderColor = pBorderCol != null,
+                    borderColorHex = pBorderCol ?: 0xFFFFFFFFL,
+                    hasStartTimeMs = pStartMs != null,
+                    startTimeMs = pStartMs ?: 0L,
+                    hasDurationMs = pDurMs != null,
+                    durationMs = pDurMs ?: 3000L,
+                    hasTrimStartMs = pTrimStart != null,
+                    trimStartMs = pTrimStart ?: 0L,
+                    hasLaneIndex = pLane != null,
+                    laneIndex = pLane ?: 0,
+                    hasSpeed = pSpeed != null,
+                    speed = pSpeed ?: 1.0f,
+                    clearSpeedRamps = pClearRamps,
+                    speedRamps = pSpeedRamps.sortedBy { it.timeMs },
+                    hasVolume = pVol != null,
+                    volume = pVol ?: 1.0f,
+                    hasIsReversed = pRevVal != null,
+                    isReversed = pRevVal ?: false,
+                    toggleReverse = pToggleRev,
+                    replaceStorageUri = pReplaceUri,
+                    pipAction = pAction,
+                    actionAtMs = pActionAtMs
                 )
             }
         }
@@ -1438,8 +1973,11 @@ object MakeEffectsSanitizer {
             hasMotionTile = hasMotionTile,
             motionTile = motionTile,
             motionTileMirror = motionTileMirror,
+            hasAutoMotionBlur = hasAutoMotionBlur,
             autoMotionBlur = autoMotionBlur,
+            hasShutterAngle = hasShutterAngle,
             shutterAngle = shutterAngle,
+            hasPerspectiveFov = hasPerspectiveFov,
             perspectiveFov = defaultPerspectiveFov,
             canvasOps = canvasOps,
             timelineOps = capWithWarning(timelineOps, 128, "timeline_ops"),
@@ -1455,6 +1993,7 @@ object MakeEffectsSanitizer {
             colorGrade = colorGrade,
             adjustmentLayers = capWithWarning(adjustmentLayers, 64, "adjustment_layers"),
             beatSync = beatSync,
+            hasSubjectFx = subjObj != null,
             subjectFx = subjectFx,
             subjectFxLayers = capWithWarning(subjectFxLayers, 48, "subject_fx_layers"),
             collageLayers = capWithWarning(collageLayers, 24, "collage_layers"),
@@ -1462,6 +2001,7 @@ object MakeEffectsSanitizer {
             motionGraphics = capWithWarning(motionGraphics, 48, "motion_graphics"),
             overlayLayers = capWithWarning(overlayLayers, 48, "overlay_layers"),
             sfxLayers = capWithWarning(sfxLayers, 128, "sfx_layers"),
+            clearMaskLayers = clearMaskLayers,
             maskLayers = capWithWarning(maskLayers, 32, "mask_layers"),
             audioAutomations = capWithWarning(audioAutomations, 32, "audio_automation"),
             kineticTexts = capWithWarning(kineticTexts, 160, "kinetic_texts"),
@@ -1540,6 +2080,23 @@ object MakeEffectsSanitizer {
 
     private fun normalizeToken(raw: String): String =
         raw.trim().lowercase().replace('-', '_').replace(' ', '_')
+
+    private fun normalizeCropPreset(raw: String): String {
+        val t = normalizeToken(raw).replace(':', '_')
+        return when (t) {
+            "free", "custom" -> "free"
+            "original", "orig", "source", "fit" -> "original"
+            "1_1", "square" -> "1_1"
+            "4_5", "portrait" -> "4_5"
+            "9_16", "vertical", "reels", "shorts", "tiktok", "story" -> "9_16"
+            "16_9", "landscape", "youtube", "widescreen" -> "16_9"
+            "3_4" -> "3_4"
+            "4_3" -> "4_3"
+            "2_3" -> "2_3"
+            "3_2" -> "3_2"
+            else -> ""
+        }
+    }
 
     private fun normSigned(raw: Float?): Float {
         if (raw == null) return 0f
@@ -1707,6 +2264,29 @@ object MakeEffectsSanitizer {
             raw in setOf("canvas_bg_from_storage", "set_bg_from_storage", "bg_from_storage") -> "set_canvas_bg_from_storage"
             raw in setOf("apply_canvas_all", "canvas_apply_all", "apply_all_canvas") -> "apply_canvas_to_all"
             raw in setOf("reset_canvas", "canvas_reset", "reset_framing") -> "reset_canvas_framing"
+            raw in setOf("reset_camera", "camera_reset", "clear_clip_camera") -> "reset_clip_camera"
+            raw in setOf("clear_keyframes", "delete_all_camera_keyframes", "reset_camera_keyframes") -> "clear_camera_keyframes"
+            raw in setOf("crop", "crop_video", "crop_clip", "set_video_crop", "set_crop_box", "crop_preset") -> "set_crop"
+            raw in setOf("clear_crop", "crop_reset", "remove_crop", "uncrop") -> "reset_crop"
+            raw in setOf("clear_animations", "reset_animations", "delete_all_animations", "remove_all_animations") -> "clear_combo_animations"
+            raw in setOf("clear_effects", "reset_effects", "delete_all_effects", "remove_all_effects", "clear_vfx") -> "clear_visual_effects"
+            raw in setOf("clear_overlays", "reset_overlays", "delete_all_overlays") -> "clear_overlay_layers"
+            raw in setOf("clear_subject", "reset_subject_fx", "remove_subject_fx") -> "clear_subject_fx"
+            raw in setOf("clear_mask", "remove_masks", "delete_all_masks", "remove_mask") -> "clear_masks"
+            raw in setOf("mask_reset") -> "reset_mask"
+            raw in setOf("reset_chroma_key", "reset_chroma", "clear_chroma_key", "remove_chroma_key") -> "reset_clip_chroma_key"
+            raw in setOf("clear_cutout", "remove_cutout", "remove_cutouts", "delete_cutouts") -> "clear_cutouts"
+            raw in setOf("set_bg", "add_bg", "set_canvas_bg", "background") -> "set_background"
+            raw in setOf("reset_bg", "clear_bg", "clear_background", "remove_bg", "remove_background") -> "reset_background"
+            raw in setOf("reset_color", "reset_color_grade", "reset_adjust", "clear_filter") -> "reset_filter"
+            raw in setOf("clear_adjustments", "delete_all_adjustments", "remove_adjustment_layers") -> "clear_adjustment_layers"
+            raw in setOf("clear_text", "delete_all_texts", "remove_all_texts", "clear_captions") -> "clear_texts"
+            raw in setOf("reset_speed_ramps", "delete_speed_ramps", "clear_speed_curve") -> "clear_speed_ramps"
+            raw in setOf("stabilize", "stabilize_clip", "video_stabilize", "set_stabilize", "gimbal_stabilize") -> "set_clip_stabilize"
+            raw in setOf("pip_split") -> "split_pip"
+            raw in setOf("pip_copy") -> "copy_pip"
+            raw in setOf("pip_duplicate", "dup_pip") -> "duplicate_pip"
+            raw in setOf("pip_delete", "remove_pip") -> "delete_pip"
             else -> null
         }
     }

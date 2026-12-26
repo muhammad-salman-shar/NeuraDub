@@ -134,7 +134,7 @@ object AiProjectInspector {
                 }
             }
 
-            if (all || "canvas" in scopes || "camera" in scopes || "timeline" in scopes) {
+            if (all || "canvas" in scopes || "camera" in scopes || "crop" in scopes || "background" in scopes || "bg" in scopes || "timeline" in scopes) {
                 put("canvas", buildJsonObject {
                     put("preset_id", state.canvasPresetId)
                     put("aspect_ratio", state.aspectRatio)
@@ -158,6 +158,7 @@ object AiProjectInspector {
                     put("motion_tile_mirror", state.canvasMirrorEdges || (plan?.motionTileMirror ?: true))
                     put("auto_motion_blur", plan?.autoMotionBlur == true)
                     put("shutter_angle", round1(plan?.shutterAngle ?: 180f))
+                    put("perspective_fov", round1(plan?.perspectiveFov ?: 45f))
                     put("watermark", buildJsonObject {
                         put("enabled", state.watermarkEnabled)
                         put("x", round2(state.watermarkX))
@@ -166,17 +167,50 @@ object AiProjectInspector {
                         put("opacity", round2(state.watermarkOpacity))
                     })
                     put("crop", buildJsonObject {
+                        val srcW = (clips.firstOrNull()?.width ?: 1920).coerceAtLeast(1)
+                        val srcH = (clips.firstOrNull()?.height ?: 1080).coerceAtLeast(1)
                         put("active", state.hasActiveCrop())
                         put("preset", state.cropAspectPreset)
                         put("left", round2(state.cropLeft))
                         put("top", round2(state.cropTop))
                         put("right", round2(state.cropRight))
                         put("bottom", round2(state.cropBottom))
+                        put("output_w", kotlin.math.round(srcW * (state.cropRight - state.cropLeft)).toInt().coerceAtLeast(1))
+                        put("output_h", kotlin.math.round(srcH * (state.cropBottom - state.cropTop)).toInt().coerceAtLeast(1))
+                        put("rotation_deg", state.rotationDeg)
+                        put("flip_horizontal", state.flipHorizontal)
                     })
                 })
             }
 
-            if (all || "timeline" in scopes || "clips" in scopes || "camera" in scopes) {
+            if (all || "filter" in scopes || "color" in scopes || "adjust" in scopes) {
+                put("filter", buildJsonObject {
+                    put("preset_id", state.filterPresetId)
+                    put("filter_strength", round2(state.filterStrength))
+                    put("brightness", round2(state.brightness))
+                    put("contrast", round2(state.contrast))
+                    put("warmth", round2(state.warmth))
+                    put("saturation", round2(state.saturation))
+                    put("highlight", round2(state.highlight))
+                    put("shadow", round2(state.shadow))
+                    put("vignette", round2(state.vignette))
+                    put("sharpness", round2(state.sharpness))
+                    put("clarity", round2(state.clarity))
+                    put("hsl_hue", buildJsonArray { state.hslHue.forEach { add(JsonPrimitive(round2(it))) } })
+                    put("hsl_sat", buildJsonArray { state.hslSat.forEach { add(JsonPrimitive(round2(it))) } })
+                    put("hsl_lum", buildJsonArray { state.hslLum.forEach { add(JsonPrimitive(round2(it))) } })
+                    put("curves_modified", VideoAdjustEngine.isCurveListModified(state.curveMaster) ||
+                        VideoAdjustEngine.isCurveListModified(state.curveRed) ||
+                        VideoAdjustEngine.isCurveListModified(state.curveGreen) ||
+                        VideoAdjustEngine.isCurveListModified(state.curveBlue))
+                    if (!state.lutPath.isNullOrBlank()) {
+                        put("lut_name", state.lutName)
+                        put("lut_strength", round2(state.lutStrength))
+                    }
+                })
+            }
+
+            if (all || "timeline" in scopes || "clips" in scopes || "camera" in scopes || "cutout" in scopes || "chroma" in scopes) {
                 var cursorMs = 0L
                 put("clips", buildJsonArray {
                     clips.forEachIndexed { idx, c ->
@@ -190,6 +224,10 @@ object AiProjectInspector {
                             put("dur_ms", visDur)
                             put("size", "${c.width}x${c.height}")
                             put("speed", round2(c.speed))
+                            put("keep_pitch", c.keepPitch)
+                            put("smooth_slow_mo", c.smoothSlowMo)
+                            put("stabilize_level", c.stabilizeLevel)
+                            if (c.stabilizeLevel != "off") put("stabilize_analyzed", !c.stabilizeTrackPath.isNullOrBlank())
                             put("volume", round2(if (c.isMuted) 0f else c.volume))
                             put("flipped", c.flipX)
                             put("source_start_ms", (c.trimStartRatio.toDouble() * c.durationMs.toDouble()).toLong())
@@ -229,6 +267,7 @@ object AiProjectInspector {
                                     put("color", String.format(Locale.US, "#%06X", c.chromaKeyColorHex and 0xFFFFFFL))
                                     put("strength", round2(c.chromaKeyStrength))
                                     put("feather", round2(c.chromaKeyFeather))
+                                    put("shadow", round2(c.chromaKeyShadow))
                                     put("spill", round2(c.chromaKeySpill))
                                 })
                             }
@@ -263,11 +302,13 @@ object AiProjectInspector {
                 })
             }
 
-            if (all || "effects" in scopes || "layers" in scopes) {
+            if (all || "effects" in scopes || "layers" in scopes || "animation" in scopes || "animations" in scopes ||
+                "mask" in scopes || "masks" in scopes || "cutout" in scopes || "filter" in scopes || "color" in scopes) {
                 val vfx = plan?.visualEffects.orEmpty()
                 val combos = plan?.comboAnimations.orEmpty()
                 val adjs = plan?.adjustmentLayers.orEmpty()
                 val ovs = plan?.overlayLayers.orEmpty()
+                val subjLayers = plan?.subjectFxLayers.orEmpty()
                 val masks = plan?.maskLayers.orEmpty()
                 val cuts = plan?.cutoutReveals.orEmpty()
                 val cols = plan?.collageLayers.orEmpty()
@@ -277,12 +318,25 @@ object AiProjectInspector {
                     put("combo_animations_count", combos.size)
                     put("adjustment_layers_count", adjs.size)
                     put("overlay_layers_count", ovs.size)
+                    put("subject_fx_layers_count", subjLayers.size)
                     put("mask_layers_count", masks.size)
                     put("cutout_reveals_count", cuts.size)
                     put("collage_layers_count", cols.size)
                     put("motion_graphics_count", mgs.size)
                     put("sfx_layers_count", plan?.sfxLayers?.size ?: 0)
                     put("audio_automation_count", plan?.audioAutomations?.size ?: 0)
+                    plan?.subjectFx?.let { sf ->
+                        if (sf.enabled) {
+                            put("subject_fx", buildJsonObject {
+                                put("enabled", true)
+                                put("bg_blur", round2(sf.bgBlur))
+                                put("dark_spotlight", round2(sf.darkSpotlight))
+                                put("neon_outline", round2(sf.neonOutline))
+                                put("neon_color", String.format(Locale.US, "#%06X", sf.neonColorHex and 0xFFFFFFL))
+                                put("subject_glow", round2(sf.subjectGlow))
+                            })
+                        }
+                    }
 
                     if (ovs.isNotEmpty()) {
                         put("overlay_layers", buildJsonArray {
@@ -294,6 +348,9 @@ object AiProjectInspector {
                                     put("opacity", round2(ov.opacity))
                                     put("start_ms", ov.startMs)
                                     put("end_ms", ov.startMs + ov.durationMs)
+                                    put("dur_ms", ov.durationMs)
+                                    if (ov.clipIndex >= 0) put("clip_index", ov.clipIndex)
+                                    put("color", String.format(Locale.US, "#%06X", ov.colorHex and 0xFFFFFFL))
                                 })
                             }
                         })
@@ -304,10 +361,31 @@ object AiProjectInspector {
                                 add(buildJsonObject {
                                     put("id", fx.id)
                                     put("type", fx.type)
+                                    put("scope", fx.scope)
                                     put("start_ms", fx.startMs)
                                     put("end_ms", fx.startMs + fx.durationMs)
                                     put("dur_ms", fx.durationMs)
-                                    put("intensity", fx.intensity)
+                                    put("intensity", round1(fx.intensity))
+                                    put("speed", round2(fx.speed))
+                                    put("lane_index", fx.laneIndex)
+                                    if (fx.clipIndex >= 0) put("clip_index", fx.clipIndex)
+                                    put("color", String.format(Locale.US, "#%06X", fx.colorHex and 0xFFFFFFL))
+                                    if (fx.keyframeChannels.isNotEmpty()) put("channels", fx.keyframeChannels.size)
+                                })
+                            }
+                        })
+                    }
+                    if (subjLayers.isNotEmpty()) {
+                        put("subject_fx_layers", buildJsonArray {
+                            subjLayers.take(24).forEach { sl ->
+                                add(buildJsonObject {
+                                    put("id", sl.id)
+                                    put("start_ms", sl.startMs)
+                                    put("end_ms", sl.startMs + sl.durationMs)
+                                    put("bg_blur", round2(sl.bgBlur))
+                                    put("dark_spotlight", round2(sl.darkSpotlight))
+                                    put("neon_outline", round2(sl.neonOutline))
+                                    put("subject_glow", round2(sl.subjectGlow))
                                 })
                             }
                         })
@@ -335,20 +413,17 @@ object AiProjectInspector {
                             adjs.take(24).forEach { a ->
                                 add(buildJsonObject {
                                     put("id", a.id)
+                                    put("label", a.label)
+                                    put("preset", a.filterPresetId)
+                                    put("filter_strength", round2(a.filterStrength))
+                                    put("opacity", round2(a.opacity))
                                     put("start_ms", a.startMs)
                                     put("end_ms", a.startMs + a.durationMs)
-                                })
-                            }
-                        })
-                    }
-                    if (ovs.isNotEmpty()) {
-                        put("overlay_layers", buildJsonArray {
-                            ovs.take(24).forEach { o ->
-                                add(buildJsonObject {
-                                    put("id", o.id)
-                                    put("type", o.type)
-                                    put("start_ms", o.startMs)
-                                    put("end_ms", o.startMs + o.durationMs)
+                                    if (a.clipIndex >= 0) put("clip_index", a.clipIndex)
+                                    if (!a.lutPath.isNullOrBlank()) {
+                                        put("lut_name", a.lutName)
+                                        put("lut_strength", round2(a.lutStrength))
+                                    }
                                 })
                             }
                         })
@@ -359,6 +434,16 @@ object AiProjectInspector {
                                 add(buildJsonObject {
                                     put("id", m.id)
                                     put("shape", m.shape)
+                                    put("x", round2(m.x))
+                                    put("y", round2(m.y))
+                                    put("width", round2(m.width))
+                                    put("height", round2(m.height))
+                                    put("rotation_deg", round1(m.rotationDeg))
+                                    put("feather", round2(m.feather))
+                                    put("corner_radius", round2(m.cornerRadius))
+                                    put("invert", m.invert)
+                                    put("opacity", round2(m.opacity))
+                                    put("mask_space", m.maskSpace)
                                     put("start_ms", m.startMs)
                                     put("end_ms", m.startMs + m.durationMs)
                                     put("channels", m.keyframeChannels.size)
@@ -372,8 +457,14 @@ object AiProjectInspector {
                                 add(buildJsonObject {
                                     put("id", cb.id)
                                     put("type", cb.type)
+                                    put("phase", cb.phase)
                                     put("start_ms", cb.startMs)
                                     put("end_ms", cb.startMs + cb.durationMs)
+                                    put("dur_ms", cb.durationMs)
+                                    put("intensity", round1(cb.intensity))
+                                    put("lane_index", cb.laneIndex)
+                                    if (cb.clipIndex >= 0) put("clip_index", cb.clipIndex)
+                                    if (cb.keyframeChannels.isNotEmpty()) put("channels", cb.keyframeChannels.size)
                                 })
                             }
                         })
@@ -386,27 +477,97 @@ object AiProjectInspector {
                     state.textClips.take(25).forEach { tc ->
                         add(buildJsonObject {
                             put("id", tc.id)
-                            put("text", tc.text.take(40))
+                            put("text", tc.text.take(60))
                             put("start_ms", tc.startMs)
                             put("end_ms", tc.startMs + tc.durationMs)
+                            put("dur_ms", tc.durationMs)
+                            put("lane_index", tc.laneIndex)
                             put("x", round2(tc.posX))
                             put("y", round2(tc.posY))
+                            put("scale", round2(tc.scale))
+                            put("rotation_deg", round1(tc.rotationDeg))
+                            put("opacity", round2(tc.opacity))
+                            put("font_id", tc.fontId)
+                            put("font_size", round1(tc.fontSizeSp))
+                            put("anim_in", tc.animIn)
+                            put("anim_out", tc.animOut)
+                            if (tc.keyframeChannels.isNotEmpty()) put("channels", tc.keyframeChannels.size)
                         })
                     }
                 })
             }
 
-            if (all || "pip" in scopes) {
+            if (all || "pip" in scopes || "camera" in scopes || "crop" in scopes || "mask" in scopes || "cutout" in scopes || "chroma" in scopes || "background" in scopes || "bg" in scopes || "filter" in scopes) {
                 put("pip_clips", buildJsonArray {
                     state.pipClips.forEachIndexed { idx, pc ->
                         add(buildJsonObject {
                             put("index", idx)
                             put("id", pc.id)
+                            put("type", if (pc.isPhoto) "photo" else "video")
                             put("start_ms", pc.startTimeMs)
                             put("dur_ms", pc.durationMs)
+                            put("lane_index", pc.laneIndex)
+                            put("x", round2(pc.x))
+                            put("y", round2(pc.y))
+                            put("width_frac", round2(pc.widthFrac))
+                            put("rotation_deg", round1(pc.rotationDeg))
                             put("blend_mode", pc.blendMode)
                             put("opacity", round2(pc.opacity))
+                            put("corner_radius", round2(pc.cornerRadius))
+                            put("border_width", round1(pc.borderWidthDp))
+                            put("speed", round2(pc.speed))
+                            put("volume", round2(pc.volume))
+                            put("reversed", pc.isReversed)
+                            put("speed_ramps_count", pc.effectsPlan?.speedRamps?.size ?: 0)
                             put("chroma_enabled", pc.chromaKeyEnabled)
+                            put("camera", buildJsonObject {
+                                put("pan_x", round2(pc.canvasPanX))
+                                put("pan_y", round2(pc.canvasPanY))
+                                put("zoom", round2(pc.canvasZoom))
+                                put("rotation_deg", round1(pc.canvasRotationDeg))
+                                put("keyframes_count", pc.effectsPlan?.cameraKeyframes?.size ?: 0)
+                            })
+                            put("crop", buildJsonObject {
+                                val pipCropped = pc.cropLeft > 0.002f || pc.cropTop > 0.002f || pc.cropRight < 0.998f || pc.cropBottom < 0.998f
+                                put("active", pipCropped)
+                                put("preset", pc.cropAspectPreset)
+                                put("left", round2(pc.cropLeft))
+                                put("top", round2(pc.cropTop))
+                                put("right", round2(pc.cropRight))
+                                put("bottom", round2(pc.cropBottom))
+                                put("rotation_deg", round1(pc.rotationDeg))
+                                put("flip_horizontal", pc.flipHorizontal)
+                            })
+                            put("animation_in", pc.animationIn)
+                            put("animation_out", pc.animationOut)
+                            put("combo_animations_count", pc.effectsPlan?.comboAnimations?.size ?: 0)
+                            put("visual_effects_count", pc.effectsPlan?.visualEffects?.size ?: 0)
+                            put("overlay_layers_count", pc.effectsPlan?.overlayLayers?.size ?: 0)
+                            put("mask", buildJsonObject {
+                                put("shape", pc.maskShape)
+                                put("feather", round2(pc.maskFeather))
+                                put("x", round2(pc.maskPosX))
+                                put("y", round2(pc.maskPosY))
+                                put("rotation_deg", round1(pc.maskRotationDeg))
+                                put("space", pc.maskSpace)
+                                put("layers_count", pc.effectsPlan?.maskLayers?.size ?: 0)
+                            })
+                            put("has_cutout", !pc.cutoutPath.isNullOrBlank())
+                            if (pc.chromaKeyEnabled) {
+                                put("chroma_key", buildJsonObject {
+                                    put("enabled", true)
+                                    put("color", String.format(Locale.US, "#%06X", pc.chromaKeyColorHex and 0xFFFFFFL))
+                                    put("strength", round2(pc.chromaKeyStrength))
+                                    put("feather", round2(pc.chromaKeyFeather))
+                                    put("shadow", round2(pc.chromaKeyShadow))
+                                    put("spill", round2(pc.chromaKeySpill))
+                                })
+                            }
+                            if ((pc.backgroundColorHex ushr 24) > 0L) {
+                                put("background_color", String.format(Locale.US, "#%08X", pc.backgroundColorHex and 0xFFFFFFFFL))
+                            }
+                            put("filter_preset", pc.filterPresetId)
+                            put("adjustment_layers_count", pc.effectsPlan?.adjustmentLayers?.size ?: 0)
                         })
                     }
                 })

@@ -318,21 +318,23 @@ object EffectsMotionEngine {
             val end = anim.startMs + anim.durationMs
             if (timeMs in anim.startMs..end) {
                 val u = ((timeMs - anim.startMs).toFloat() / anim.durationMs.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
-                val env = maxOf(sin(u * PI).toFloat(), if (u < 0.08f) 0.55f else 0f).coerceIn(0f, 1f)
-                val amp = (UniversalKeyframeEngine.resolveComboAnimIntensity(anim, timeMs) / 100f).coerceIn(0.05f, 1f)
+                val effU = if (anim.phase == "out") (1f - u) else u
+                val env = maxOf(sin(effU * PI).toFloat(), if (effU < 0.08f) 0.55f else 0f).coerceIn(0f, 1f)
+                val rawAnimInt = UniversalKeyframeEngine.resolveComboAnimIntensity(anim, timeMs)
+                val amp = (if (rawAnimInt > 1.0f) rawAnimInt / 100f else rawAnimInt).coerceIn(0.05f, 1f)
                 when (anim.type) {
-                    "zoom_burst", "pop" -> s *= (1f + (1f - ease(u, "ease_out")) * 0.32f * amp)
-                    "slide", "slide_left" -> px -= (1f - ease(u, "ease_out")) * 0.28f * amp
-                    "slide_right" -> px += (1f - ease(u, "ease_out")) * 0.28f * amp
-                    "swing" -> r += sin(u * PI * 2.0).toFloat() * 14f * amp * (1f - u * 0.5f)
+                    "zoom_burst", "pop" -> s *= (1f + (1f - ease(effU, "ease_out")) * 0.32f * amp)
+                    "slide", "slide_left" -> px -= (1f - ease(effU, "ease_out")) * 0.28f * amp
+                    "slide_right" -> px += (1f - ease(effU, "ease_out")) * 0.28f * amp
+                    "swing" -> r += sin(effU * PI * 2.0).toFloat() * 14f * amp * (1f - effU * 0.5f)
                     "shake_in" -> {
-                        val decay = (1f - u) * amp
-                        px += sin(u * 42f) * 0.05f * decay
-                        py += cos(u * 37f) * 0.05f * decay
-                        r += sin(u * 31f) * 4.5f * decay
+                        val decay = (1f - effU) * amp
+                        px += sin(effU * 42f) * 0.05f * decay
+                        py += cos(effU * 37f) * 0.05f * decay
+                        r += sin(effU * 31f) * 4.5f * decay
                     }
                     "spin" -> {
-                        r += (1f - ease(u, "ease_out")) * 180f * amp
+                        r += (1f - ease(effU, "ease_out")) * 180f * amp
                         s *= (1f + env * 0.18f * amp)
                     }
                 }
@@ -405,33 +407,35 @@ object EffectsMotionEngine {
         var motionBlurAngleRad = 0f
         var glitchSliceScale = 1.0f
         var rgbOffsetMul = 1.0f
-        fun evalSingleCombo(animType: String, u: Float, env: Float, amp: Float) {
+        fun evalSingleCombo(animType: String, u: Float, env: Float, amp: Float, phase: String = "combo") {
+            val effU = if (phase == "out") (1f - u) else u
+            val effEnv = if (phase == "out") maxOf(sin(effU * PI).toFloat(), if (effU < 0.08f) 0.55f else 0f).coerceIn(0f, 1f) else env
             when (animType) {
                 "zoom_burst", "pop" -> {
-                    val punch = (1f - ease(u, "ease_out")) * 0.32f * amp
+                    val punch = (1f - ease(effU, "ease_out")) * 0.32f * amp
                     scale *= (1f + punch)
                     radialBlur = maxOf(radialBlur, punch * 1.4f)
                 }
                 "slide", "slide_left" -> {
-                    panX -= (1f - ease(u, "ease_out")) * 0.28f * amp
-                    motionBlur = maxOf(motionBlur, env * amp * 0.55f)
+                    panX -= (1f - ease(effU, "ease_out")) * 0.28f * amp
+                    motionBlur = maxOf(motionBlur, effEnv * amp * 0.55f)
                 }
                 "slide_right" -> {
-                    panX += (1f - ease(u, "ease_out")) * 0.28f * amp
-                    motionBlur = maxOf(motionBlur, env * amp * 0.55f)
+                    panX += (1f - ease(effU, "ease_out")) * 0.28f * amp
+                    motionBlur = maxOf(motionBlur, effEnv * amp * 0.55f)
                 }
                 "swing" -> {
-                    rotDeg += sin(u * PI * 2.0).toFloat() * 14f * amp * (1f - u * 0.5f)
+                    rotDeg += sin(effU * PI * 2.0).toFloat() * 14f * amp * (1f - effU * 0.5f)
                 }
                 "shake_in" -> {
-                    val decay = (1f - u) * amp
-                    panX += sin(u * 42f) * 0.05f * decay
-                    panY += cos(u * 37f) * 0.05f * decay
-                    rotDeg += sin(u * 31f) * 4.5f * decay
+                    val decay = (1f - effU) * amp
+                    panX += sin(effU * 42f) * 0.05f * decay
+                    panY += cos(effU * 37f) * 0.05f * decay
+                    rotDeg += sin(effU * 31f) * 4.5f * decay
                 }
                 "spin" -> {
-                    rotDeg += (1f - ease(u, "ease_out")) * 180f * amp
-                    scale *= (1f + env * 0.18f * amp)
+                    rotDeg += (1f - ease(effU, "ease_out")) * 180f * amp
+                    scale *= (1f + effEnv * 0.18f * amp)
                 }
             }
         }
@@ -450,11 +454,11 @@ object EffectsMotionEngine {
                             val su = ((timeMs - sStart).toFloat() / sDur.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
                             val sEnv = maxOf(sin(su * PI).toFloat(), if (su < 0.08f) 0.55f else 0f).coerceIn(0f, 1f)
                             val sBase = if (step.intensity > 1f) step.intensity / 100f else step.intensity
-                            evalSingleCombo(step.type, su, sEnv, (sBase * amp / 0.75f).coerceIn(0.05f, 1.2f))
+                            evalSingleCombo(step.type, su, sEnv, (sBase * amp / 0.75f).coerceIn(0.05f, 1.2f), anim.phase)
                         }
                     }
                 } else {
-                    evalSingleCombo(anim.type, u, env, amp)
+                    evalSingleCombo(anim.type, u, env, amp, anim.phase)
                 }
             }
         }
@@ -574,7 +578,7 @@ object EffectsMotionEngine {
                             motionBlurAngleRad = (fx.angleDeg * PI / 180.0).toFloat()
                         }
                     }
-                    "bloom" -> bloom = maxOf(bloom, amp * env)
+                    "bloom", "smooth_bloom" -> bloom = maxOf(bloom, amp * env)
                     "lens_flare" -> lensFlare = maxOf(lensFlare, amp * env)
                     "vhs" -> vhs = maxOf(vhs, amp)
                     "ripple" -> ripple = maxOf(ripple, amp)
@@ -804,9 +808,21 @@ object EffectsMotionEngine {
                             darkSpotlight = maxOf(darkSpotlight, a * 0.55f)
                         }
                         "subject_aura_glow" -> subjectGlow = maxOf(subjectGlow, a * 0.50f)
-                        "subject_neon_outline" -> {
+                        "subject_neon_outline", "subject_electric_rim" -> {
                             if (fx.subjectMaskPath.isNullOrBlank()) {
                                 neonOutline = maxOf(neonOutline, a * 0.42f)
+                                nc = fx.colorHex.toInt()
+                            }
+                        }
+                        "subject_clone_echo" -> {
+                            if (fx.subjectMaskPath.isNullOrBlank()) {
+                                ghostEcho = maxOf(ghostEcho, a * 0.35f)
+                            }
+                        }
+                        "subject_holo_scan" -> {
+                            if (fx.subjectMaskPath.isNullOrBlank()) {
+                                subjectGlow = maxOf(subjectGlow, a * 0.36f)
+                                neonOutline = maxOf(neonOutline, a * 0.28f)
                                 nc = fx.colorHex.toInt()
                             }
                         }
@@ -853,7 +869,7 @@ object EffectsMotionEngine {
 
         return FrameEffectEval(
             hasAnyEffect = true,
-            scale = scale.coerceIn(0.45f, 2.8f),
+            scale = scale.coerceIn(0.1f, 5.0f),
             panX = panX.coerceIn(-1.6f, 1.6f),
             panY = panY.coerceIn(-1.6f, 1.6f),
             rotationDeg = rotDeg.coerceIn(-360f, 360f),

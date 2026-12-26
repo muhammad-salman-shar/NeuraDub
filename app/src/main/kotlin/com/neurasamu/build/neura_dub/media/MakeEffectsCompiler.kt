@@ -129,6 +129,10 @@ object MakeEffectsCompiler {
                 nextRot = co.rotationDeg
                 appliedCanvasOps = true
             }
+            if (co.cropRotate90Steps > 0) {
+                nextRot = (nextRot + co.cropRotate90Steps * 90) % 360
+                appliedCanvasOps = true
+            }
             var nextZoom = next.canvasZoom
             if (co.hasZoom) {
                 nextZoom = co.zoom.coerceIn(0.1f, 5.0f)
@@ -149,6 +153,10 @@ object MakeEffectsCompiler {
                 nextFlip = co.flipHorizontal
                 appliedCanvasOps = true
             }
+            if (co.toggleFlipHorizontal) {
+                nextFlip = !nextFlip
+                appliedCanvasOps = true
+            }
             var nextMirrorEdges = next.canvasMirrorEdges
             if (co.hasMirrorEdges) {
                 nextMirrorEdges = co.mirrorEdges
@@ -159,12 +167,25 @@ object MakeEffectsCompiler {
             var nextCR = next.cropRight
             var nextCB = next.cropBottom
             var nextCP = next.cropAspectPreset
-            if (co.hasCrop) {
-                nextCL = co.cropLeft.coerceIn(0f, 0.92f)
-                nextCT = co.cropTop.coerceIn(0f, 0.92f)
-                nextCR = co.cropRight.coerceIn((nextCL + 0.06f).coerceAtMost(1f), 1f)
-                nextCB = co.cropBottom.coerceIn((nextCT + 0.06f).coerceAtMost(1f), 1f)
-                nextCP = co.cropAspectPreset
+            if (co.resetCrop) {
+                nextCL = 0f; nextCT = 0f; nextCR = 1f; nextCB = 1f; nextCP = "free"
+                appliedCanvasOps = true
+            } else if (co.hasCrop) {
+                if (co.hasCropExplicitBounds) {
+                    nextCL = co.cropLeft.coerceIn(0f, 0.92f)
+                    nextCT = co.cropTop.coerceIn(0f, 0.92f)
+                    nextCR = co.cropRight.coerceIn((nextCL + 0.06f).coerceAtMost(1f), 1f)
+                    nextCB = co.cropBottom.coerceIn((nextCT + 0.06f).coerceAtMost(1f), 1f)
+                    nextCP = if (co.hasCropPreset) co.cropAspectPreset else "free"
+                } else if (co.hasCropPreset) {
+                    nextCP = co.cropAspectPreset
+                    if (co.cropAspectPreset != "free") {
+                        val refClip = next.videoClips.getOrNull(co.clipIndex.coerceAtLeast(0)) ?: next.videoClips.firstOrNull()
+                        val srcAr = refClip?.nativeAspectRatio() ?: (16f / 9f)
+                        val box = computeCenteredCropBox(co.cropAspectPreset, srcAr)
+                        nextCL = box[0]; nextCT = box[1]; nextCR = box[2]; nextCB = box[3]
+                    }
+                }
                 appliedCanvasOps = true
             }
             var nextWmEnabled = next.watermarkEnabled
@@ -629,13 +650,105 @@ object MakeEffectsCompiler {
                         val targets = if (op.clipIndex < 0) clips.indices.toList()
                         else if (op.clipIndex in clips.indices) listOf(op.clipIndex) else emptyList()
                         for (idx in targets) {
+                            val c = clips[idx]
+                            val autoEnable = op.hasChromaColor || op.hasChromaStrength || op.hasChromaFeather || op.hasChromaShadow || op.hasChromaSpill
+                            clips[idx] = c.copy(
+                                chromaKeyEnabled = if (op.hasChromaEnabled) op.chromaEnabled else if (autoEnable) true else op.chromaEnabled,
+                                chromaKeyColorHex = if (op.hasChromaColor) op.chromaColorHex else c.chromaKeyColorHex,
+                                chromaKeyStrength = if (op.hasChromaStrength) op.chromaStrength.coerceIn(0f, 1f) else c.chromaKeyStrength,
+                                chromaKeyFeather = if (op.hasChromaFeather) op.chromaFeather.coerceIn(0f, 1f) else c.chromaKeyFeather,
+                                chromaKeyShadow = if (op.hasChromaShadow) op.chromaShadow.coerceIn(0f, 1f) else c.chromaKeyShadow,
+                                chromaKeySpill = if (op.hasChromaSpill) op.chromaSpill.coerceIn(0f, 1f) else c.chromaKeySpill
+                            )
+                        }
+                        if (targets.isNotEmpty()) appliedTimelineOps++
+                    }
+                    "reset_clip_chroma_key" -> {
+                        val targets = if (op.clipIndex < 0) clips.indices.toList()
+                        else if (op.clipIndex in clips.indices) listOf(op.clipIndex) else emptyList()
+                        for (idx in targets) {
                             clips[idx] = clips[idx].copy(
-                                chromaKeyEnabled = op.chromaEnabled,
-                                chromaKeyColorHex = op.chromaColorHex,
-                                chromaKeyStrength = op.chromaStrength.coerceIn(0f, 1f),
-                                chromaKeyFeather = op.chromaFeather.coerceIn(0f, 1f),
-                                chromaKeyShadow = op.chromaShadow.coerceIn(0f, 1f),
-                                chromaKeySpill = op.chromaSpill.coerceIn(0f, 1f)
+                                chromaKeyEnabled = false,
+                                chromaKeyColorHex = 0xFF00FF00L,
+                                chromaKeyStrength = 0.36f,
+                                chromaKeyFeather = 0.22f,
+                                chromaKeyShadow = 0.35f,
+                                chromaKeySpill = 0.55f
+                            )
+                        }
+                        if (targets.isNotEmpty()) appliedTimelineOps++
+                    }
+                    "set_background" -> {
+                        val normMode = when (op.bgMode) {
+                            "solid", "color", "solid_color" -> "solid_color"
+                            "gradient", "grad" -> "gradient"
+                            "blur" -> "blur"
+                            "image", "photo" -> "image"
+                            "black", "none" -> "black"
+                            else -> when {
+                                op.storageUri.isNotBlank() -> "image"
+                                op.hasBgGradientEnd -> "gradient"
+                                op.hasBgColor -> "solid_color"
+                                else -> "black"
+                            }
+                        }
+                        val resolvedImg = if (op.storageUri.startsWith("storage://")) {
+                            VirtualStorageUriResolver.resolve(op.storageUri, storageItems)?.uriString
+                        } else op.storageUri.ifBlank { null }
+                        next = next.copy(
+                            canvasBgMode = normMode,
+                            canvasBgColorHex = if (op.hasBgColor) op.bgColorHex else next.canvasBgColorHex,
+                            canvasBgGradientEndHex = if (op.hasBgGradientEnd) op.bgGradientEndHex else next.canvasBgGradientEndHex,
+                            canvasBgImageUri = if (normMode == "image" && !resolvedImg.isNullOrBlank()) resolvedImg else if (normMode == "black") null else next.canvasBgImageUri
+                        )
+                        appliedTimelineOps++
+                    }
+                    "reset_background" -> {
+                        next = next.copy(
+                            canvasBgMode = "black",
+                            canvasBgColorHex = 0xFF000000L,
+                            canvasBgGradientEndHex = 0xFF000000L,
+                            canvasBgImageUri = null
+                        )
+                        appliedTimelineOps++
+                    }
+                    "reset_filter" -> {
+                        next = next.copy(
+                            filterPresetId = "original",
+                            filterStrength = 1.0f,
+                            brightness = 0f,
+                            contrast = 1f,
+                            warmth = 0f,
+                            saturation = 1f,
+                            highlight = 0f,
+                            shadow = 0f,
+                            vignette = 0f,
+                            sharpness = 0f,
+                            clarity = 0f,
+                            hslHue = List(8) { 0f },
+                            hslSat = List(8) { 0f },
+                            hslLum = List(8) { 0f },
+                            curveMaster = VideoAdjustEngine.DEFAULT_CURVE,
+                            curveRed = VideoAdjustEngine.DEFAULT_CURVE,
+                            curveGreen = VideoAdjustEngine.DEFAULT_CURVE,
+                            curveBlue = VideoAdjustEngine.DEFAULT_CURVE,
+                            lutPath = null,
+                            lutName = "",
+                            lutStrength = 1.0f
+                        )
+                        appliedTimelineOps++
+                    }
+                    "reset_clip_camera" -> {
+                        val targets = if (op.clipIndex < 0) clips.indices.toList()
+                        else if (op.clipIndex in clips.indices) listOf(op.clipIndex) else emptyList()
+                        for (idx in targets) {
+                            clips[idx] = clips[idx].copy(
+                                canvasPanX = 0f,
+                                canvasPanY = 0f,
+                                canvasZoom = 1.0f,
+                                canvasRotationDeg = 0f,
+                                flipX = false,
+                                flipY = false
                             )
                         }
                         if (targets.isNotEmpty()) appliedTimelineOps++
@@ -656,15 +769,117 @@ object MakeEffectsCompiler {
                         }
                         if (targets.isNotEmpty()) appliedTimelineOps++
                     }
-                    "set_clip_speed" -> {
-                        if (op.clipIndex in clips.indices) {
-                            val spd = op.speed.coerceIn(0.1f, 4.0f)
-                            clips[op.clipIndex] = clips[op.clipIndex].copy(
-                                speed = spd,
-                                smoothSlowMo = spec.smoothSlowMo || spd < 0.92f
+                    "set_crop" -> {
+                        val targetingPip = op.pipId.isNotBlank() || op.pipIndex >= 0
+                        if (targetingPip && next.pipClips.isNotEmpty()) {
+                            val pIdx = if (op.pipId.isNotBlank()) next.pipClips.indexOfFirst { it.id == op.pipId }
+                            else op.pipIndex
+                            if (pIdx in next.pipClips.indices) {
+                                val pc = next.pipClips[pIdx]
+                                var nL = pc.cropLeft; var nT = pc.cropTop; var nR = pc.cropRight; var nB = pc.cropBottom
+                                var nP = pc.cropAspectPreset
+                                if (op.hasCropBounds) {
+                                    nL = op.cropLeft.coerceIn(0f, 0.92f)
+                                    nT = op.cropTop.coerceIn(0f, 0.92f)
+                                    nR = op.cropRight.coerceIn((nL + 0.06f).coerceAtMost(1f), 1f)
+                                    nB = op.cropBottom.coerceIn((nT + 0.06f).coerceAtMost(1f), 1f)
+                                    nP = op.cropPreset.ifBlank { "free" }
+                                } else if (op.cropPreset.isNotBlank()) {
+                                    nP = op.cropPreset
+                                    if (nP != "free") {
+                                        val box = computeCenteredCropBox(nP, pc.aspectRatio)
+                                        nL = box[0]; nT = box[1]; nR = box[2]; nB = box[3]
+                                    }
+                                }
+                                var nRot = if (op.hasCameraRotation) op.cameraRotationDeg else pc.rotationDeg
+                                if (op.cropRotate90Steps > 0) nRot = (nRot + op.cropRotate90Steps * 90f) % 360f
+                                var nFlip = if (op.hasCameraFlipX) op.cameraFlipX else pc.flipHorizontal
+                                if (op.toggleFlipHorizontal) nFlip = !nFlip
+                                val updPips = next.pipClips.toMutableList()
+                                updPips[pIdx] = pc.copy(
+                                    cropLeft = nL, cropTop = nT, cropRight = nR, cropBottom = nB,
+                                    cropAspectPreset = nP, rotationDeg = nRot, flipHorizontal = nFlip
+                                )
+                                next = next.copy(pipClips = updPips)
+                                appliedTimelineOps++
+                            }
+                        } else {
+                            var nL = next.cropLeft; var nT = next.cropTop; var nR = next.cropRight; var nB = next.cropBottom
+                            var nP = next.cropAspectPreset
+                            if (op.hasCropBounds) {
+                                nL = op.cropLeft.coerceIn(0f, 0.92f)
+                                nT = op.cropTop.coerceIn(0f, 0.92f)
+                                nR = op.cropRight.coerceIn((nL + 0.06f).coerceAtMost(1f), 1f)
+                                nB = op.cropBottom.coerceIn((nT + 0.06f).coerceAtMost(1f), 1f)
+                                nP = op.cropPreset.ifBlank { "free" }
+                            } else if (op.cropPreset.isNotBlank()) {
+                                nP = op.cropPreset
+                                if (nP != "free") {
+                                    val refClip = clips.getOrNull(op.clipIndex.coerceAtLeast(0)) ?: clips.firstOrNull()
+                                    val srcAr = refClip?.nativeAspectRatio() ?: (16f / 9f)
+                                    val box = computeCenteredCropBox(nP, srcAr)
+                                    nL = box[0]; nT = box[1]; nR = box[2]; nB = box[3]
+                                }
+                            }
+                            var nRot = if (op.hasCameraRotation) (((op.cameraRotationDeg.toInt() % 360) + 360) % 360) else next.rotationDeg
+                            if (op.cropRotate90Steps > 0) nRot = (nRot + op.cropRotate90Steps * 90) % 360
+                            var nFlip = if (op.hasCameraFlipX) op.cameraFlipX else next.flipHorizontal
+                            if (op.toggleFlipHorizontal) nFlip = !nFlip
+                            next = next.copy(
+                                cropLeft = nL, cropTop = nT, cropRight = nR, cropBottom = nB,
+                                cropAspectPreset = nP, rotationDeg = nRot, flipHorizontal = nFlip
                             )
                             appliedTimelineOps++
                         }
+                    }
+                    "reset_crop" -> {
+                        val targetingPip = op.pipId.isNotBlank() || op.pipIndex >= 0
+                        if (targetingPip && next.pipClips.isNotEmpty()) {
+                            val pIdx = if (op.pipId.isNotBlank()) next.pipClips.indexOfFirst { it.id == op.pipId }
+                            else op.pipIndex
+                            if (pIdx in next.pipClips.indices) {
+                                val updPips = next.pipClips.toMutableList()
+                                updPips[pIdx] = updPips[pIdx].copy(
+                                    cropLeft = 0f, cropTop = 0f, cropRight = 1f, cropBottom = 1f, cropAspectPreset = "free"
+                                )
+                                next = next.copy(pipClips = updPips)
+                                appliedTimelineOps++
+                            }
+                        } else {
+                            next = next.copy(
+                                cropLeft = 0f, cropTop = 0f, cropRight = 1f, cropBottom = 1f, cropAspectPreset = "free"
+                            )
+                            appliedTimelineOps++
+                        }
+                    }
+                    "set_clip_speed" -> {
+                        val targets = if (op.clipIndex < 0) clips.indices.toList()
+                        else if (op.clipIndex in clips.indices) listOf(op.clipIndex) else emptyList()
+                        for (idx in targets) {
+                            val c = clips[idx]
+                            val spd = op.speed.coerceIn(0.1f, 4.0f)
+                            clips[idx] = c.copy(
+                                speed = spd,
+                                keepPitch = if (op.hasKeepPitch) op.keepPitch else c.keepPitch,
+                                smoothSlowMo = if (op.hasSmoothSlowMo) op.smoothSlowMo else (spec.smoothSlowMo || spd < 0.92f)
+                            )
+                        }
+                        if (targets.isNotEmpty()) appliedTimelineOps++
+                    }
+                    "set_clip_stabilize" -> {
+                        val targets = if (op.clipIndex < 0) clips.indices.toList()
+                        else if (op.clipIndex in clips.indices) listOf(op.clipIndex) else emptyList()
+                        val lvl = op.stabilizeLevel.ifBlank { "standard" }
+                        var touched = 0
+                        for (idx in targets) {
+                            val c = clips[idx]
+                            if (!c.isPhoto) {
+                                clips[idx] = c.copy(stabilizeLevel = lvl)
+                                touched++
+                            }
+                        }
+                        if (touched > 0) appliedTimelineOps++
+                        else compilerWarnings += "set_clip_stabilize(${op.clipIndex}) skipped: photo clip or invalid index"
                     }
                     "set_clip_transition" -> {
                         if (op.clipIndex in 0 until clips.lastIndex) {
@@ -895,36 +1110,104 @@ object MakeEffectsCompiler {
         }
 
         // ------------------------------------------------------------------
-        // MODULE 5: Color Grade & Filter Mapping onto EditSnapshot
+        // MODULE 5: Color Grade & Filter Mapping onto EditSnapshot (100% Atomic UI Parity)
         // ------------------------------------------------------------------
-        if (spec.colorGrade.enabled) {
+        if (spec.colorGrade.enabled || spec.colorGrade.reset) {
             val cg = spec.colorGrade
-            val matchedPreset = VideoAdjustEngine.FILTER_PRESETS.firstOrNull { it.id == cg.presetId }?.id ?: "original"
-            val combinedBright = (cg.brightness * 0.45f + cg.exposure * 0.35f).coerceIn(-0.6f, 0.6f)
-            val combinedContrast = (1.0f + cg.contrast * 0.65f + cg.clarity * 0.22f).coerceIn(0.35f, 2.2f)
-            val combinedSat = (1.0f + cg.saturation * 0.85f + cg.vibrance * 0.45f).coerceIn(0f, 2.4f)
-            val combinedSharp = (cg.sharpen + cg.clarity * 0.4f).coerceIn(0f, 1f)
+            if (cg.reset) {
+                next = next.copy(
+                    filterPresetId = "original",
+                    filterStrength = 1.0f,
+                    brightness = 0f,
+                    contrast = 1f,
+                    warmth = 0f,
+                    saturation = 1f,
+                    highlight = 0f,
+                    shadow = 0f,
+                    vignette = 0f,
+                    sharpness = 0f,
+                    clarity = 0f,
+                    hslHue = List(8) { 0f },
+                    hslSat = List(8) { 0f },
+                    hslLum = List(8) { 0f },
+                    curveMaster = VideoAdjustEngine.DEFAULT_CURVE,
+                    curveRed = VideoAdjustEngine.DEFAULT_CURVE,
+                    curveGreen = VideoAdjustEngine.DEFAULT_CURVE,
+                    curveBlue = VideoAdjustEngine.DEFAULT_CURVE,
+                    lutPath = null,
+                    lutName = "",
+                    lutStrength = 1.0f
+                )
+            }
+            if (cg.enabled) {
+                val matchedPreset = if (cg.hasPreset || cg.presetId != "original") {
+                    VideoAdjustEngine.FILTER_PRESETS.firstOrNull { it.id == cg.presetId }?.id ?: "original"
+                } else next.filterPresetId
+                val nextFilterStrength = if (cg.hasPresetIntensity || cg.presetIntensity != 1.0f) cg.presetIntensity.coerceIn(0f, 1f) else next.filterStrength
+                val touchBright = cg.hasBrightness || cg.hasExposure || abs(cg.brightness) > 0.0001f || abs(cg.exposure) > 0.0001f
+                val combinedBright = if (touchBright) (cg.brightness * 0.45f + cg.exposure * 0.35f).coerceIn(-0.6f, 0.6f) else next.brightness
+                val touchContrast = cg.hasContrast || cg.hasClarity || abs(cg.contrast) > 0.0001f || abs(cg.clarity) > 0.0001f
+                val combinedContrast = if (touchContrast) (1.0f + cg.contrast * 0.65f + cg.clarity * 0.22f).coerceIn(0.35f, 2.2f) else next.contrast
+                val touchSat = cg.hasSaturation || cg.hasVibrance || abs(cg.saturation) > 0.0001f || abs(cg.vibrance) > 0.0001f
+                val combinedSat = if (touchSat) (1.0f + cg.saturation * 0.85f + cg.vibrance * 0.45f).coerceIn(0f, 2.4f) else next.saturation
+                val touchSharp = cg.hasSharpen || cg.hasClarity || abs(cg.sharpen) > 0.0001f || abs(cg.clarity) > 0.0001f
+                val combinedSharp = if (touchSharp) (cg.sharpen + cg.clarity * 0.4f).coerceIn(0f, 1f) else next.sharpness
 
-            val hList = if (abs(cg.hslHueShift) > 0.005f) List(8) { cg.hslHueShift } else next.hslHue
-            val sList = if (abs(cg.hslSatShift) > 0.005f) List(8) { cg.hslSatShift } else next.hslSat
-            val lList = if (abs(cg.hslLumShift) > 0.005f) List(8) { cg.hslLumShift } else next.hslLum
+                val hList = when {
+                    cg.hasHslHue -> cg.hslHue
+                    abs(cg.hslHueShift) > 0.005f -> List(8) { cg.hslHueShift }
+                    else -> next.hslHue
+                }
+                val sList = when {
+                    cg.hasHslSat -> cg.hslSat
+                    abs(cg.hslSatShift) > 0.005f -> List(8) { cg.hslSatShift }
+                    else -> next.hslSat
+                }
+                val lList = when {
+                    cg.hasHslLum -> cg.hslLum
+                    abs(cg.hslLumShift) > 0.005f -> List(8) { cg.hslLumShift }
+                    else -> next.hslLum
+                }
+                val nextLutPath = when {
+                    cg.clearLut -> null
+                    cg.hasLut -> cg.lutPath
+                    else -> next.lutPath
+                }
+                val nextLutName = when {
+                    cg.clearLut -> ""
+                    cg.hasLut -> cg.lutName.ifBlank { cg.lutPath?.substringAfterLast('/') ?: "" }
+                    else -> next.lutName
+                }
+                val nextLutStrength = when {
+                    cg.clearLut -> 1.0f
+                    cg.hasLutStrength -> cg.lutStrength.coerceIn(0f, 1f)
+                    else -> next.lutStrength
+                }
 
-            next = next.copy(
-                filterPresetId = matchedPreset,
-                filterStrength = cg.presetIntensity.coerceIn(0f, 1f),
-                brightness = combinedBright,
-                contrast = combinedContrast,
-                warmth = cg.temperature.coerceIn(-1f, 1f),
-                saturation = combinedSat,
-                highlight = cg.highlights.coerceIn(-1f, 1f),
-                shadow = cg.shadows.coerceIn(-1f, 1f),
-                vignette = cg.vignette.coerceIn(0f, 1f),
-                sharpness = combinedSharp,
-                clarity = cg.clarity.coerceIn(0f, 1f),
-                hslHue = hList,
-                hslSat = sList,
-                hslLum = lList
-            )
+                next = next.copy(
+                    filterPresetId = matchedPreset,
+                    filterStrength = nextFilterStrength,
+                    brightness = combinedBright,
+                    contrast = combinedContrast,
+                    warmth = if (cg.hasTemperature || abs(cg.temperature) > 0.0001f) cg.temperature.coerceIn(-1f, 1f) else next.warmth,
+                    saturation = combinedSat,
+                    highlight = if (cg.hasHighlights || abs(cg.highlights) > 0.0001f) cg.highlights.coerceIn(-1f, 1f) else next.highlight,
+                    shadow = if (cg.hasShadows || abs(cg.shadows) > 0.0001f) cg.shadows.coerceIn(-1f, 1f) else next.shadow,
+                    vignette = if (cg.hasVignette || abs(cg.vignette) > 0.0001f) cg.vignette.coerceIn(0f, 1f) else next.vignette,
+                    sharpness = combinedSharp,
+                    clarity = if (cg.hasClarity || abs(cg.clarity) > 0.0001f) cg.clarity.coerceIn(0f, 1f) else next.clarity,
+                    hslHue = hList,
+                    hslSat = sList,
+                    hslLum = lList,
+                    curveMaster = if (cg.hasCurveMaster) cg.curveMaster else next.curveMaster,
+                    curveRed = if (cg.hasCurveRed) cg.curveRed else next.curveRed,
+                    curveGreen = if (cg.hasCurveGreen) cg.curveGreen else next.curveGreen,
+                    curveBlue = if (cg.hasCurveBlue) cg.curveBlue else next.curveBlue,
+                    lutPath = nextLutPath,
+                    lutName = nextLutName,
+                    lutStrength = nextLutStrength
+                )
+            }
         }
 
         val prevPlan = current.activeEffectsPlan
@@ -935,16 +1218,17 @@ object MakeEffectsCompiler {
         // MODULE 7A: Kinetic Texts -> Real Editable TextClipItems (Single-Lane Horizontal Packing)
         // ------------------------------------------------------------------
         var addedTexts = 0
-        val shouldTouchTexts = spec.kineticTexts.isNotEmpty() ||
+        val wantsClearTexts = spec.timelineOps.any { it.op == "clear_texts" }
+        val shouldTouchTexts = wantsClearTexts || spec.kineticTexts.isNotEmpty() ||
             (!isMultiPass && next.textClips.any { it.id.startsWith("ai_txt_") }) ||
             delSet.any { d -> next.textClips.any { it.id == d || it.id == "ai_txt_$d" } }
         if (shouldTouchTexts) {
-            val mergedTexts = if (isMultiPass) {
-                next.textClips.filterNot { tc ->
+            val mergedTexts = when {
+                wantsClearTexts -> mutableListOf()
+                isMultiPass -> next.textClips.filterNot { tc ->
                     tc.id in delSet || tc.id.removePrefix("ai_txt_") in delSet
                 }.toMutableList()
-            } else {
-                next.textClips.filterNot { it.id.startsWith("ai_txt_") }.toMutableList()
+                else -> next.textClips.filterNot { it.id.startsWith("ai_txt_") }.toMutableList()
             }
 
             // Resolve timestamps against TRUE post-op safeTotal, then sort chronologically for clean Lane-0 packing
@@ -961,7 +1245,9 @@ object MakeEffectsCompiler {
 
             for ((idx, kt, span) in resolvedInputs) {
                 val (resolvedStart, dur) = span
-                val stableId = "ai_txt_${kt.id.ifBlank { "t_$idx" }}"
+                val rawId = kt.id.trim()
+                val existingDirect = rawId.isNotBlank() && mergedTexts.any { it.id == rawId }
+                val stableId = if (existingDirect) rawId else "ai_txt_${rawId.ifBlank { "t_$idx" }}"
                 mergedTexts.removeAll { it.id == stableId }
                 val lane = TextTimelineEngine.findFirstFreeLane(mergedTexts, resolvedStart, dur)
                 mergedTexts += TextClipItem(
@@ -1063,26 +1349,273 @@ object MakeEffectsCompiler {
             }
         }
 
-        // MODULE 7A-2: AI PIP Keyframes -> Apply directly onto existing PIP overlay clips
-        if (spec.pipKeyframes.isNotEmpty() && next.pipClips.isNotEmpty()) {
-            val updatedPips = next.pipClips.toMutableList()
-            for (pk in spec.pipKeyframes) {
-                val targetIdx = when {
-                    pk.pipId.isNotBlank() -> updatedPips.indexOfFirst { it.id == pk.pipId }
-                    pk.pipIndex in updatedPips.indices -> pk.pipIndex
-                    else -> -1
+        // MODULE 7A-2: AI PIP Ops & Keyframes -> Full 100% Atomic Control onto PIP overlay clips
+        val pipTimelineOps = spec.timelineOps.filter { it.op in setOf("split_pip", "copy_pip", "duplicate_pip", "delete_pip") }
+        val hasPipDeleteIds = delSet.any { d -> next.pipClips.any { it.id == d } }
+        if ((spec.pipKeyframes.isNotEmpty() || pipTimelineOps.isNotEmpty() || hasPipDeleteIds) && next.pipClips.isNotEmpty()) {
+            val updatedPips = next.pipClips.filterNot { it.id in delSet }.toMutableList()
+            fun findPipIdx(pipId: String, pipIdx: Int): Int = when {
+                pipId.isNotBlank() -> updatedPips.indexOfFirst { it.id == pipId }
+                pipIdx in updatedPips.indices -> pipIdx
+                else -> -1
+            }
+            fun executePipAction(idx: Int, action: String, atMs: Long) {
+                if (idx !in updatedPips.indices) return
+                val src = updatedPips[idx]
+                when (action) {
+                    "delete" -> updatedPips.removeAt(idx)
+                    "split" -> {
+                        if (src.durationMs >= 500L && updatedPips.size < 24) {
+                            val splitAt = if (atMs > src.startTimeMs + 200L && atMs < src.startTimeMs + src.durationMs - 200L) {
+                                atMs
+                            } else {
+                                src.startTimeMs + (src.durationMs / 2L)
+                            }
+                            val leftDur = (splitAt - src.startTimeMs).coerceAtLeast(200L)
+                            val rightDur = (src.startTimeMs + src.durationMs - splitAt).coerceAtLeast(200L)
+                            val left = src.copy(durationMs = leftDur)
+                            val right = src.copy(
+                                id = "pip_${UUID.randomUUID().toString().take(8)}",
+                                startTimeMs = splitAt,
+                                durationMs = rightDur,
+                                trimStartMs = src.trimStartMs + (leftDur * src.speed).toLong()
+                            )
+                            updatedPips[idx] = left
+                            updatedPips.add(idx + 1, right)
+                        }
+                    }
+                    "copy" -> {
+                        if (updatedPips.size < 24) {
+                            val startAt = (if (atMs >= 0L) atMs else src.startTimeMs).coerceIn(0L, (safeTotal - 200L).coerceAtLeast(0L))
+                            val copied = src.copy(
+                                id = "pip_${UUID.randomUUID().toString().take(8)}",
+                                startTimeMs = startAt,
+                                laneIndex = (src.laneIndex + 1).coerceAtMost(12),
+                                x = (src.x + 0.03f).coerceAtMost(0.92f),
+                                y = (src.y + 0.03f).coerceAtMost(0.92f)
+                            )
+                            updatedPips += copied
+                        }
+                    }
+                    "duplicate" -> {
+                        if (updatedPips.size < 24) {
+                            val nextStart = (src.startTimeMs + src.durationMs + 40L).coerceAtMost((safeTotal - 200L).coerceAtLeast(0L))
+                            val dup = src.copy(
+                                id = "pip_${UUID.randomUUID().toString().take(8)}",
+                                startTimeMs = nextStart,
+                                laneIndex = (src.laneIndex + 1).coerceAtMost(12),
+                                x = (src.x + 0.04f).coerceAtMost(0.90f),
+                                y = (src.y + 0.04f).coerceAtMost(0.90f)
+                            )
+                            updatedPips += dup
+                        }
+                    }
                 }
+            }
+            for (pk in spec.pipKeyframes) {
+                val targetIdx = findPipIdx(pk.pipId, pk.pipIndex)
                 if (targetIdx >= 0) {
                     val prev = updatedPips[targetIdx]
                     val mergedChannels = prev.keyframeChannels.toMutableMap().apply {
                         putAll(pk.keyframeChannels)
                     }
+                    var nextPanX = if (pk.resetCamera) 0f else prev.canvasPanX
+                    var nextPanY = if (pk.resetCamera) 0f else prev.canvasPanY
+                    var nextZoom = if (pk.resetCamera) 1.0f else prev.canvasZoom
+                    var nextCamRot = if (pk.resetCamera) 0f else prev.canvasRotationDeg
+                    if (pk.hasCameraPanX) nextPanX = pk.cameraPanX.coerceIn(-1.5f, 1.5f)
+                    if (pk.hasCameraPanY) nextPanY = pk.cameraPanY.coerceIn(-1.5f, 1.5f)
+                    if (pk.hasCameraZoom) nextZoom = pk.cameraZoom.coerceIn(0.1f, 5.0f)
+                    if (pk.hasCameraRotation) nextCamRot = pk.cameraRotationDeg.coerceIn(-180f, 180f)
+
+                    var nextPipPlan = prev.effectsPlan
+                    if (pk.clearCameraKeyframes || pk.cameraKeyframes.isNotEmpty() ||
+                        pk.clearComboAnimations || pk.comboAnimations.isNotEmpty() ||
+                        pk.clearVisualEffects || pk.visualEffects.isNotEmpty() ||
+                        pk.clearOverlayLayers || pk.overlayLayers.isNotEmpty() ||
+                        pk.clearMaskLayers || pk.maskLayers.isNotEmpty() ||
+                        pk.clearAdjustmentLayers || pk.adjustmentLayers.isNotEmpty() ||
+                        pk.clearSpeedRamps || pk.speedRamps.isNotEmpty()
+                    ) {
+                        val basePlan = nextPipPlan ?: CompiledEffectsPlan()
+                        fun <T> mergePipItems(oldList: List<T>, incoming: List<T>, clear: Boolean, idOf: (T) -> String): List<T> {
+                            if (clear) return incoming
+                            if (incoming.isEmpty()) return oldList
+                            val list = oldList.toMutableList()
+                            for (it in incoming) {
+                                val id = idOf(it)
+                                val idx = if (id.isNotBlank()) list.indexOfFirst { x -> idOf(x) == id } else -1
+                                if (idx >= 0) list[idx] = it else list += it
+                            }
+                            return list
+                        }
+                        nextPipPlan = basePlan.copy(
+                            cameraKeyframes = mergePipItems(basePlan.cameraKeyframes, pk.cameraKeyframes, pk.clearCameraKeyframes) { it.id }.sortedBy { it.timeMs },
+                            comboAnimations = mergePipItems(basePlan.comboAnimations, pk.comboAnimations, pk.clearComboAnimations) { it.id },
+                            visualEffects = mergePipItems(basePlan.visualEffects, pk.visualEffects, pk.clearVisualEffects) { it.id },
+                            overlayLayers = mergePipItems(basePlan.overlayLayers, pk.overlayLayers, pk.clearOverlayLayers) { it.id },
+                            maskLayers = mergePipItems(basePlan.maskLayers, pk.maskLayers, pk.clearMaskLayers) { it.id },
+                            adjustmentLayers = mergePipItems(basePlan.adjustmentLayers, pk.adjustmentLayers, pk.clearAdjustmentLayers) { it.id },
+                            speedRamps = when {
+                                pk.clearSpeedRamps -> pk.speedRamps
+                                pk.speedRamps.isNotEmpty() -> pk.speedRamps
+                                else -> basePlan.speedRamps
+                            }
+                        )
+                    }
+
+                    var pCL = prev.cropLeft; var pCT = prev.cropTop; var pCR = prev.cropRight; var pCB = prev.cropBottom
+                    var pCP = prev.cropAspectPreset
+                    if (pk.resetCrop) {
+                        pCL = 0f; pCT = 0f; pCR = 1f; pCB = 1f; pCP = "free"
+                    } else if (pk.hasCrop) {
+                        if (pk.hasCropExplicitBounds) {
+                            pCL = pk.cropLeft.coerceIn(0f, 0.92f)
+                            pCT = pk.cropTop.coerceIn(0f, 0.92f)
+                            pCR = pk.cropRight.coerceIn((pCL + 0.06f).coerceAtMost(1f), 1f)
+                            pCB = pk.cropBottom.coerceIn((pCT + 0.06f).coerceAtMost(1f), 1f)
+                            pCP = pk.cropAspectPreset.ifBlank { "free" }
+                        } else {
+                            pCP = pk.cropAspectPreset.ifBlank { "free" }
+                            if (pCP != "free") {
+                                val box = computeCenteredCropBox(pCP, prev.aspectRatio)
+                                pCL = box[0]; pCT = box[1]; pCR = box[2]; pCB = box[3]
+                            }
+                        }
+                    }
+                    var pRot = if (pk.hasRotation) pk.rotationDeg else prev.rotationDeg
+                    if (pk.rotate90Steps > 0) pRot = (pRot + pk.rotate90Steps * 90f) % 360f
+                    var pFlip = if (pk.hasFlipHorizontal) pk.flipHorizontal else prev.flipHorizontal
+                    if (pk.toggleFlipHorizontal) pFlip = !pFlip
+
                     updatedPips[targetIdx] = prev.copy(
                         blendMode = if (pk.blendMode.isNotBlank()) pk.blendMode else prev.blendMode,
                         blurRadius = pk.blurRadius ?: prev.blurRadius,
-                        keyframeChannels = mergedChannels
+                        keyframeChannels = mergedChannels,
+                        canvasPanX = nextPanX,
+                        canvasPanY = nextPanY,
+                        canvasZoom = nextZoom,
+                        canvasRotationDeg = nextCamRot,
+                        effectsPlan = nextPipPlan,
+                        cropLeft = pCL,
+                        cropTop = pCT,
+                        cropRight = pCR,
+                        cropBottom = pCB,
+                        cropAspectPreset = pCP,
+                        rotationDeg = pRot,
+                        flipHorizontal = pFlip,
+                        animationIn = if (pk.animationIn.isNotEmpty()) pk.animationIn else prev.animationIn,
+                        animationOut = if (pk.animationOut.isNotEmpty()) pk.animationOut else prev.animationOut,
+                        maskShape = when {
+                            pk.resetMask -> "none"
+                            pk.hasMaskShape -> pk.maskShape
+                            else -> prev.maskShape
+                        },
+                        maskFeather = when {
+                            pk.resetMask -> 0.05f
+                            pk.hasMaskFeather -> pk.maskFeather
+                            else -> prev.maskFeather
+                        },
+                        maskPosX = when {
+                            pk.resetMask -> 0.5f
+                            pk.hasMaskPosX -> pk.maskPosX
+                            else -> prev.maskPosX
+                        },
+                        maskPosY = when {
+                            pk.resetMask -> 0.5f
+                            pk.hasMaskPosY -> pk.maskPosY
+                            else -> prev.maskPosY
+                        },
+                        maskRotationDeg = when {
+                            pk.resetMask -> 0f
+                            pk.hasMaskRotation -> pk.maskRotationDeg
+                            else -> prev.maskRotationDeg
+                        },
+                        maskSpace = when {
+                            pk.resetMask -> "local"
+                            pk.hasMaskSpace -> pk.maskSpace
+                            else -> prev.maskSpace
+                        },
+                        chromaKeyEnabled = when {
+                            pk.resetChromaKey -> false
+                            pk.hasChromaEnabled -> pk.chromaEnabled
+                            pk.hasChromaColor || pk.hasChromaStrength || pk.hasChromaFeather || pk.hasChromaShadow || pk.hasChromaSpill -> true
+                            else -> prev.chromaKeyEnabled
+                        },
+                        chromaKeyColorHex = when {
+                            pk.resetChromaKey -> 0xFF00FF00L
+                            pk.hasChromaColor -> pk.chromaColorHex
+                            else -> prev.chromaKeyColorHex
+                        },
+                        chromaKeyStrength = when {
+                            pk.resetChromaKey -> 0.36f
+                            pk.hasChromaStrength -> pk.chromaStrength
+                            else -> prev.chromaKeyStrength
+                        },
+                        chromaKeyFeather = when {
+                            pk.resetChromaKey -> 0.22f
+                            pk.hasChromaFeather -> pk.chromaFeather
+                            else -> prev.chromaKeyFeather
+                        },
+                        chromaKeyShadow = when {
+                            pk.resetChromaKey -> 0.35f
+                            pk.hasChromaShadow -> pk.chromaShadow
+                            else -> prev.chromaKeyShadow
+                        },
+                        chromaKeySpill = when {
+                            pk.resetChromaKey -> 0.55f
+                            pk.hasChromaSpill -> pk.chromaSpill
+                            else -> prev.chromaKeySpill
+                        },
+                        cutoutPath = when {
+                            pk.clearCutout -> null
+                            pk.hasCutoutPath -> pk.cutoutPath
+                            else -> prev.cutoutPath
+                        },
+                        backgroundColorHex = when {
+                            pk.clearBackground -> 0x00000000L
+                            pk.hasBgColor -> pk.backgroundColorHex
+                            else -> prev.backgroundColorHex
+                        },
+                        filterPresetId = when {
+                            pk.clearAdjustmentLayers && !pk.hasFilterPreset -> "original"
+                            pk.hasFilterPreset -> VideoAdjustEngine.FILTER_PRESETS.firstOrNull { it.id == pk.filterPresetId }?.id ?: "original"
+                            else -> prev.filterPresetId
+                        },
+                        x = if (pk.hasPosX) pk.posX else prev.x,
+                        y = if (pk.hasPosY) pk.posY else prev.y,
+                        widthFrac = if (pk.hasWidthFrac) pk.widthFrac else prev.widthFrac,
+                        opacity = if (pk.hasOpacity) pk.opacity else prev.opacity,
+                        cornerRadius = if (pk.hasCornerRadius) pk.cornerRadius else prev.cornerRadius,
+                        borderWidthDp = if (pk.hasBorderWidth) pk.borderWidthDp else prev.borderWidthDp,
+                        borderColorHex = if (pk.hasBorderColor) pk.borderColorHex else prev.borderColorHex,
+                        startTimeMs = if (pk.hasStartTimeMs) pk.startTimeMs else prev.startTimeMs,
+                        durationMs = if (pk.hasDurationMs) pk.durationMs else prev.durationMs,
+                        trimStartMs = if (pk.hasTrimStartMs) pk.trimStartMs else prev.trimStartMs,
+                        laneIndex = if (pk.hasLaneIndex) pk.laneIndex else prev.laneIndex,
+                        speed = if (pk.hasSpeed) pk.speed else prev.speed,
+                        volume = if (pk.hasVolume) pk.volume else prev.volume,
+                        isReversed = when {
+                            pk.toggleReverse -> !prev.isReversed
+                            pk.hasIsReversed -> pk.isReversed
+                            else -> prev.isReversed
+                        },
+                        uriString = if (pk.replaceStorageUri.isNotBlank()) {
+                            val repl = if (pk.replaceStorageUri.startsWith("storage://")) {
+                                VirtualStorageUriResolver.resolve(pk.replaceStorageUri, storageItems)?.uriString
+                            } else pk.replaceStorageUri
+                            repl ?: prev.uriString
+                        } else prev.uriString
                     )
+                    if (pk.pipAction.isNotEmpty()) {
+                        executePipAction(targetIdx, pk.pipAction, pk.actionAtMs)
+                    }
                 }
+            }
+            for (pOp in pipTimelineOps) {
+                val pIdx = findPipIdx(pOp.pipId, if (pOp.pipIndex >= 0) pOp.pipIndex else pOp.clipIndex)
+                val act = pOp.op.removeSuffix("_pip")
+                executePipAction(pIdx, act, pOp.atMs)
             }
             next = next.copy(pipClips = updatedPips)
         }
@@ -1221,26 +1754,78 @@ object MakeEffectsCompiler {
                 smoothSlowMo = prevPlan.smoothSlowMo || spec.smoothSlowMo,
                 motionTile = if (spec.hasMotionTile) spec.motionTile else prevPlan.motionTile,
                 motionTileMirror = if (spec.hasMotionTile) spec.motionTileMirror else prevPlan.motionTileMirror,
-                autoMotionBlur = prevPlan.autoMotionBlur || spec.autoMotionBlur,
-                shutterAngle = if (spec.autoMotionBlur) spec.shutterAngle else prevPlan.shutterAngle,
-                perspectiveFov = if (spec.perspectiveFov != 45f) spec.perspectiveFov else prevPlan.perspectiveFov,
+                autoMotionBlur = if (spec.hasAutoMotionBlur) spec.autoMotionBlur else prevPlan.autoMotionBlur,
+                shutterAngle = if (spec.hasShutterAngle) spec.shutterAngle else prevPlan.shutterAngle,
+                perspectiveFov = if (spec.hasPerspectiveFov) spec.perspectiveFov else prevPlan.perspectiveFov,
                 detectedBeatMs = if (detectedBeatsMs.isNotEmpty()) detectedBeatsMs else prevPlan.detectedBeatMs,
-                speedRamps = if (spec.speedRamps.isNotEmpty()) spec.speedRamps else prevPlan.speedRamps,
+                speedRamps = if (spec.timelineOps.any { it.op == "clear_speed_ramps" }) spec.speedRamps else if (spec.speedRamps.isNotEmpty()) spec.speedRamps else prevPlan.speedRamps,
                 freezeFrames = if (spec.freezeFrames.isNotEmpty()) spec.freezeFrames else prevPlan.freezeFrames,
-                cameraKeyframes = mergeById(prevPlan.cameraKeyframes, spec.cameraKeyframes) { it.id }.sortedBy { it.timeMs },
-                comboAnimations = mergeById(prevPlan.comboAnimations, boundCombos) { it.id },
-                visualEffects = mergeById(prevPlan.visualEffects, boundVisuals) { it.id },
+                cameraKeyframes = if (spec.timelineOps.any { it.op == "clear_camera_keyframes" }) {
+                    spec.cameraKeyframes.sortedBy { it.timeMs }
+                } else {
+                    mergeById(prevPlan.cameraKeyframes, spec.cameraKeyframes) { it.id }.sortedBy { it.timeMs }
+                },
+                comboAnimations = if (spec.timelineOps.any { it.op == "clear_combo_animations" }) {
+                    boundCombos
+                } else {
+                    mergeById(prevPlan.comboAnimations, boundCombos) { it.id }
+                },
+                visualEffects = if (spec.timelineOps.any { it.op == "clear_visual_effects" }) {
+                    boundVisuals
+                } else {
+                    mergeById(prevPlan.visualEffects, boundVisuals) { it.id }
+                },
                 transitions = mergeById(prevPlan.transitions, boundTransitions) { it.id }.sortedBy { it.atMs },
-                colorGrade = if (spec.colorGrade.enabled) spec.colorGrade else prevPlan.colorGrade,
-                adjustmentLayers = mergeById(prevPlan.adjustmentLayers, resolvedAdjLayers) { it.id },
-                subjectFx = if (spec.subjectFx.enabled) spec.subjectFx else prevPlan.subjectFx,
-                subjectFxLayers = mergeById(prevPlan.subjectFxLayers, resolvedSubjectLayers) { it.id },
+                colorGrade = when {
+                    spec.timelineOps.any { it.op == "reset_filter" } || spec.colorGrade.reset -> com.neurasamu.build.neura_dub.model.EffectsColorGradeSpec(enabled = false)
+                    spec.colorGrade.enabled -> spec.colorGrade
+                    else -> prevPlan.colorGrade
+                },
+                adjustmentLayers = if (spec.timelineOps.any { it.op == "clear_adjustment_layers" }) {
+                    resolvedAdjLayers
+                } else {
+                    mergeById(prevPlan.adjustmentLayers, resolvedAdjLayers) { it.id }
+                },
+                subjectFx = when {
+                    spec.timelineOps.any { it.op == "clear_subject_fx" } -> com.neurasamu.build.neura_dub.model.EffectsSubjectFxSpec(enabled = false)
+                    spec.hasSubjectFx -> spec.subjectFx
+                    else -> prevPlan.subjectFx
+                },
+                subjectFxLayers = if (spec.timelineOps.any { it.op == "clear_subject_fx" }) {
+                    resolvedSubjectLayers
+                } else {
+                    mergeById(prevPlan.subjectFxLayers, resolvedSubjectLayers) { it.id }
+                },
                 collageLayers = mergeById(prevPlan.collageLayers, compiledCollages) { it.id },
-                cutoutReveals = mergeById(prevPlan.cutoutReveals, compiledCutouts) { it.id },
+                cutoutReveals = run {
+                    val clearCutOps = spec.timelineOps.filter { it.op == "clear_cutouts" }
+                    val baseCutouts = if (clearCutOps.isNotEmpty()) {
+                        if (clearCutOps.any { it.clipIndex < 0 }) emptyList()
+                        else {
+                            val clearIndices = clearCutOps.map { it.clipIndex }.toSet()
+                            prevPlan.cutoutReveals.filterNot { it.clipIndex in clearIndices }
+                        }
+                    } else prevPlan.cutoutReveals
+                    mergeById(baseCutouts, compiledCutouts) { it.id }
+                },
                 motionGraphics = mergeById(prevPlan.motionGraphics, expandedGraphics) { "${it.type}_${it.startMs}" },
-                overlayLayers = mergeById(prevPlan.overlayLayers, resolvedOverlayLayers) { it.id },
+                overlayLayers = if (spec.timelineOps.any { it.op == "clear_overlay_layers" }) {
+                    resolvedOverlayLayers
+                } else {
+                    mergeById(prevPlan.overlayLayers, resolvedOverlayLayers) { it.id }
+                },
                 sfxLayers = mergeById(prevPlan.sfxLayers, resolvedSfxLayers) { it.id },
-                maskLayers = mergeById(prevPlan.maskLayers, resolvedMaskLayers) { it.id },
+                maskLayers = run {
+                    val clearMasks = spec.clearMaskLayers || spec.timelineOps.any { it.op == "clear_masks" }
+                    val resetMask = spec.timelineOps.any { it.op == "reset_mask" }
+                    when {
+                        clearMasks -> resolvedMaskLayers
+                        resetMask -> prevPlan.maskLayers.map {
+                            it.copy(x = 0.5f, y = 0.5f, width = 0.65f, height = 0.65f, rotationDeg = 0f, feather = 0.08f, cornerRadius = 0.08f, invert = false)
+                        }
+                        else -> mergeById(prevPlan.maskLayers, resolvedMaskLayers) { it.id }
+                    }
+                },
                 audioAutomations = mergeById(prevPlan.audioAutomations, spec.audioAutomations) { it.id }
             )
         } else {
@@ -1730,5 +2315,34 @@ object MakeEffectsCompiler {
         } catch (_: Exception) {
             "{\n  \"schema_version\": 3,\n  \"mode\": \"patch\",\n  \"name\": \"${plan.name}\"\n}"
         }
+    }
+
+    internal fun computeCenteredCropBox(presetId: String, sourceAspectRatio: Float): FloatArray {
+        val safeSrc = sourceAspectRatio.coerceIn(0.15f, 4.0f)
+        val targetRatio = when (presetId) {
+            "original" -> safeSrc
+            "1_1" -> 1f
+            "4_5" -> 4f / 5f
+            "9_16" -> 9f / 16f
+            "16_9" -> 16f / 9f
+            "3_4" -> 3f / 4f
+            "4_3" -> 4f / 3f
+            "2_3" -> 2f / 3f
+            "3_2" -> 3f / 2f
+            else -> return floatArrayOf(0f, 0f, 1f, 1f)
+        }
+        val normRatio = (targetRatio / safeSrc).coerceIn(0.1f, 10f)
+        val cw: Float
+        val ch: Float
+        if (normRatio >= 1f) {
+            cw = 1f
+            ch = (1f / normRatio).coerceIn(0.08f, 1f)
+        } else {
+            ch = 1f
+            cw = normRatio.coerceIn(0.08f, 1f)
+        }
+        val l = (1f - cw) * 0.5f
+        val t = (1f - ch) * 0.5f
+        return floatArrayOf(l, t, l + cw, t + ch)
     }
 }
