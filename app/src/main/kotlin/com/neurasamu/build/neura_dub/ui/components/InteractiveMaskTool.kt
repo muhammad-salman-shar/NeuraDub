@@ -1,5 +1,7 @@
 package com.neurasamu.build.neura_dub.ui.components
 
+import kotlin.math.atan2
+
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -27,8 +29,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
+import com.neurasamu.build.neura_dub.ui.components.StudioModernSlider as Slider
+import com.neurasamu.build.neura_dub.ui.components.StudioSliderDefaults as SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -68,7 +70,82 @@ import kotlin.math.min
 import kotlin.math.sin
 
 private enum class MaskDragHandle {
-    NONE, MOVE, RESIZE_H, RESIZE_W, FEATHER, CORNER_RADIUS
+    NONE, MOVE, RESIZE_TOP, RESIZE_BOTTOM, RESIZE_RIGHT, RESIZE_LEFT, ROTATE_LINE, CORNER_RADIUS
+}
+
+/**
+ * Pure-Kotlin exact contour handle anchor coordinates (in mask-local px) for all 9 mask shapes,
+ * ensuring every reshape button sits directly on the visible cyan contour line.
+ */
+internal data class MaskContourHandles(
+    val top: Pair<Float, Float>? = null,
+    val bottom: Pair<Float, Float>? = null,
+    val right: Pair<Float, Float>? = null,
+    val left: Pair<Float, Float>? = null,
+    val rotateLine: Pair<Float, Float>? = null,
+    val corner: Pair<Float, Float>? = null
+)
+
+internal fun computeMaskContourHandlesLocal(
+    shape: String,
+    rw: Float,
+    rh: Float,
+    halfBand: Float,
+    boxMin: Float,
+    cornerRadius: Float
+): MaskContourHandles {
+    val hw = rw * 0.5f
+    val hh = rh * 0.5f
+    return when (shape) {
+        "linear" -> MaskContourHandles(
+            rotateLine = (boxMin * 0.28f) to 0f
+        )
+        "split" -> MaskContourHandles(
+            top = 0f to -halfBand,
+            bottom = 0f to halfBand
+        )
+        "triangle" -> MaskContourHandles(
+            top = 0f to -hh,
+            bottom = 0f to hh,
+            right = (hw * 0.5f) to 0f,
+            left = (-hw * 0.5f) to 0f
+        )
+        "heart" -> MaskContourHandles(
+            top = 0f to (-hh * 0.46f),
+            bottom = 0f to (hh * 0.92f),
+            right = (hw * 0.8775f) to (-hh * 0.194f),
+            left = (-hw * 0.8775f) to (-hh * 0.194f)
+        )
+        "teardrop" -> MaskContourHandles(
+            top = 0f to -hh,
+            bottom = 0f to hh,
+            right = hw to (hh * 0.40f),
+            left = -hw to (hh * 0.40f)
+        )
+        "star" -> MaskContourHandles(
+            top = 0f to -hh,
+            bottom = 0f to (hh * 0.42f),
+            right = (hw * 0.951f) to (-hh * 0.309f),
+            left = (-hw * 0.951f) to (-hh * 0.309f)
+        )
+        "rect" -> {
+            val c = min(rw, rh) * cornerRadius.coerceIn(0f, 0.5f)
+            val cornerOffset = c * 0.293f
+            MaskContourHandles(
+                top = 0f to -hh,
+                bottom = 0f to hh,
+                right = hw to 0f,
+                left = -hw to 0f,
+                corner = (-hw + cornerOffset) to (-hh + cornerOffset)
+            )
+        }
+        else -> MaskContourHandles(
+            top = 0f to -hh,
+            bottom = 0f to hh,
+            right = hw to 0f,
+            left = -hw to 0f
+        )
+    }
 }
 
 private data class InShotMaskOption(
@@ -103,14 +180,13 @@ fun InteractiveMaskStageOverlay(
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val boxW = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
         val boxH = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
-        val hitPx = with(density) { 28.dp.toPx() }
-        val featherOffsetPx = with(density) { 26.dp.toPx() }
+        val hitPx = with(density) { 26.dp.toPx() }
         val outlineStroke = with(density) { 2.dp.toPx() }
-        val handleR = with(density) { 9.dp.toPx() }
+        val handleR = with(density) { 8.5.dp.toPx() }
 
         val m = latestMask
-        val cx = m.x.coerceIn(0.05f, 0.95f) * boxW
-        val cy = m.y.coerceIn(0.05f, 0.95f) * boxH
+        val cx = m.x.coerceIn(0.02f, 0.98f) * boxW
+        val cy = m.y.coerceIn(0.02f, 0.98f) * boxH
         val rw = (boxW * m.width.coerceIn(0.08f, 1.6f)).coerceAtLeast(24f)
         val rh = (boxH * m.height.coerceIn(0.08f, 1.6f)).coerceAtLeast(24f)
         val halfBand = (min(boxW, boxH) * 0.5f * m.height.coerceIn(0.05f, 1.2f)).coerceAtLeast(14f)
@@ -122,28 +198,20 @@ fun InteractiveMaskStageOverlay(
         fun localToStage(lx: Float, ly: Float): Offset =
             Offset(cx + lx * cosA - ly * sinA, cy + lx * sinA + ly * cosA)
 
-        fun stageDeltaToLocal(dx: Float, dy: Float): Offset =
-            Offset(dx * cosA + dy * sinA, -dx * sinA + dy * cosA)
-
-        val topHandlePt = when (m.shape) {
-            "linear" -> null
-            "split" -> localToStage(0f, -halfBand)
-            else -> localToStage(0f, -rh * 0.5f)
-        }
-        val rightHandlePt = when (m.shape) {
-            "linear", "split" -> null
-            else -> localToStage(rw * 0.5f, 0f)
-        }
-        val featherDist = when (m.shape) {
-            "linear" -> featherOffsetPx + m.feather * min(boxW, boxH) * 0.16f
-            "split" -> halfBand + featherOffsetPx + m.feather * min(boxW, boxH) * 0.12f
-            else -> rh * 0.5f + featherOffsetPx + m.feather * min(boxW, boxH) * 0.12f
-        }
-        val featherHandlePt = localToStage(0f, featherDist)
-        val cornerHandlePt = if (m.shape == "rect") {
-            val inset = min(rw, rh) * m.cornerRadius.coerceIn(0f, 0.5f) * 0.4f
-            localToStage(-rw * 0.5f + inset + 6f, -rh * 0.5f + inset + 6f)
-        } else null
+        val handlesLocal = computeMaskContourHandlesLocal(
+            shape = m.shape,
+            rw = rw,
+            rh = rh,
+            halfBand = halfBand,
+            boxMin = min(boxW, boxH),
+            cornerRadius = m.cornerRadius
+        )
+        val topHandlePt = handlesLocal.top?.let { localToStage(it.first, it.second) }
+        val bottomHandlePt = handlesLocal.bottom?.let { localToStage(it.first, it.second) }
+        val rightHandlePt = handlesLocal.right?.let { localToStage(it.first, it.second) }
+        val leftHandlePt = handlesLocal.left?.let { localToStage(it.first, it.second) }
+        val rotateLineHandlePt = handlesLocal.rotateLine?.let { localToStage(it.first, it.second) }
+        val cornerHandlePt = handlesLocal.corner?.let { localToStage(it.first, it.second) }
 
         Box(
             modifier = Modifier
@@ -153,42 +221,41 @@ fun InteractiveMaskStageOverlay(
                         val firstDown = awaitFirstDown(requireUnconsumed = false)
                         val startPos = firstDown.position
 
-                        var dragMode = MaskDragHandle.MOVE
                         val cur = latestMask
-                        val curCx = cur.x * boxW
-                        val curCy = cur.y * boxH
+                        val curCx = cur.x.coerceIn(0.02f, 0.98f) * boxW
+                        val curCy = cur.y.coerceIn(0.02f, 0.98f) * boxH
                         val curRw = (boxW * cur.width.coerceIn(0.08f, 1.6f)).coerceAtLeast(24f)
                         val curRh = (boxH * cur.height.coerceIn(0.08f, 1.6f)).coerceAtLeast(24f)
                         val curHalfBand = (min(boxW, boxH) * 0.5f * cur.height.coerceIn(0.05f, 1.2f)).coerceAtLeast(14f)
                         val curRad = Math.toRadians(cur.rotationDeg.toDouble())
                         val cA = cos(curRad).toFloat()
                         val sA = sin(curRad).toFloat()
-                        fun pt(lx: Float, ly: Float) = Offset(curCx + lx * cA - ly * sA, curCy + lx * sA + ly * cA)
+                        fun pt(pair: Pair<Float, Float>) = Offset(
+                            curCx + pair.first * cA - pair.second * sA,
+                            curCy + pair.first * sA + pair.second * cA
+                        )
 
-                        val fDist = when (cur.shape) {
-                            "linear" -> featherOffsetPx + cur.feather * min(boxW, boxH) * 0.16f
-                            "split" -> curHalfBand + featherOffsetPx + cur.feather * min(boxW, boxH) * 0.12f
-                            else -> curRh * 0.5f + featherOffsetPx + cur.feather * min(boxW, boxH) * 0.12f
-                        }
-                        val fPt = pt(0f, fDist)
-                        val tPt = when (cur.shape) {
-                            "linear" -> null
-                            "split" -> pt(0f, -curHalfBand)
-                            else -> pt(0f, -curRh * 0.5f)
-                        }
-                        val rPt = when (cur.shape) {
-                            "linear", "split" -> null
-                            else -> pt(curRw * 0.5f, 0f)
-                        }
-                        val crPt = if (cur.shape == "rect") {
-                            val ins = min(curRw, curRh) * cur.cornerRadius.coerceIn(0f, 0.5f) * 0.4f
-                            pt(-curRw * 0.5f + ins + 6f, -curRh * 0.5f + ins + 6f)
-                        } else null
+                        val curHandles = computeMaskContourHandlesLocal(
+                            shape = cur.shape,
+                            rw = curRw,
+                            rh = curRh,
+                            halfBand = curHalfBand,
+                            boxMin = min(boxW, boxH),
+                            cornerRadius = cur.cornerRadius
+                        )
+                        val tPt = curHandles.top?.let(::pt)
+                        val bPt = curHandles.bottom?.let(::pt)
+                        val rPt = curHandles.right?.let(::pt)
+                        val lPt = curHandles.left?.let(::pt)
+                        val rotPt = curHandles.rotateLine?.let(::pt)
+                        val crPt = curHandles.corner?.let(::pt)
 
-                        dragMode = when {
-                            hypot(startPos.x - fPt.x, startPos.y - fPt.y) <= hitPx -> MaskDragHandle.FEATHER
-                            tPt != null && hypot(startPos.x - tPt.x, startPos.y - tPt.y) <= hitPx -> MaskDragHandle.RESIZE_H
-                            rPt != null && hypot(startPos.x - rPt.x, startPos.y - rPt.y) <= hitPx -> MaskDragHandle.RESIZE_W
+                        val dragMode = when {
+                            rotPt != null && hypot(startPos.x - rotPt.x, startPos.y - rotPt.y) <= hitPx -> MaskDragHandle.ROTATE_LINE
+                            tPt != null && hypot(startPos.x - tPt.x, startPos.y - tPt.y) <= hitPx -> MaskDragHandle.RESIZE_TOP
+                            bPt != null && hypot(startPos.x - bPt.x, startPos.y - bPt.y) <= hitPx -> MaskDragHandle.RESIZE_BOTTOM
+                            rPt != null && hypot(startPos.x - rPt.x, startPos.y - rPt.y) <= hitPx -> MaskDragHandle.RESIZE_RIGHT
+                            lPt != null && hypot(startPos.x - lPt.x, startPos.y - lPt.y) <= hitPx -> MaskDragHandle.RESIZE_LEFT
                             crPt != null && hypot(startPos.x - crPt.x, startPos.y - crPt.y) <= hitPx -> MaskDragHandle.CORNER_RADIUS
                             else -> MaskDragHandle.MOVE
                         }
@@ -209,35 +276,53 @@ fun InteractiveMaskStageOverlay(
                                     val nextH = (prev.height * zoom).coerceIn(0.08f, 1.6f)
                                     val nextRot = (prev.rotationDeg + rot) % 360f
                                     prev.copy(
-                                        x = (prev.x + pan.x / boxW).coerceIn(0.04f, 0.96f),
-                                        y = (prev.y + pan.y / boxH).coerceIn(0.04f, 0.96f),
+                                        x = (prev.x + pan.x / boxW).coerceIn(0.02f, 0.98f),
+                                        y = (prev.y + pan.y / boxH).coerceIn(0.02f, 0.98f),
                                         width = nextW,
                                         height = nextH,
                                         rotationDeg = nextRot
                                     )
                                 }
                             } else if (pan != Offset.Zero) {
-                                val local = stageDeltaToLocal(pan.x, pan.y)
+                                val pointerPos = event.changes.firstOrNull { it.pressed }?.position
                                 latestUpdate { prev ->
+                                    val pRad = Math.toRadians(prev.rotationDeg.toDouble())
+                                    val pCos = cos(pRad).toFloat()
+                                    val pSin = sin(pRad).toFloat()
+                                    val localDx = pan.x * pCos + pan.y * pSin
+                                    val localDy = -pan.x * pSin + pan.y * pCos
+                                    val hDenom = if (prev.shape == "split") min(boxW, boxH) else boxH
                                     when (dragMode) {
                                         MaskDragHandle.MOVE -> prev.copy(
-                                            x = (prev.x + pan.x / boxW).coerceIn(0.04f, 0.96f),
-                                            y = (prev.y + pan.y / boxH).coerceIn(0.04f, 0.96f)
+                                            x = (prev.x + pan.x / boxW).coerceIn(0.02f, 0.98f),
+                                            y = (prev.y + pan.y / boxH).coerceIn(0.02f, 0.98f)
                                         )
-                                        MaskDragHandle.RESIZE_H -> {
-                                            val deltaH = (-local.y * 2f) / (if (prev.shape == "split") min(boxW, boxH) else boxH)
+                                        MaskDragHandle.RESIZE_TOP -> {
+                                            val deltaH = (-localDy * 2f) / hDenom
                                             prev.copy(height = (prev.height + deltaH).coerceIn(0.08f, 1.6f))
                                         }
-                                        MaskDragHandle.RESIZE_W -> {
-                                            val deltaW = (local.x * 2f) / boxW
+                                        MaskDragHandle.RESIZE_BOTTOM -> {
+                                            val deltaH = (localDy * 2f) / hDenom
+                                            prev.copy(height = (prev.height + deltaH).coerceIn(0.08f, 1.6f))
+                                        }
+                                        MaskDragHandle.RESIZE_RIGHT -> {
+                                            val deltaW = (localDx * 2f) / boxW
                                             prev.copy(width = (prev.width + deltaW).coerceIn(0.08f, 1.6f))
                                         }
-                                        MaskDragHandle.FEATHER -> {
-                                            val deltaF = local.y / (min(boxW, boxH) * 0.25f)
-                                            prev.copy(feather = (prev.feather + deltaF).coerceIn(0f, 1f))
+                                        MaskDragHandle.RESIZE_LEFT -> {
+                                            val deltaW = (-localDx * 2f) / boxW
+                                            prev.copy(width = (prev.width + deltaW).coerceIn(0.08f, 1.6f))
+                                        }
+                                        MaskDragHandle.ROTATE_LINE -> {
+                                            if (pointerPos != null) {
+                                                val pCx = prev.x * boxW
+                                                val pCy = prev.y * boxH
+                                                val deg = Math.toDegrees(atan2((pointerPos.y - pCy).toDouble(), (pointerPos.x - pCx).toDouble())).toFloat()
+                                                prev.copy(rotationDeg = deg)
+                                            } else prev
                                         }
                                         MaskDragHandle.CORNER_RADIUS -> {
-                                            val deltaR = (local.x + local.y) / (min(boxW, boxH) * 0.45f)
+                                            val deltaR = (localDx + localDy) / (min(boxW, boxH) * 0.45f)
                                             prev.copy(cornerRadius = (prev.cornerRadius + deltaR).coerceIn(0f, 0.5f))
                                         }
                                         else -> prev
@@ -270,29 +355,30 @@ fun InteractiveMaskStageOverlay(
                     }
                 }
 
-                // Draw top height-resize handle
-                topHandlePt?.let { pt ->
+                fun drawVerticalHandle(pt: Offset) {
                     drawCircle(Color.White, radius = handleR, center = pt)
                     drawCircle(cyan, radius = handleR, center = pt, style = Stroke(width = 2f))
-                    // Up/down tiny indicator
-                    drawLine(Color.Black, Offset(pt.x, pt.y - 4f), Offset(pt.x, pt.y + 4f), strokeWidth = 2.2f, cap = StrokeCap.Round)
+                    drawLine(Color.Black, Offset(pt.x, pt.y - 3.8f), Offset(pt.x, pt.y + 3.8f), strokeWidth = 2.2f, cap = StrokeCap.Round)
                 }
-                // Draw right width-resize handle
-                rightHandlePt?.let { pt ->
-                    drawCircle(Color.White, radius = handleR, center = pt)
-                    drawCircle(cyan, radius = handleR, center = pt, style = Stroke(width = 2f))
-                    drawLine(Color.Black, Offset(pt.x - 4f, pt.y), Offset(pt.x + 4f, pt.y), strokeWidth = 2.2f, cap = StrokeCap.Round)
-                }
-                // Draw bottom feather (=) handle
-                drawCircle(Color.White, radius = handleR * 1.05f, center = featherHandlePt)
-                drawCircle(cyan, radius = handleR * 1.05f, center = featherHandlePt, style = Stroke(width = 2f))
-                drawLine(Color.Black, Offset(featherHandlePt.x - 4.5f, featherHandlePt.y - 2.2f), Offset(featherHandlePt.x + 4.5f, featherHandlePt.y - 2.2f), strokeWidth = 2f, cap = StrokeCap.Round)
-                drawLine(Color.Black, Offset(featherHandlePt.x - 4.5f, featherHandlePt.y + 2.2f), Offset(featherHandlePt.x + 4.5f, featherHandlePt.y + 2.2f), strokeWidth = 2f, cap = StrokeCap.Round)
 
-                // Draw corner-radius handle for Rectangle
+                fun drawHorizontalHandle(pt: Offset) {
+                    drawCircle(Color.White, radius = handleR, center = pt)
+                    drawCircle(cyan, radius = handleR, center = pt, style = Stroke(width = 2f))
+                    drawLine(Color.Black, Offset(pt.x - 3.8f, pt.y), Offset(pt.x + 3.8f, pt.y), strokeWidth = 2.2f, cap = StrokeCap.Round)
+                }
+
+                topHandlePt?.let(::drawVerticalHandle)
+                bottomHandlePt?.let(::drawVerticalHandle)
+                rightHandlePt?.let(::drawHorizontalHandle)
+                leftHandlePt?.let(::drawHorizontalHandle)
+                rotateLineHandlePt?.let { pt ->
+                    drawCircle(Color.White, radius = handleR, center = pt)
+                    drawCircle(cyan, radius = handleR, center = pt, style = Stroke(width = 2f))
+                    drawCircle(cyan, radius = 3.2f, center = pt)
+                }
                 cornerHandlePt?.let { pt ->
-                    drawCircle(StudioCyan, radius = handleR * 0.85f, center = pt)
-                    drawCircle(Color.White, radius = handleR * 0.85f, center = pt, style = Stroke(width = 2f))
+                    drawCircle(StudioCyan, radius = handleR * 0.82f, center = pt)
+                    drawCircle(Color.White, radius = handleR * 0.82f, center = pt, style = Stroke(width = 2f))
                 }
             }
         }

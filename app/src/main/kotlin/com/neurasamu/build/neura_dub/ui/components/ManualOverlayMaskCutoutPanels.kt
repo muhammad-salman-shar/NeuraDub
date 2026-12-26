@@ -19,8 +19,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
+import com.neurasamu.build.neura_dub.ui.components.StudioModernSlider as Slider
+import com.neurasamu.build.neura_dub.ui.components.StudioSliderDefaults as SliderDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.foundation.Canvas
@@ -480,29 +480,41 @@ fun ManualCutoutSheet(
             }
 
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (targetPip == null) {
                     SheetActionPill("Add BG (Color / Image)", accent = StudioCyan, onClick = onOpenBackgroundTool)
                 }
-                val hasRemoveCutout = if (targetPip != null) !targetPip.cutoutPath.isNullOrBlank() else cutouts.isNotEmpty()
-                if (hasRemoveCutout) {
-                    SheetActionPill("Remove Cutout ×", accent = StudioRose) {
-                        if (targetPip != null) {
+                if (targetPip != null) {
+                    if (!targetPip.cutoutPath.isNullOrBlank()) {
+                        val pipIdx = project.editState.pipClips.indexOfFirst { it.id == targetPip.id }.coerceAtLeast(0)
+                        SheetActionPill("Cutout #${pipIdx + 1} ×", accent = StudioRose) {
                             val pid = targetPip.id
                             onUpdateEdit { snap ->
                                 snap.copy(pipClips = snap.pipClips.map { pc ->
                                     if (pc.id == pid) pc.copy(cutoutPath = null) else pc
                                 })
                             }
-                        } else {
+                            status = "PIP #${pipIdx + 1} cutout removed"
+                        }
+                    }
+                } else {
+                    val cutoutClipIndices = cutouts.map { it.clipIndex }.distinct().sorted()
+                    cutoutClipIndices.forEach { cIdx ->
+                        SheetActionPill("Cutout #${cIdx + 1} ×", accent = StudioRose) {
                             onUpdateEdit { snap ->
                                 val p = snap.ensureManualPlan()
-                                snap.copy(activeEffectsPlan = p.copy(cutoutReveals = emptyList()))
+                                snap.copy(
+                                    activeEffectsPlan = p.copy(
+                                        cutoutReveals = p.cutoutReveals.filterNot { it.clipIndex == cIdx }
+                                    )
+                                )
                             }
+                            status = "Clip #${cIdx + 1} cutout removed"
                         }
-                        status = "Cutout removed"
                     }
                 }
             }
@@ -633,21 +645,53 @@ fun ManualCutoutSheet(
             }
 
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                SheetActionPill("Add BG (Color / Image)", accent = StudioCyan, onClick = onOpenBackgroundTool)
-                if (ckEnabled) {
-                    SheetActionPill("Reset Chroma", accent = StudioRose) {
-                        updateActiveClip {
-                            it.copy(
-                                chromaKeyEnabled = false,
-                                chromaKeyColorHex = 0xFF00FF00L,
-                                chromaKeyStrength = 0.36f,
-                                chromaKeyFeather = 0.22f,
-                                chromaKeyShadow = 0.35f,
-                                chromaKeySpill = 0.55f
-                            )
+                if (targetPip == null) {
+                    SheetActionPill("Add BG (Color / Image)", accent = StudioCyan, onClick = onOpenBackgroundTool)
+                }
+                if (targetPip != null) {
+                    if (ckEnabled) {
+                        val pipIdx = project.editState.pipClips.indexOfFirst { it.id == targetPip.id }.coerceAtLeast(0)
+                        SheetActionPill("Chroma #${pipIdx + 1} ×", accent = StudioRose) {
+                            updateActiveClip {
+                                it.copy(
+                                    chromaKeyEnabled = false,
+                                    chromaKeyColorHex = 0xFF00FF00L,
+                                    chromaKeyStrength = 0.36f,
+                                    chromaKeyFeather = 0.22f,
+                                    chromaKeyShadow = 0.35f,
+                                    chromaKeySpill = 0.55f
+                                )
+                            }
+                            onToggleChromaReticle(false)
+                            status = "PIP #${pipIdx + 1} chroma removed"
+                        }
+                    }
+                } else {
+                    val chromaClips = clips.mapIndexedNotNull { idx, c -> if (c.chromaKeyEnabled) idx to c.id else null }
+                    chromaClips.forEach { (cIdx, cid) ->
+                        SheetActionPill("Chroma #${cIdx + 1} ×", accent = StudioRose) {
+                            onUpdateEdit { snap ->
+                                val list = if (snap.videoClips.isNotEmpty()) snap.videoClips else project.effectiveVideoClips()
+                                snap.copy(videoClips = list.map { c ->
+                                    if (c.id == cid) {
+                                        c.copy(
+                                            chromaKeyEnabled = false,
+                                            chromaKeyColorHex = 0xFF00FF00L,
+                                            chromaKeyStrength = 0.36f,
+                                            chromaKeyFeather = 0.22f,
+                                            chromaKeyShadow = 0.35f,
+                                            chromaKeySpill = 0.55f
+                                        )
+                                    } else c
+                                })
+                            }
+                            if (cid == activeClip?.id) onToggleChromaReticle(false)
+                            status = "Clip #${cIdx + 1} chroma removed"
                         }
                     }
                 }

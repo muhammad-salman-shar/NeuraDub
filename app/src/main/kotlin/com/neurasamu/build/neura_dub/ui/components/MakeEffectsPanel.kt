@@ -593,78 +593,6 @@ fun MakeEffectsBottomSheetContent(
             }
         }
 
-        // 3. 10 Ready-Made Master Prompt Cards (Name + Copy Icon ONLY)
-        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            Text(
-                text = "PROMPT CARDS",
-                color = TextSecondary,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 0.8.sp
-            )
-            val rows = MakeEffectsPrompts.PROMPT_CARDS.chunked(2)
-            rows.forEach { pair ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    pair.forEach { card ->
-                        val isCopied = copiedPromptId == card.id
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (isCopied) StudioGreen.copy(alpha = 0.14f) else Color(0xFF1F222C))
-                                .border(
-                                    1.dp,
-                                    if (isCopied) StudioGreen.copy(alpha = 0.65f) else StudioBorder,
-                                    RoundedCornerShape(10.dp)
-                                )
-                                .clickable {
-                                    val fullPrompt = MakeEffectsPrompts.buildStage2JsonPrompt(
-                                        card = card,
-                                        videoDurationMs = videoDurationMs,
-                                        videoWidth = videoWidth,
-                                        videoHeight = videoHeight,
-                                        clipCount = clipCount,
-                                        clipSummary = clipSummary,
-                                        beatSummary = beatSummary,
-                                        canvasSummary = canvasSummary,
-                                        audioSummary = audioSummary,
-                                        safeZoneSummary = safeZoneSummary
-                                    )
-                                    clipboard.setText(AnnotatedString(fullPrompt))
-                                    copiedPromptId = card.id
-                                }
-                                .padding(horizontal = 10.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = card.title,
-                                color = if (isCopied) StudioGreen else TextPrimary,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Icon(
-                                imageVector = if (isCopied) StudioIcons.CheckMark else StudioIcons.CopyClipboard,
-                                contentDescription = "Copy prompt",
-                                tint = if (isCopied) StudioGreen else StudioCyan,
-                                modifier = Modifier.size(15.dp)
-                            )
-                        }
-                    }
-                    if (pair.size == 1) {
-                        Spacer(modifier = Modifier.weight(1f))
-                    }
-                }
-            }
-        }
-
         // 4. Saved Presets Strip (when user has saved custom presets)
         if (savedPresets.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -753,6 +681,14 @@ fun MakeEffectsBottomSheetContent(
                             codeText = clipText
                             onClearStatus()
                         }
+                    }
+                    CompactIconAction(
+                        icon = StudioIcons.CloseCross,
+                        label = "Clear",
+                        tint = StudioRose
+                    ) {
+                        codeText = ""
+                        onClearStatus()
                     }
                     CompactIconAction(
                         icon = if (justCopiedCode) StudioIcons.CheckMark else StudioIcons.CopyClipboard,

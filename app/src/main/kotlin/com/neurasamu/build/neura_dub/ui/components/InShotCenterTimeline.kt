@@ -751,7 +751,7 @@ fun InShotCenterTimeline(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(state = scrollState, enabled = !isPinchZooming && draggingAudioClipId == null && draggingTextClipId == null && !isVideoReorderMode && !isDraggingTrimHandle),
+                    .horizontalScroll(state = scrollState, enabled = !isPinchZooming && draggingAudioClipId == null && draggingTextClipId == null && draggingAnimId == null && draggingFxId == null && draggingAdjId == null && draggingPipId == null && !isVideoReorderMode && !isDraggingTrimHandle),
                 verticalAlignment = Alignment.Bottom
             ) {
                 Spacer(modifier = Modifier.width(startSpacerDp))
@@ -906,6 +906,7 @@ fun InShotCenterTimeline(
                                 verticalArrangement = Arrangement.spacedBy(animTrackGap)
                             ) {
                                 for (laneIdx in (animLaneCount - 1) downTo 0) {
+                                    key(laneIdx) {
                                     val laneClips = animClips.filter { it.laneIndex.coerceIn(0, StripLaneCollisionEngine.MAX_STRIP_LANES - 1) == laneIdx }
                                     val laneHasDrag = laneClips.any { it.id == draggingAnimId }
                                     Box(
@@ -938,6 +939,7 @@ fun InShotCenterTimeline(
                                                 )
                                             }
                                         }
+                                    }
                                     }
                                 }
                             }
@@ -974,6 +976,7 @@ fun InShotCenterTimeline(
                                 verticalArrangement = Arrangement.spacedBy(fxTrackGap)
                             ) {
                                 for (laneIdx in (fxLaneCount - 1) downTo 0) {
+                                    key(laneIdx) {
                                     val laneClips = fxClips.filter { it.laneIndex.coerceIn(0, StripLaneCollisionEngine.MAX_STRIP_LANES - 1) == laneIdx }
                                     val laneHasDrag = laneClips.any { it.id == draggingFxId }
                                     Box(
@@ -1006,6 +1009,7 @@ fun InShotCenterTimeline(
                                                 )
                                             }
                                         }
+                                    }
                                     }
                                 }
                             }
@@ -1042,6 +1046,7 @@ fun InShotCenterTimeline(
                                 verticalArrangement = Arrangement.spacedBy(adjTrackGap)
                             ) {
                                 for (laneIdx in (adjLaneCount - 1) downTo 0) {
+                                    key(laneIdx) {
                                     val laneClips = adjLayers.filter { it.laneIndex.coerceIn(0, StripLaneCollisionEngine.MAX_STRIP_LANES - 1) == laneIdx }
                                     val laneHasDrag = laneClips.any { it.id == draggingAdjId }
                                     Box(
@@ -1074,6 +1079,7 @@ fun InShotCenterTimeline(
                                                 )
                                             }
                                         }
+                                    }
                                     }
                                 }
                             }
@@ -1126,6 +1132,7 @@ fun InShotCenterTimeline(
                                 verticalArrangement = Arrangement.spacedBy(pipTrackGap)
                             ) {
                                 for (laneIdx in (pipLaneCount - 1) downTo 0) {
+                                    key(laneIdx) {
                                     val laneClips = pipClips.filter { it.laneIndex.coerceIn(0, StripLaneCollisionEngine.MAX_STRIP_LANES - 1) == laneIdx }
                                     val laneHasDrag = laneClips.any { it.id == draggingPipId }
                                     Box(
@@ -1157,6 +1164,7 @@ fun InShotCenterTimeline(
                                                 )
                                             }
                                         }
+                                    }
                                     }
                                 }
                             }
