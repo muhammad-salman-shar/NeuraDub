@@ -1112,7 +1112,7 @@ object MakeEffectsCompiler {
         // ------------------------------------------------------------------
         // MODULE 5: Color Grade & Filter Mapping onto EditSnapshot (100% Atomic UI Parity)
         // ------------------------------------------------------------------
-        next = applyColorGradeToSnapshot(next, spec.colorGrade)
+        next = applyColorGradeToSnapshot(next, spec)
         val prevPlan = current.activeEffectsPlan
         val isMultiPass = (spec.mode == "merge" || spec.mode == "patch") && prevPlan != null
         val delSet = spec.deleteIds.toSet()
@@ -1570,10 +1570,9 @@ object MakeEffectsCompiler {
 
     private fun applyColorGradeToSnapshot(
         initial: EditSnapshot,
-        colorGrade: com.neurasamu.build.neura_dub.model.EffectsColorGradeSpec
+        spec: MakeEffectsSpec
     ): EditSnapshot {
         var next = initial
-        val spec = object { val colorGrade = colorGrade }
         if (spec.colorGrade.enabled || spec.colorGrade.reset) {
             val cg = spec.colorGrade
             if (cg.reset) {
