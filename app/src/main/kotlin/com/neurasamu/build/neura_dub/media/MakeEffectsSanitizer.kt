@@ -1295,7 +1295,7 @@ object MakeEffectsSanitizer {
             )
         }
 
-        val pipKeyframes = parsePipKeyframes(root, warnings)
+        val pipKeyframes = parsePipKeyframes(root, warnings, defaultPerspectiveFov)
         val autoSmoothSlowMo = smoothSlowMo ||
             speedRamps.any { it.speed < 0.92f } ||
             audioFx.slowedReverb
@@ -1708,7 +1708,8 @@ object MakeEffectsSanitizer {
 
     private fun parsePipKeyframes(
         root: JsonObject,
-        warnings: MutableList<String>
+        warnings: MutableList<String>,
+        defaultPerspectiveFov: Float
     ): List<EffectsPipKeyframeSpec> {
         val pipKeyframes = mutableListOf<EffectsPipKeyframeSpec>()
         root.arrAny("pip_keyframes", "pipKeyframes", "pip_animations", "pip_ops")?.forEach { el ->
