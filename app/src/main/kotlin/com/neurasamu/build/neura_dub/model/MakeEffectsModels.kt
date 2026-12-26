@@ -488,11 +488,21 @@ data class EffectsTimelineOp(
 @Serializable
 data class EffectsCanvasOps(
     val enabled: Boolean = false,
+    val clipIndex: Int = -1, // -1 = all clips / global, 0..N = specific video clip
+    val applyAll: Boolean = false,
+    val presetId: String = "",
     val aspectRatio: String = "",
     val bgMode: String = "",
     val bgColorHex: Long = 0xFF000000,
     val hasBgColor: Boolean = false,
+    val bgImageUri: String = "",
+    val clearBg: Boolean = false,
     val fitMode: String = "",
+    val toggleFitFill: Boolean = false,
+    val align: String = "", // "start"|"end"|"left"|"right"|"top"|"bottom"|"center"
+    val resetFraming: Boolean = false,
+    val hasMirrorEdges: Boolean = false,
+    val mirrorEdges: Boolean = false,
     val hasRotation: Boolean = false,
     val rotationDeg: Int = 0,
     val hasZoom: Boolean = false,
@@ -503,6 +513,8 @@ data class EffectsCanvasOps(
     val panY: Float = 0f,
     val hasFlipHorizontal: Boolean = false,
     val flipHorizontal: Boolean = false,
+    val hasFlipVertical: Boolean = false,
+    val flipVertical: Boolean = false,
     val hasBgGradientEnd: Boolean = false,
     val bgGradientEndHex: Long = 0xFF000000,
     val hasCrop: Boolean = false,
@@ -510,7 +522,17 @@ data class EffectsCanvasOps(
     val cropTop: Float = 0f,
     val cropRight: Float = 1f,
     val cropBottom: Float = 1f,
-    val cropAspectPreset: String = "free"
+    val cropAspectPreset: String = "free",
+    val hasWatermarkEnabled: Boolean = false,
+    val watermarkEnabled: Boolean = true,
+    val hasWatermarkX: Boolean = false,
+    val watermarkX: Float = 0.04f,
+    val hasWatermarkY: Boolean = false,
+    val watermarkY: Float = 0.04f,
+    val hasWatermarkScale: Boolean = false,
+    val watermarkScale: Float = 1.0f,
+    val hasWatermarkOpacity: Boolean = false,
+    val watermarkOpacity: Float = 0.88f
 )
 
 @Serializable
@@ -565,6 +587,7 @@ data class MakeEffectsSpec(
     val deleteIds: List<String> = emptyList(),
     val name: String = "Custom AI Effect",
     val smoothSlowMo: Boolean = false,
+    val hasMotionTile: Boolean = false,
     val motionTile: Boolean = false,
     val motionTileMirror: Boolean = true,
     val autoMotionBlur: Boolean = false,

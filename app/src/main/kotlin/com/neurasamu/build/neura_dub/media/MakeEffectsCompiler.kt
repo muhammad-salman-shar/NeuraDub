@@ -1,5 +1,7 @@
 package com.neurasamu.build.neura_dub.media
 
+import com.neurasamu.build.neura_dub.model.parseAspectRatioOrNull
+
 import com.neurasamu.build.neura_dub.model.PipClipItem
 import com.neurasamu.build.neura_dub.model.VirtualMediaKind
 import com.neurasamu.build.neura_dub.model.VirtualStorageItem
@@ -67,7 +69,12 @@ object MakeEffectsCompiler {
             val co = spec.canvasOps
             var nextAr = next.aspectRatio
             var nextPreset = next.canvasPresetId
-            if (co.aspectRatio.isNotEmpty()) {
+            if (co.presetId.isNotEmpty()) {
+                val (presetId, label) = mapAspectRatioToPreset(co.presetId)
+                nextPreset = presetId
+                nextAr = label
+                appliedCanvasOps = true
+            } else if (co.aspectRatio.isNotEmpty()) {
                 val (presetId, label) = mapAspectRatioToPreset(co.aspectRatio)
                 nextPreset = presetId
                 nextAr = label
@@ -75,49 +82,76 @@ object MakeEffectsCompiler {
             }
             var nextBgMode = next.canvasBgMode
             var nextBgColor = next.canvasBgColorHex
-            if (co.bgMode.isNotEmpty()) {
-                nextBgMode = co.bgMode
+            var nextBgGradEnd = next.canvasBgGradientEndHex
+            var nextBgImageUri = next.canvasBgImageUri
+            if (co.clearBg) {
+                nextBgMode = "black"
+                nextBgColor = 0xFF000000
+                nextBgGradEnd = 0xFF000000
+                nextBgImageUri = null
                 appliedCanvasOps = true
+            } else {
+                if (co.bgMode.isNotEmpty()) {
+                    nextBgMode = co.bgMode
+                    appliedCanvasOps = true
+                }
+                if (co.hasBgColor) {
+                    nextBgColor = co.bgColorHex
+                    if (nextBgMode != "solid_color" && nextBgMode != "gradient") nextBgMode = "solid_color"
+                    appliedCanvasOps = true
+                }
+                if (co.hasBgGradientEnd) {
+                    nextBgGradEnd = co.bgGradientEndHex
+                    if (nextBgMode != "gradient") nextBgMode = "gradient"
+                    appliedCanvasOps = true
+                }
+                if (co.bgImageUri.isNotEmpty()) {
+                    val resolvedStorage = if (co.bgImageUri.startsWith("storage://")) {
+                        VirtualStorageUriResolver.resolve(co.bgImageUri, storageItems)?.uriString
+                    } else co.bgImageUri
+                    if (!resolvedStorage.isNullOrBlank()) {
+                        nextBgImageUri = resolvedStorage
+                        nextBgMode = "image"
+                        appliedCanvasOps = true
+                    } else {
+                        compilerWarnings += "canvas_ops.bg_image_uri('${co.bgImageUri}') skipped: image not found in Virtual Storage"
+                    }
+                }
             }
-            if (co.hasBgColor) {
-                nextBgColor = co.bgColorHex
-                if (nextBgMode != "solid_color") nextBgMode = "solid_color"
-                appliedCanvasOps = true
-            }
+
             var nextFitMode = next.canvasFitMode
             if (co.fitMode.isNotEmpty()) {
                 nextFitMode = co.fitMode
                 appliedCanvasOps = true
             }
             var nextRot = next.rotationDeg
-            if (co.hasRotation) {
+            if (co.hasRotation && co.clipIndex < 0) {
                 nextRot = co.rotationDeg
                 appliedCanvasOps = true
             }
             var nextZoom = next.canvasZoom
             if (co.hasZoom) {
-                nextZoom = co.zoom.coerceIn(0.25f, 4.0f)
+                nextZoom = co.zoom.coerceIn(0.1f, 5.0f)
                 appliedCanvasOps = true
             }
             var nextPanX = next.canvasPanX
             if (co.hasPanX) {
-                nextPanX = co.panX.coerceIn(-1.2f, 1.2f)
+                nextPanX = co.panX.coerceIn(-1.5f, 1.5f)
                 appliedCanvasOps = true
             }
             var nextPanY = next.canvasPanY
             if (co.hasPanY) {
-                nextPanY = co.panY.coerceIn(-1.2f, 1.2f)
+                nextPanY = co.panY.coerceIn(-1.5f, 1.5f)
                 appliedCanvasOps = true
             }
             var nextFlip = next.flipHorizontal
-            if (co.hasFlipHorizontal) {
+            if (co.hasFlipHorizontal && co.clipIndex < 0) {
                 nextFlip = co.flipHorizontal
                 appliedCanvasOps = true
             }
-            var nextBgGradEnd = next.canvasBgGradientEndHex
-            if (co.hasBgGradientEnd) {
-                nextBgGradEnd = co.bgGradientEndHex
-                if (nextBgMode != "gradient") nextBgMode = "gradient"
+            var nextMirrorEdges = next.canvasMirrorEdges
+            if (co.hasMirrorEdges) {
+                nextMirrorEdges = co.mirrorEdges
                 appliedCanvasOps = true
             }
             var nextCL = next.cropLeft
@@ -133,14 +167,116 @@ object MakeEffectsCompiler {
                 nextCP = co.cropAspectPreset
                 appliedCanvasOps = true
             }
+            var nextWmEnabled = next.watermarkEnabled
+            if (co.hasWatermarkEnabled) { nextWmEnabled = co.watermarkEnabled; appliedCanvasOps = true }
+            var nextWmX = next.watermarkX
+            if (co.hasWatermarkX) { nextWmX = co.watermarkX.coerceIn(0f, 0.95f); appliedCanvasOps = true }
+            var nextWmY = next.watermarkY
+            if (co.hasWatermarkY) { nextWmY = co.watermarkY.coerceIn(0f, 0.95f); appliedCanvasOps = true }
+            var nextWmScale = next.watermarkScale
+            if (co.hasWatermarkScale) { nextWmScale = co.watermarkScale.coerceIn(0.4f, 2.2f); appliedCanvasOps = true }
+            var nextWmOpacity = next.watermarkOpacity
+            if (co.hasWatermarkOpacity) { nextWmOpacity = co.watermarkOpacity.coerceIn(0.1f, 1.0f); appliedCanvasOps = true }
+
+            // Build 32 CRITICAL FIX: Sync per-clip VideoClipItem framing (StudioMediaPlayer & StudioExportEngine read per-clip!)
+            val needsPerClipFramingUpdate = co.resetFraming || co.fitMode.isNotEmpty() || co.toggleFitFill ||
+                co.hasZoom || co.hasPanX || co.hasPanY || co.align.isNotEmpty() ||
+                co.hasFlipVertical || co.hasFlipHorizontal || (co.hasRotation && co.clipIndex >= 0)
+
+            var updatedVideoClips = next.videoClips
+            if (needsPerClipFramingUpdate && updatedVideoClips.isNotEmpty()) {
+                val resolvedCanvasAr = parseAspectRatioOrNull(nextAr)
+                    ?: updatedVideoClips.first().nativeAspectRatio().coerceIn(0.15f, 4.0f)
+
+                updatedVideoClips = updatedVideoClips.mapIndexed { idx, clip ->
+                    val targeted = (co.clipIndex < 0 || co.applyAll || co.clipIndex == idx)
+                    if (!targeted) clip
+                    else {
+                        var c = clip
+                        if (co.resetFraming) {
+                            c = c.copy(
+                                canvasZoom = 1.0f,
+                                canvasPanX = 0f,
+                                canvasPanY = 0f,
+                                canvasRotationDeg = 0f,
+                                canvasFitMode = "fit",
+                                flipX = false,
+                                flipY = false
+                            )
+                        }
+                        if (co.fitMode.isNotEmpty()) {
+                            c = c.copy(canvasFitMode = co.fitMode)
+                        }
+                        if (co.toggleFitFill) {
+                            val clipRatio = c.nativeAspectRatio().coerceIn(0.15f, 4.0f)
+                            val currentlyFilled = c.canvasFitMode != "fit" || c.canvasZoom > 1.04f
+                            c = if (currentlyFilled) {
+                                c.copy(canvasFitMode = "fit", canvasZoom = 1.0f, canvasPanX = 0f, canvasPanY = 0f)
+                            } else {
+                                val fillRatio = maxOf(resolvedCanvasAr / clipRatio, clipRatio / resolvedCanvasAr)
+                                val targetZ = if (fillRatio > 1.03f) fillRatio.coerceIn(1.0f, 3.0f) else 1.35f
+                                c.copy(canvasFitMode = "fit", canvasZoom = targetZ, canvasPanX = 0f, canvasPanY = 0f)
+                            }
+                        }
+                        if (co.hasZoom) c = c.copy(canvasZoom = co.zoom.coerceIn(0.1f, 5.0f))
+                        if (co.hasPanX) c = c.copy(canvasPanX = co.panX.coerceIn(-1.5f, 1.5f))
+                        if (co.hasPanY) c = c.copy(canvasPanY = co.panY.coerceIn(-1.5f, 1.5f))
+                        if (co.hasRotation && co.clipIndex >= 0) c = c.copy(canvasRotationDeg = co.rotationDeg.toFloat())
+                        if (co.hasFlipHorizontal) {
+                            // Global flip sets editState.flipHorizontal; clear per-clip flipX so XOR never cancels!
+                            c = c.copy(flipX = if (co.clipIndex >= 0) co.flipHorizontal else false)
+                        }
+                        if (co.hasFlipVertical) c = c.copy(flipY = co.flipVertical)
+
+                        if (co.align.isNotEmpty()) {
+                            val clipRatio = c.nativeAspectRatio().coerceIn(0.15f, 4.0f)
+                            val z = c.canvasZoom.coerceIn(0.5f, 3.0f)
+                            val isVert = clipRatio > resolvedCanvasAr + 0.015f
+                            val drawnH = (resolvedCanvasAr / clipRatio) * z
+                            val drawnW = (clipRatio / resolvedCanvasAr).coerceAtMost(1f) * z
+                            val startY = if (drawnH <= 1f) -((1f - drawnH) * 0.5f) else ((drawnH - 1f) * 0.5f)
+                            val endY = -startY
+                            val startX = if (drawnW <= 1f) -((1f - drawnW) * 0.5f) else ((drawnW - 1f) * 0.5f)
+                            val endX = -startX
+                            c = when (co.align) {
+                                "center", "middle" -> c.copy(canvasPanX = 0f, canvasPanY = 0f)
+                                "top" -> c.copy(canvasPanY = startY.coerceIn(-1.5f, 1.5f))
+                                "bottom" -> c.copy(canvasPanY = endY.coerceIn(-1.5f, 1.5f))
+                                "left" -> c.copy(canvasPanX = startX.coerceIn(-1.5f, 1.5f))
+                                "right" -> c.copy(canvasPanX = endX.coerceIn(-1.5f, 1.5f))
+                                "start" -> if (isVert) c.copy(canvasPanY = startY.coerceIn(-1.5f, 1.5f)) else c.copy(canvasPanX = startX.coerceIn(-1.5f, 1.5f))
+                                "end" -> if (isVert) c.copy(canvasPanY = endY.coerceIn(-1.5f, 1.5f)) else c.copy(canvasPanX = endX.coerceIn(-1.5f, 1.5f))
+                                else -> c
+                            }
+                        }
+                        c
+                    }
+                }
+                if (co.resetFraming && co.clipIndex < 0) {
+                    nextZoom = 1.0f; nextPanX = 0f; nextPanY = 0f; nextRot = 0; nextFlip = false; nextFitMode = "fit"
+                } else if (co.align.isNotEmpty() && updatedVideoClips.isNotEmpty()) {
+                    val sample = updatedVideoClips[co.clipIndex.coerceIn(0, updatedVideoClips.lastIndex)]
+                    nextPanX = sample.canvasPanX
+                    nextPanY = sample.canvasPanY
+                } else if (co.toggleFitFill && updatedVideoClips.isNotEmpty()) {
+                    val sample = updatedVideoClips[co.clipIndex.coerceIn(0, updatedVideoClips.lastIndex)]
+                    nextZoom = sample.canvasZoom
+                    nextFitMode = sample.canvasFitMode
+                }
+                appliedCanvasOps = true
+            }
+
             if (appliedCanvasOps) {
                 next = next.copy(
+                    videoClips = updatedVideoClips,
                     aspectRatio = nextAr,
                     canvasPresetId = nextPreset,
                     canvasBgMode = nextBgMode,
                     canvasBgColorHex = nextBgColor,
                     canvasBgGradientEndHex = nextBgGradEnd,
+                    canvasBgImageUri = nextBgImageUri,
                     canvasFitMode = nextFitMode,
+                    canvasMirrorEdges = nextMirrorEdges,
                     rotationDeg = nextRot,
                     canvasZoom = nextZoom,
                     canvasPanX = nextPanX,
@@ -150,7 +286,12 @@ object MakeEffectsCompiler {
                     cropTop = nextCT,
                     cropRight = nextCR,
                     cropBottom = nextCB,
-                    cropAspectPreset = nextCP
+                    cropAspectPreset = nextCP,
+                    watermarkEnabled = nextWmEnabled,
+                    watermarkX = nextWmX,
+                    watermarkY = nextWmY,
+                    watermarkScale = nextWmScale,
+                    watermarkOpacity = nextWmOpacity
                 )
             }
         }
@@ -205,6 +346,42 @@ object MakeEffectsCompiler {
                                 sourceMinRatio = 0f,
                                 sourceMaxRatio = 1f
                             )
+                            appliedTimelineOps++
+                        }
+                    }
+                    "apply_canvas_to_all" -> {
+                        if (clips.isNotEmpty()) {
+                            val srcIdx = op.clipIndex.coerceIn(0, clips.lastIndex)
+                            val src = clips[srcIdx]
+                            for (i in clips.indices) {
+                                clips[i] = clips[i].copy(
+                                    canvasZoom = src.canvasZoom,
+                                    canvasPanX = src.canvasPanX,
+                                    canvasPanY = src.canvasPanY,
+                                    canvasFitMode = src.canvasFitMode,
+                                    canvasRotationDeg = src.canvasRotationDeg
+                                )
+                            }
+                            appliedTimelineOps++
+                        }
+                    }
+                    "reset_canvas_framing" -> {
+                        if (clips.isNotEmpty()) {
+                            if (op.clipIndex < 0) {
+                                for (i in clips.indices) {
+                                    clips[i] = clips[i].copy(
+                                        canvasZoom = 1.0f, canvasPanX = 0f, canvasPanY = 0f,
+                                        canvasRotationDeg = 0f, canvasFitMode = "fit",
+                                        flipX = false, flipY = false
+                                    )
+                                }
+                            } else if (op.clipIndex in clips.indices) {
+                                clips[op.clipIndex] = clips[op.clipIndex].copy(
+                                    canvasZoom = 1.0f, canvasPanX = 0f, canvasPanY = 0f,
+                                    canvasRotationDeg = 0f, canvasFitMode = "fit",
+                                    flipX = false, flipY = false
+                                )
+                            }
                             appliedTimelineOps++
                         }
                     }
@@ -1042,8 +1219,8 @@ object MakeEffectsCompiler {
                 schemaVersion = maxOf(prevPlan.schemaVersion, spec.schemaVersion),
                 name = if (spec.name != "Custom AI Effect") spec.name else prevPlan.name,
                 smoothSlowMo = prevPlan.smoothSlowMo || spec.smoothSlowMo,
-                motionTile = prevPlan.motionTile || spec.motionTile,
-                motionTileMirror = if (spec.motionTile) spec.motionTileMirror else prevPlan.motionTileMirror,
+                motionTile = if (spec.hasMotionTile) spec.motionTile else prevPlan.motionTile,
+                motionTileMirror = if (spec.hasMotionTile) spec.motionTileMirror else prevPlan.motionTileMirror,
                 autoMotionBlur = prevPlan.autoMotionBlur || spec.autoMotionBlur,
                 shutterAngle = if (spec.autoMotionBlur) spec.shutterAngle else prevPlan.shutterAngle,
                 perspectiveFov = if (spec.perspectiveFov != 45f) spec.perspectiveFov else prevPlan.perspectiveFov,
@@ -1179,6 +1356,7 @@ object MakeEffectsCompiler {
 
     private fun mapAspectRatioToPreset(ratio: String): Pair<String, String> = when (ratio.trim().lowercase()) {
         "16:9", "16_9" -> "16_9" to "16:9"
+        "tiktok_9_16", "tiktok" -> "tiktok_9_16" to "9:16"
         "9:16", "9_16" -> "9_16" to "9:16"
         "1:1", "1_1" -> "1_1" to "1:1"
         "4:5", "4_5" -> "4_5" to "4:5"

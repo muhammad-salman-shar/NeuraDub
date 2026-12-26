@@ -136,23 +136,43 @@ object AiProjectInspector {
 
             if (all || "canvas" in scopes || "camera" in scopes || "timeline" in scopes) {
                 put("canvas", buildJsonObject {
+                    put("preset_id", state.canvasPresetId)
                     put("aspect_ratio", state.aspectRatio)
+                    put("resolved_aspect_ratio", round2(project.resolvedCanvasAspectRatio()))
                     put("fit_mode", state.canvasFitMode)
                     put("bg_mode", state.canvasBgMode)
+                    put("bg_color", String.format(Locale.US, "#%06X", state.canvasBgColorHex and 0xFFFFFFL))
+                    if (state.canvasBgMode == "gradient") {
+                        put("bg_gradient_end", String.format(Locale.US, "#%06X", state.canvasBgGradientEndHex and 0xFFFFFFL))
+                    }
+                    if (!state.canvasBgImageUri.isNullOrBlank()) {
+                        put("bg_image_uri", state.canvasBgImageUri)
+                    }
+                    put("zoom", round2(state.canvasZoom))
+                    put("pan_x", round2(state.canvasPanX))
+                    put("pan_y", round2(state.canvasPanY))
                     put("rotation_deg", state.rotationDeg)
                     put("flip_horizontal", state.flipHorizontal)
+                    put("mirror_edges", state.canvasMirrorEdges)
                     put("motion_tile", plan?.motionTile == true || state.canvasMirrorEdges)
                     put("motion_tile_mirror", state.canvasMirrorEdges || (plan?.motionTileMirror ?: true))
                     put("auto_motion_blur", plan?.autoMotionBlur == true)
                     put("shutter_angle", round1(plan?.shutterAngle ?: 180f))
-                    if (state.hasActiveCrop()) {
-                        put("crop", buildJsonObject {
-                            put("left", round2(state.cropLeft))
-                            put("top", round2(state.cropTop))
-                            put("right", round2(state.cropRight))
-                            put("bottom", round2(state.cropBottom))
-                        })
-                    }
+                    put("watermark", buildJsonObject {
+                        put("enabled", state.watermarkEnabled)
+                        put("x", round2(state.watermarkX))
+                        put("y", round2(state.watermarkY))
+                        put("scale", round2(state.watermarkScale))
+                        put("opacity", round2(state.watermarkOpacity))
+                    })
+                    put("crop", buildJsonObject {
+                        put("active", state.hasActiveCrop())
+                        put("preset", state.cropAspectPreset)
+                        put("left", round2(state.cropLeft))
+                        put("top", round2(state.cropTop))
+                        put("right", round2(state.cropRight))
+                        put("bottom", round2(state.cropBottom))
+                    })
                 })
             }
 
@@ -180,12 +200,15 @@ object AiProjectInspector {
                                 put("transition_out", "${c.transitionOutType} (${c.transitionOutDurationMs}ms)")
                             }
                             put("camera", buildJsonObject {
+                                put("fit_mode", c.canvasFitMode)
                                 put("pan_x", round2(c.canvasPanX))
                                 put("pan_y", round2(c.canvasPanY))
                                 put("zoom", round2(c.canvasZoom))
+                                val zSl = if (c.canvasZoom <= 1.0f) ((c.canvasZoom.coerceIn(0.5f, 1.0f) - 1.0f) / 0.5f) * 50f else ((c.canvasZoom.coerceIn(1.0f, 3.0f) - 1.0f) / 2.0f) * 100f
+                                put("zoom_slider", round1(zSl))
                                 put("rotation_deg", round1(c.canvasRotationDeg))
-                                if (c.flipX) put("flip_x", true)
-                                if (c.flipY) put("flip_y", true)
+                                put("flip_x", c.flipX)
+                                put("flip_y", c.flipY)
                             })
                             val bbox = AiVisualDebugEngine.getCachedSubjectBbox(c.id)
                             if (bbox != null) {

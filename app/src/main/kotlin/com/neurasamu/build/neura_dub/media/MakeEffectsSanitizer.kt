@@ -83,7 +83,8 @@ object MakeEffectsSanitizer {
         "set_clip_camera", "flip_clip_horizontal", "flip_clip_vertical",
         "add_blank_clip", "screenshot_at_ms",
         "auto_reframe", "motion_track",
-        "add_clip_from_storage", "add_pip_from_storage", "set_canvas_bg_from_storage"
+        "add_clip_from_storage", "add_pip_from_storage", "set_canvas_bg_from_storage",
+        "apply_canvas_to_all", "reset_canvas_framing"
     )
 
     private val VALID_AUDIO_OPS = setOf(
@@ -246,10 +247,14 @@ object MakeEffectsSanitizer {
             ?: emptyList()
         val smoothSlowMo = root.boolAny("smooth_slow_mo", "smoothSlowMo", "optical_flow", "smooth_slowmo") ?: false
 
-        // 0A. Canvas Operations (Aspect Ratio, Background Fill / Green Screen, Fit/Fill/Crop)
+        // 0A. Canvas Operations (100% Atomic Control: all 13 presets, per-clip/apply-all framing,
+        //     zoom_slider [-50..100], edge-align arrows, mirror_edges ON/OFF, BG color/gradient/blur/image, watermark, crop)
         val canvasObj = root.objAny("canvas_ops", "canvasOps", "canvas")
-        val motionTile = (root.boolAny("motion_tile", "motionTile", "mirror_edges", "mirrorEdges")
-            ?: canvasObj?.boolAny("motion_tile", "motionTile", "mirror_edges", "mirrorEdges")) ?: false
+        val rootWatermarkObj = root.objAny("watermark")
+        val parsedMotionTile = root.boolAny("motion_tile", "motionTile", "mirror_edges", "mirrorEdges")
+            ?: canvasObj?.boolAny("motion_tile", "motionTile", "mirror_edges", "mirrorEdges")
+        val hasMotionTile = parsedMotionTile != null
+        val motionTile = parsedMotionTile ?: false
         val motionTileMirror = (root.boolAny("motion_tile_mirror", "motionTileMirror")
             ?: canvasObj?.boolAny("motion_tile_mirror", "motionTileMirror")) ?: true
         val autoMotionBlur = (root.boolAny("auto_motion_blur", "autoMotionBlur", "velocity_motion_blur")
@@ -258,19 +263,41 @@ object MakeEffectsSanitizer {
             ?: canvasObj?.floatAny("shutter_angle", "shutterAngle") ?: 180f).coerceIn(15f, 360f)
         val defaultPerspectiveFov = (root.floatAny("perspective_fov", "perspectiveFov", "fov")
             ?: canvasObj?.floatAny("perspective_fov", "perspectiveFov", "fov") ?: 45f).coerceIn(20f, 110f)
-        val canvasOps = if (canvasObj != null) {
-            val rawAr = (canvasObj.strAny("aspect_ratio", "aspectRatio", "ratio") ?: "").trim().lowercase()
+        val canvasOps = if (canvasObj != null || rootWatermarkObj != null || hasMotionTile) {
+            val co = canvasObj ?: JsonObject(emptyMap())
+            val rawPreset = normalizeToken(co.strAny("preset_id", "presetId", "canvas_preset_id", "canvasPresetId") ?: "")
+            val normPreset = when (rawPreset) {
+                "fit", "original" -> "fit"
+                "1_1", "1:1", "square" -> "1_1"
+                "4_5", "4:5" -> "4_5"
+                "9_16", "9:16", "reels", "reel", "vertical", "portrait", "shorts" -> "9_16"
+                "tiktok_9_16", "tiktok" -> "tiktok_9_16"
+                "16_9", "16:9", "youtube", "landscape" -> "16_9"
+                "3_4", "3:4" -> "3_4"
+                "4_3", "4:3" -> "4_3"
+                "2_3", "2:3" -> "2_3"
+                "3_2", "3:2" -> "3_2"
+                "235_1", "2.35:1", "cinema", "cinematic" -> "235_1"
+                "2_1", "2:1" -> "2_1"
+                "1_2", "1:2" -> "1_2"
+                else -> ""
+            }
+            val rawAr = (co.strAny("aspect_ratio", "aspectRatio", "ratio") ?: "").trim().lowercase()
             val normAr = when (rawAr) {
                 "16_9", "landscape", "youtube" -> "16:9"
-                "9_16", "vertical", "portrait", "reel", "reels", "tiktok", "shorts" -> "9:16"
+                "9_16", "tiktok_9_16", "vertical", "portrait", "reel", "reels", "tiktok", "shorts" -> "9:16"
                 "1_1", "square" -> "1:1"
                 "4_5" -> "4:5"
                 "3_4" -> "3:4"
                 "4_3" -> "4:3"
+                "2_3" -> "2:3"
+                "3_2" -> "3:2"
                 "235_1", "cinema", "cinematic" -> "2.35:1"
+                "2_1" -> "2:1"
+                "1_2" -> "1:2"
                 else -> if (rawAr in VALID_CANVAS_RATIOS) rawAr else ""
             }
-            val rawBg = normalizeToken(canvasObj.strAny("background_fill", "bg_mode", "bgMode", "background", "bg_fill") ?: "")
+            val rawBg = normalizeToken(co.strAny("background_fill", "bg_mode", "bgMode", "background", "bg_fill") ?: "")
             val normBg = when (rawBg) {
                 "solid", "color", "solid_color", "green_screen", "chroma" -> "solid_color"
                 "gradient", "grad", "linear_gradient" -> "gradient"
@@ -279,32 +306,84 @@ object MakeEffectsSanitizer {
                 "black", "none", "default" -> "black"
                 else -> if (rawBg in VALID_CANVAS_BG_MODES) rawBg else ""
             }
-            val parsedBgHex = parseColorHex(canvasObj.strAny("bg_color", "background_color", "bgColor", "color", "hex"))
-            val effectiveBgMode = if (normBg.isNotEmpty()) normBg else if (parsedBgHex != null) "solid_color" else ""
-            val rawFit = normalizeToken(canvasObj.strAny("fit_mode", "fitMode", "clip_fit", "scale_mode") ?: "")
+            val parsedBgHex = parseColorHex(co.strAny("bg_color", "background_color", "bgColor", "color", "hex"))
+            val parsedBgGradEnd = parseColorHex(co.strAny("bg_gradient_end", "gradient_end", "bgGradientEnd", "bg_color_end"))
+            val parsedBgImg = (co.strAny("bg_image_uri", "bgImageUri", "bg_storage_uri", "background_image") ?: "").trim()
+            val clearBg = co.boolAny("clear_bg", "clearBg", "reset_bg") == true
+            val effectiveBgMode = when {
+                clearBg -> "black"
+                normBg.isNotEmpty() -> normBg
+                parsedBgImg.isNotEmpty() -> "image"
+                parsedBgGradEnd != null -> "gradient"
+                parsedBgHex != null -> "solid_color"
+                else -> ""
+            }
+            val rawFit = normalizeToken(co.strAny("fit_mode", "fitMode", "clip_fit", "scale_mode") ?: "")
             val normFit = if (rawFit in VALID_CANVAS_FIT_MODES) rawFit else ""
-            val parsedRot = canvasObj.floatAny("rotation_deg", "rotation", "rotationDeg")?.toInt()
-            val parsedZoom = canvasObj.floatAny("zoom", "canvas_zoom", "scale")?.coerceIn(0.25f, 4.0f)
-            val parsedPanX = canvasObj.floatAny("pan_x", "canvas_pan_x", "x")?.coerceIn(-1.2f, 1.2f)
-            val parsedPanY = canvasObj.floatAny("pan_y", "canvas_pan_y", "y")?.coerceIn(-1.2f, 1.2f)
-            val parsedFlip = canvasObj.boolAny("flip_horizontal", "flip_h", "mirror", "flipHorizontal")
-            val parsedBgGradEnd = parseColorHex(canvasObj.strAny("bg_gradient_end", "gradient_end", "bgGradientEnd", "bg_color_end"))
-            val cropObj = canvasObj.objAny("crop", "crop_box", "cropBox")
-            val cLeft = (cropObj?.floatAny("left", "x1") ?: canvasObj.floatAny("crop_left", "cropLeft"))?.coerceIn(0f, 0.92f)
-            val cTop = (cropObj?.floatAny("top", "y1") ?: canvasObj.floatAny("crop_top", "cropTop"))?.coerceIn(0f, 0.92f)
-            val cRight = (cropObj?.floatAny("right", "x2") ?: canvasObj.floatAny("crop_right", "cropRight"))?.coerceIn(0.08f, 1f)
-            val cBottom = (cropObj?.floatAny("bottom", "y2") ?: canvasObj.floatAny("crop_bottom", "cropBottom"))?.coerceIn(0.08f, 1f)
+            val toggleFitFill = co.boolAny("toggle_fit_fill", "toggleFitFill") == true
+            val rawAlign = normalizeToken(co.strAny("align", "edge_align", "snap_align") ?: "")
+            val normAlign = when (rawAlign) {
+                "start", "left", "top", "end", "right", "bottom", "center", "middle" -> rawAlign
+                else -> ""
+            }
+            val resetFraming = co.boolAny("reset_framing", "resetFraming", "reset") == true
+            val parsedMirror = co.boolAny("mirror_edges", "mirrorEdges", "motion_tile", "motionTile")
+                ?: root.boolAny("mirror_edges", "mirrorEdges", "motion_tile", "motionTile")
+            val parsedRot = co.floatAny("rotation_deg", "rotation", "rotationDeg")?.toInt()
+            val parsedZoomSlider = co.floatAny("zoom_slider", "zoomSlider")
+            val sliderDerivedZoom = parsedZoomSlider?.let { s ->
+                val cs = s.coerceIn(-50f, 100f)
+                if (cs <= 0f) (1.0f + (cs / 50f) * 0.5f).coerceIn(0.5f, 1.0f)
+                else (1.0f + (cs / 100f) * 2.0f).coerceIn(1.0f, 3.0f)
+            }
+            val parsedZoom = (co.floatAny("zoom", "canvas_zoom", "scale") ?: sliderDerivedZoom)?.coerceIn(0.1f, 5.0f)
+            val parsedPanX = co.floatAny("pan_x", "canvas_pan_x", "x")?.coerceIn(-1.5f, 1.5f)
+            val parsedPanY = co.floatAny("pan_y", "canvas_pan_y", "y")?.coerceIn(-1.5f, 1.5f)
+            val parsedFlip = co.boolAny("flip_horizontal", "flip_h", "flip_x", "mirror", "flipHorizontal")
+            val parsedFlipV = co.boolAny("flip_vertical", "flip_v", "flip_y", "flipVertical")
+            val applyAll = co.boolAny("apply_all", "applyAll", "apply_all_clips") == true
+            val parsedClipIdx = co.intAny("clip_index", "clipIndex") ?: -1
+            val effectiveClipIdx = if (applyAll) -1 else parsedClipIdx
+
+            val cropObj = co.objAny("crop", "crop_box", "cropBox")
+            val cLeft = (cropObj?.floatAny("left", "x1") ?: co.floatAny("crop_left", "cropLeft"))?.coerceIn(0f, 0.92f)
+            val cTop = (cropObj?.floatAny("top", "y1") ?: co.floatAny("crop_top", "cropTop"))?.coerceIn(0f, 0.92f)
+            val cRight = (cropObj?.floatAny("right", "x2") ?: co.floatAny("crop_right", "cropRight"))?.coerceIn(0.08f, 1f)
+            val cBottom = (cropObj?.floatAny("bottom", "y2") ?: co.floatAny("crop_bottom", "cropBottom"))?.coerceIn(0.08f, 1f)
             val hasCrop = (cLeft != null || cTop != null || cRight != null || cBottom != null)
-            val cropPreset = normalizeToken(cropObj?.strAny("preset", "aspect_preset") ?: canvasObj.strAny("crop_preset", "cropAspectPreset") ?: "free")
+            val cropPreset = normalizeToken(cropObj?.strAny("preset", "aspect_preset") ?: co.strAny("crop_preset", "cropAspectPreset") ?: "free")
+
+            val wmObj = co.objAny("watermark") ?: rootWatermarkObj
+            val wmEnabled = wmObj?.boolAny("enabled", "visible", "show") ?: co.boolAny("watermark_enabled", "watermarkEnabled")
+            val wmX = (wmObj?.floatAny("x") ?: co.floatAny("watermark_x", "watermarkX"))?.coerceIn(0f, 0.95f)
+            val wmY = (wmObj?.floatAny("y") ?: co.floatAny("watermark_y", "watermarkY"))?.coerceIn(0f, 0.95f)
+            val wmScale = (wmObj?.floatAny("scale") ?: co.floatAny("watermark_scale", "watermarkScale"))?.coerceIn(0.4f, 2.2f)
+            val wmOpacity = (wmObj?.floatAny("opacity", "alpha") ?: co.floatAny("watermark_opacity", "watermarkOpacity"))?.coerceIn(0.1f, 1.0f)
+
+            val isEnabled = normPreset.isNotEmpty() || normAr.isNotEmpty() || effectiveBgMode.isNotEmpty() ||
+                parsedBgHex != null || parsedBgGradEnd != null || parsedBgImg.isNotEmpty() || clearBg ||
+                normFit.isNotEmpty() || toggleFitFill || normAlign.isNotEmpty() || resetFraming ||
+                parsedMirror != null || parsedRot != null || parsedZoom != null ||
+                parsedPanX != null || parsedPanY != null || parsedFlip != null || parsedFlipV != null ||
+                hasCrop || wmEnabled != null || wmX != null || wmY != null || wmScale != null || wmOpacity != null
+
             EffectsCanvasOps(
-                enabled = normAr.isNotEmpty() || effectiveBgMode.isNotEmpty() || parsedBgHex != null ||
-                    normFit.isNotEmpty() || parsedRot != null || parsedZoom != null ||
-                    parsedPanX != null || parsedPanY != null || parsedFlip != null || parsedBgGradEnd != null || hasCrop,
+                enabled = isEnabled,
+                clipIndex = effectiveClipIdx,
+                applyAll = applyAll,
+                presetId = normPreset,
                 aspectRatio = normAr,
                 bgMode = effectiveBgMode,
                 bgColorHex = parsedBgHex ?: if (rawBg == "green_screen" || rawBg == "chroma") 0xFF00FF00 else 0xFF000000,
                 hasBgColor = parsedBgHex != null || rawBg == "green_screen" || rawBg == "chroma",
+                bgImageUri = parsedBgImg,
+                clearBg = clearBg,
                 fitMode = normFit,
+                toggleFitFill = toggleFitFill,
+                align = normAlign,
+                resetFraming = resetFraming,
+                hasMirrorEdges = parsedMirror != null,
+                mirrorEdges = parsedMirror ?: false,
                 hasRotation = parsedRot != null,
                 rotationDeg = if (parsedRot != null) ((parsedRot % 360) + 360) % 360 else 0,
                 hasZoom = parsedZoom != null,
@@ -315,6 +394,8 @@ object MakeEffectsSanitizer {
                 panY = parsedPanY ?: 0f,
                 hasFlipHorizontal = parsedFlip != null,
                 flipHorizontal = parsedFlip ?: false,
+                hasFlipVertical = parsedFlipV != null,
+                flipVertical = parsedFlipV ?: false,
                 hasBgGradientEnd = parsedBgGradEnd != null,
                 bgGradientEndHex = parsedBgGradEnd ?: 0xFF000000,
                 hasCrop = hasCrop,
@@ -322,7 +403,17 @@ object MakeEffectsSanitizer {
                 cropTop = cTop ?: 0f,
                 cropRight = (cRight ?: 1f).coerceAtLeast((cLeft ?: 0f) + 0.06f),
                 cropBottom = (cBottom ?: 1f).coerceAtLeast((cTop ?: 0f) + 0.06f),
-                cropAspectPreset = cropPreset.ifBlank { "free" }
+                cropAspectPreset = cropPreset.ifBlank { "free" },
+                hasWatermarkEnabled = wmEnabled != null,
+                watermarkEnabled = wmEnabled ?: true,
+                hasWatermarkX = wmX != null,
+                watermarkX = wmX ?: 0.04f,
+                hasWatermarkY = wmY != null,
+                watermarkY = wmY ?: 0.04f,
+                hasWatermarkScale = wmScale != null,
+                watermarkScale = wmScale ?: 1.0f,
+                hasWatermarkOpacity = wmOpacity != null,
+                watermarkOpacity = wmOpacity ?: 0.88f
             )
         } else {
             EffectsCanvasOps(enabled = false)
@@ -1344,6 +1435,7 @@ object MakeEffectsSanitizer {
             deleteIds = deleteIds,
             name = name,
             smoothSlowMo = autoSmoothSlowMo,
+            hasMotionTile = hasMotionTile,
             motionTile = motionTile,
             motionTileMirror = motionTileMirror,
             autoMotionBlur = autoMotionBlur,
@@ -1613,6 +1705,8 @@ object MakeEffectsSanitizer {
             raw in setOf("insert_storage_clip", "add_storage_clip", "import_storage_clip", "clip_from_storage") -> "add_clip_from_storage"
             raw in setOf("add_pip", "insert_pip", "pip_from_storage", "add_storage_pip", "overlay_from_storage") -> "add_pip_from_storage"
             raw in setOf("canvas_bg_from_storage", "set_bg_from_storage", "bg_from_storage") -> "set_canvas_bg_from_storage"
+            raw in setOf("apply_canvas_all", "canvas_apply_all", "apply_all_canvas") -> "apply_canvas_to_all"
+            raw in setOf("reset_canvas", "canvas_reset", "reset_framing") -> "reset_canvas_framing"
             else -> null
         }
     }

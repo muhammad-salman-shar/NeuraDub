@@ -20,7 +20,7 @@ object StudioContractRegistry {
         "motion_tile_mirror", "motiontilemirror",
         "auto_motion_blur", "automotionblur", "velocity_motion_blur", "shutter_angle", "shutterangle",
         "perspective_fov", "perspectivefov", "fov",
-        "canvas_ops", "canvasops", "canvas",
+        "canvas_ops", "canvasops", "canvas", "watermark",
         "timeline_ops", "timelineops", "timeline",
         "audio_ops", "audioops", "voiceover_ops",
         "cuts", "speed_ramps", "speedramps", "velocity",
@@ -55,7 +55,8 @@ object StudioContractRegistry {
         "set_clip_transition", "apply_all_transitions", "set_clip_volume", "set_clip_chroma_key",
         "set_clip_camera", "flip_clip_horizontal", "flip_clip_vertical",
         "add_blank_clip", "screenshot_at_ms",
-        "add_clip_from_storage", "add_pip_from_storage", "set_canvas_bg_from_storage"
+        "add_clip_from_storage", "add_pip_from_storage", "set_canvas_bg_from_storage",
+        "apply_canvas_to_all", "reset_canvas_framing"
     )
 
     val AUDIO_OPS = listOf(
@@ -95,7 +96,7 @@ object StudioContractRegistry {
 - Cinematic Split-Toning in adjustment_layers: Supports exposure, brightness, contrast, highlights, shadows, saturation, vibrance, temperature, tint, hue_shift (-1..1), shadow_color ("#00B4D8"), highlight_color ("#FF4D8D"), split_tone_strength (0..1), sharpen, clarity, vignette, fade, grain, selective_color ("none"|"bw"|"bw_red"|"bw_blue"|"bw_gold").
 - True GPU Blend Modes (PiP & Overlays): Both `pip_keyframes`/`pip_ops` and `overlay_layers` execute real GPU fragment shader blending in Preview + OpenGL Export: `blend_mode` = ${BLEND_MODES.joinToString("|")} (+ `opacity`: 0..1; works cleanly with or without Chroma Key).
 - Corner Flash Box in overlay_layers: Use "type": "corner_flash_box" with independent "x" (0..1), "y" (0..1), "width" (0.05..1), "height" (0.05..1), "corner_radius" (0..0.5), "color" ("#FFFFFF"), "blend_mode" ("add"|"screen"|"normal"|"overlay"|"soft_light").
-- Canvas Ops v4: Supports aspect_ratio, fit_mode ("fit"|"fill"), bg_mode (${CANVAS_BG_MODES.joinToString("|")}), bg_color, bg_gradient_end, zoom, pan_x, pan_y, rotation_deg, flip_horizontal, and crop { "left": 0..1, "top": 0..1, "right": 0..1, "bottom": 0..1 }.
+- Canvas Ops v4 (100% Atomic UI Parity): Supports `preset_id` (all 13 cards: fit|1_1|4_5|9_16|16_9|tiktok_9_16|3_4|4_3|2_3|3_2|235_1|2_1|1_2), `aspect_ratio`, `clip_index` (-1 all clips | 0..N exact clip), `apply_all` (true = ✓✓ Apply All), `fit_mode` ("fit"|"fill"|"crop"), `toggle_fit_fill` (true), `zoom` (0.1..5.0) OR `zoom_slider` (-50..100 exact InShot scale), `pan_x`/`pan_y` (-1.5..1.5), `align` ("start"|"end"|"left"|"right"|"top"|"bottom"|"center" — exact edge-snap arrows), `reset_framing` (true), `mirror_edges` (true|false — toggles GPU Mirror Edges ON/OFF), `rotation_deg`, `flip_horizontal`/`flip_vertical`, `bg_mode` (${CANVAS_BG_MODES.joinToString("|")}), `bg_color`, `bg_gradient_end`, `bg_image_uri` (`storage://...`), `clear_bg` (true), `watermark` { "enabled", "x", "y", "scale", "opacity" }, and `crop` { "preset", "left", "top", "right", "bottom" }. Also `timeline_ops`: `apply_canvas_to_all` and `reset_canvas_framing`.
 - Timeline Ops: ${TIMELINE_OPS.joinToString(", ")}.
 - Audio Ops: ${AUDIO_OPS.joinToString(", ")}.
 - Mask Shapes (9): ${MASK_SHAPES.joinToString(", ")}.
