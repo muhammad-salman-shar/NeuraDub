@@ -6,6 +6,7 @@ import com.neurasamu.build.neura_dub.media.MakeEffectsSanitizer
 import com.neurasamu.build.neura_dub.media.SanitizeResult
 import com.neurasamu.build.neura_dub.model.EditSnapshot
 import com.neurasamu.build.neura_dub.model.PipClipItem
+import com.neurasamu.build.neura_dub.model.ProjectMode
 import com.neurasamu.build.neura_dub.model.StudioProject
 import com.neurasamu.build.neura_dub.model.VideoClipItem
 import org.junit.Assert.assertEquals
@@ -43,7 +44,7 @@ class Build39BackgroundAtomicControlTests {
         assertEquals(0xFFEC4899L, s1.canvasBgGradientEndHex)
         assertEquals(0xFF112233L, s1.pipClips[0].backgroundColorHex)
 
-        val insp = AiProjectInspector.buildStatusJson(StudioProject(id = "p", title = "T", editState = s1), 0L, setOf("background"))
+        val insp = AiProjectInspector.buildStatusJson(StudioProject(id = "p", title = "T", mode = ProjectMode.VIDEO, editState = s1), 0L, setOf("background"))
         assertTrue(insp.contains("\"bg_mode\": \"gradient\"") || insp.contains("\"bg_mode\":\"gradient\""))
         assertTrue(insp.contains("#FF112233"))
 

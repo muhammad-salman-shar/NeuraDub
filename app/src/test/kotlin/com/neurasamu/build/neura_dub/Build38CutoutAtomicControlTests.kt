@@ -6,6 +6,7 @@ import com.neurasamu.build.neura_dub.media.MakeEffectsSanitizer
 import com.neurasamu.build.neura_dub.media.SanitizeResult
 import com.neurasamu.build.neura_dub.model.EditSnapshot
 import com.neurasamu.build.neura_dub.model.PipClipItem
+import com.neurasamu.build.neura_dub.model.ProjectMode
 import com.neurasamu.build.neura_dub.model.StudioProject
 import com.neurasamu.build.neura_dub.model.VideoClipItem
 import org.junit.Assert.assertEquals
@@ -72,7 +73,7 @@ class Build38CutoutAtomicControlTests {
         assertEquals(0.65f, s2.videoClips[0].chromaKeyStrength, 0.01f)
         assertEquals(0.90f, s2.videoClips[0].chromaKeySpill, 0.01f)
 
-        val insp = AiProjectInspector.buildStatusJson(StudioProject(id = "p", title = "T", editState = s2), 0L, setOf("cutout"))
+        val insp = AiProjectInspector.buildStatusJson(StudioProject(id = "p", title = "T", mode = ProjectMode.VIDEO, editState = s2), 0L, setOf("cutout"))
         assertTrue(insp.contains("\"shadow\": 0.5") || insp.contains("\"shadow\":0.5"))
         assertTrue(insp.contains("\"has_cutout\": true") || insp.contains("\"has_cutout\":true"))
 

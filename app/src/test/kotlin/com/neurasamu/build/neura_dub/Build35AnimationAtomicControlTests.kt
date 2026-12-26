@@ -7,6 +7,7 @@ import com.neurasamu.build.neura_dub.media.MakeEffectsSanitizer
 import com.neurasamu.build.neura_dub.media.SanitizeResult
 import com.neurasamu.build.neura_dub.model.EditSnapshot
 import com.neurasamu.build.neura_dub.model.PipClipItem
+import com.neurasamu.build.neura_dub.model.ProjectMode
 import com.neurasamu.build.neura_dub.model.StudioProject
 import com.neurasamu.build.neura_dub.model.VideoClipItem
 import org.junit.Assert.assertEquals
@@ -67,7 +68,7 @@ class Build35AnimationAtomicControlTests {
         assertEquals(1, s1.pipClips[0].effectsPlan!!.comboAnimations.size)
 
         // Inspector animation scope exposes phase, intensity, lane_index
-        val insp = AiProjectInspector.buildStatusJson(StudioProject(id = "p", title = "T", editState = s1), 0L, setOf("animation"))
+        val insp = AiProjectInspector.buildStatusJson(StudioProject(id = "p", title = "T", mode = ProjectMode.VIDEO, editState = s1), 0L, setOf("animation"))
         assertTrue(insp.contains("\"phase\": \"out\"") || insp.contains("\"phase\":\"out\""))
         assertTrue(insp.contains("\"intensity\": 80.0") || insp.contains("\"intensity\":80.0"))
 

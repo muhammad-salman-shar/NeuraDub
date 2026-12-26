@@ -6,6 +6,7 @@ import com.neurasamu.build.neura_dub.media.MakeEffectsSanitizer
 import com.neurasamu.build.neura_dub.media.SanitizeResult
 import com.neurasamu.build.neura_dub.model.EditSnapshot
 import com.neurasamu.build.neura_dub.model.PipClipItem
+import com.neurasamu.build.neura_dub.model.ProjectMode
 import com.neurasamu.build.neura_dub.model.StudioProject
 import com.neurasamu.build.neura_dub.model.VideoClipItem
 import org.junit.Assert.assertEquals
@@ -75,7 +76,7 @@ class Build34CropAtomicControlTests {
         assertFalse(s2.flipHorizontal)
 
         // 3. Inspector "crop" scope reports output_w, output_h, rotation_deg, flip_horizontal
-        val proj = StudioProject(id = "p1", title = "CropTest", editState = s2)
+        val proj = StudioProject(id = "p1", title = "CropTest", mode = ProjectMode.VIDEO, editState = s2)
         val insp = AiProjectInspector.buildStatusJson(proj, 0L, setOf("crop"))
         assertTrue(insp.contains("\"output_w\": 1440") || insp.contains("\"output_w\":1440"))
         assertTrue(insp.contains("\"output_h\": 756") || insp.contains("\"output_h\":756"))

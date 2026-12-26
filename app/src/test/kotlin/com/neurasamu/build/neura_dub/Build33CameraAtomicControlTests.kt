@@ -7,6 +7,7 @@ import com.neurasamu.build.neura_dub.media.SanitizeResult
 import com.neurasamu.build.neura_dub.media.AiProjectInspector
 import com.neurasamu.build.neura_dub.model.EditSnapshot
 import com.neurasamu.build.neura_dub.model.PipClipItem
+import com.neurasamu.build.neura_dub.model.ProjectMode
 import com.neurasamu.build.neura_dub.model.StudioProject
 import com.neurasamu.build.neura_dub.model.VideoClipItem
 import org.junit.Assert.assertEquals
@@ -119,7 +120,7 @@ class Build33CameraAtomicControlTests {
         assertEquals(35f, pip.canvasRotationDeg, 0.1f)
         assertEquals(2, pip.effectsPlan!!.cameraKeyframes.size)
 
-        val proj = StudioProject(id = "p1", title = "Test", editState = s1)
+        val proj = StudioProject(id = "p1", title = "Test", mode = ProjectMode.VIDEO, editState = s1)
         val insp = AiProjectInspector.buildStatusJson(proj, 0L, setOf("camera"))
         assertTrue(insp.contains("\"perspective_fov\": 72.0") || insp.contains("\"perspective_fov\":72.0"))
         assertTrue(insp.contains("\"keyframes_count\": 2") || insp.contains("\"keyframes_count\":2"))

@@ -6,6 +6,7 @@ import com.neurasamu.build.neura_dub.media.MakeEffectsSanitizer
 import com.neurasamu.build.neura_dub.media.SanitizeResult
 import com.neurasamu.build.neura_dub.model.EditSnapshot
 import com.neurasamu.build.neura_dub.model.PipClipItem
+import com.neurasamu.build.neura_dub.model.ProjectMode
 import com.neurasamu.build.neura_dub.model.StudioProject
 import com.neurasamu.build.neura_dub.model.VideoClipItem
 import org.junit.Assert.assertEquals
@@ -67,7 +68,7 @@ class Build37MaskAtomicControlTests {
         assertEquals("world", p1.maskSpace)
         assertEquals(1, p1.effectsPlan!!.maskLayers.size)
 
-        val insp = AiProjectInspector.buildStatusJson(StudioProject(id = "p", title = "T", editState = s1), 0L, setOf("mask"))
+        val insp = AiProjectInspector.buildStatusJson(StudioProject(id = "p", title = "T", mode = ProjectMode.VIDEO, editState = s1), 0L, setOf("mask"))
         assertTrue(insp.contains("\"corner_radius\": 0.22") || insp.contains("\"corner_radius\":0.22"))
         assertTrue(insp.contains("\"invert\": true") || insp.contains("\"invert\":true"))
         assertTrue(insp.contains("\"shape\": \"heart\"") || insp.contains("\"shape\":\"heart\""))

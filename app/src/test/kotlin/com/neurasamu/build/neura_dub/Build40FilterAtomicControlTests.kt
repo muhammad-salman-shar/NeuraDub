@@ -6,6 +6,7 @@ import com.neurasamu.build.neura_dub.media.MakeEffectsSanitizer
 import com.neurasamu.build.neura_dub.media.SanitizeResult
 import com.neurasamu.build.neura_dub.model.EditSnapshot
 import com.neurasamu.build.neura_dub.model.PipClipItem
+import com.neurasamu.build.neura_dub.model.ProjectMode
 import com.neurasamu.build.neura_dub.model.StudioProject
 import com.neurasamu.build.neura_dub.model.VideoClipItem
 import org.junit.Assert.assertEquals
@@ -69,7 +70,7 @@ class Build40FilterAtomicControlTests {
         assertEquals(0.55f, s2.curveMaster[2], 0.01f)
         assertEquals("/data/luts/teal_orange.cube", s2.lutPath)
 
-        val insp = AiProjectInspector.buildStatusJson(StudioProject(id = "p", title = "T", editState = s2), 0L, setOf("filter"))
+        val insp = AiProjectInspector.buildStatusJson(StudioProject(id = "p", title = "T", mode = ProjectMode.VIDEO, editState = s2), 0L, setOf("filter"))
         assertTrue(insp.contains("\"preset_id\": \"cinematic\"") || insp.contains("\"preset_id\":\"cinematic\""))
         assertTrue(insp.contains("\"curves_modified\": true") || insp.contains("\"curves_modified\":true"))
         assertTrue(insp.contains("TealOrange"))

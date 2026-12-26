@@ -7,6 +7,7 @@ import com.neurasamu.build.neura_dub.media.MakeEffectsSanitizer
 import com.neurasamu.build.neura_dub.media.SanitizeResult
 import com.neurasamu.build.neura_dub.model.EditSnapshot
 import com.neurasamu.build.neura_dub.model.PipClipItem
+import com.neurasamu.build.neura_dub.model.ProjectMode
 import com.neurasamu.build.neura_dub.model.StudioProject
 import com.neurasamu.build.neura_dub.model.VideoClipItem
 import org.junit.Assert.assertEquals
@@ -60,7 +61,7 @@ class Build36EffectsAtomicControlTests {
         assertTrue("Expected smooth_bloom to evaluate bloom > 0.3, got ${eval.bloom}", eval.bloom > 0.3f)
 
         // Inspector preserves overlay blend_mode & opacity (no duplicate key overwrite!) and exposes scope/subject_fx
-        val insp = AiProjectInspector.buildStatusJson(StudioProject(id = "p", title = "T", editState = s1), 0L, setOf("effects", "pip"))
+        val insp = AiProjectInspector.buildStatusJson(StudioProject(id = "p", title = "T", mode = ProjectMode.VIDEO, editState = s1), 0L, setOf("effects", "pip"))
         assertTrue(insp.contains("\"blend_mode\": \"add\"") || insp.contains("\"blend_mode\":\"add\""))
         assertTrue(insp.contains("\"scope\": \"subject\"") || insp.contains("\"scope\":\"subject\""))
         assertTrue(insp.contains("\"subject_fx\""))

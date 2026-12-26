@@ -6,6 +6,7 @@ import com.neurasamu.build.neura_dub.media.MakeEffectsSanitizer
 import com.neurasamu.build.neura_dub.media.SanitizeResult
 import com.neurasamu.build.neura_dub.model.EditSnapshot
 import com.neurasamu.build.neura_dub.model.PipClipItem
+import com.neurasamu.build.neura_dub.model.ProjectMode
 import com.neurasamu.build.neura_dub.model.StudioProject
 import com.neurasamu.build.neura_dub.model.TextClipItem
 import com.neurasamu.build.neura_dub.model.VideoClipItem
@@ -89,7 +90,7 @@ class Build41TextPipTimelineStabilizeTests {
         assertEquals(2, p.effectsPlan!!.speedRamps.size)
 
         // Inspector reports stabilize_level, keep_pitch, text font_id, pip corner_radius & reversed
-        val insp = AiProjectInspector.buildStatusJson(StudioProject(id = "p", title = "T", editState = s1), 0L, setOf("all"))
+        val insp = AiProjectInspector.buildStatusJson(StudioProject(id = "p", title = "T", mode = ProjectMode.VIDEO, editState = s1), 0L, setOf("all"))
         assertTrue(insp.contains("\"stabilize_level\": \"most_stable\"") || insp.contains("\"stabilize_level\":\"most_stable\""))
         assertTrue(insp.contains("\"keep_pitch\": false") || insp.contains("\"keep_pitch\":false"))
         assertTrue(insp.contains("\"corner_radius\": 0.18") || insp.contains("\"corner_radius\":0.18"))
