@@ -1397,7 +1397,7 @@ object MakeEffectsSanitizer {
         if (transitions.isNotEmpty()) activeModules++
         if (colorGrade.enabled || adjustmentLayers.isNotEmpty() || subjectFxLayers.isNotEmpty() || deleteIds.isNotEmpty()) activeModules++
         if (beatSync.enabled || subjectFx.enabled || collageLayers.isNotEmpty() || cutoutReveals.isNotEmpty() || motionGraphics.isNotEmpty()) activeModules++
-        if (kineticTexts.isNotEmpty() || pipKeyframes.isNotEmpty() || audioFx.enabled || overlayLayers.isNotEmpty() || sfxLayers.isNotEmpty() || maskLayers.isNotEmpty() || audioAutomations.isNotEmpty()) activeModules++
+        if (kineticTexts.isNotEmpty() || pipKeyframes.isNotEmpty() || audioFx.enabled || overlayLayers.isNotEmpty() || sfxLayers.isNotEmpty() || maskLayers.isNotEmpty() || clearMaskLayers || audioAutomations.isNotEmpty()) activeModules++
 
         if (activeModules == 0) {
             return SanitizeResult.Failure("No valid effects found in JSON. Copy a prompt card and ask AI for a NeuraDub JSON effect.")
