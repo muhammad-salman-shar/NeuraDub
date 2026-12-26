@@ -1,5 +1,7 @@
 package com.neurasamu.build.neura_dub.ui
 
+import com.neurasamu.build.neura_dub.media.OfflineCharacterFxEngine
+
 import com.neurasamu.build.neura_dub.media.slowmo.SmoothSlowMoBakeEngine
 import com.neurasamu.build.neura_dub.model.CompiledEffectsPlan
 import com.neurasamu.build.neura_dub.model.EffectsCutoutRevealItem
@@ -835,6 +837,7 @@ class StudioViewModel @Inject constructor(
     private var mcpAgentJob: Job? = null
     private var cutoutJob: Job? = null
     private var slowMoBakeJob: Job? = null
+    private var subjectMaskJob: Job? = null
     private val _mcpAgentState = MutableStateFlow(McpAgentUiState())
     val mcpAgentState: StateFlow<McpAgentUiState> = _mcpAgentState.asStateFlow()
     private val _isMcpWorkspaceOpen = MutableStateFlow(false)
@@ -1309,6 +1312,7 @@ class StudioViewModel @Inject constructor(
         countdownJob?.cancel()
         cutoutJob?.cancel()
         slowMoBakeJob?.cancel()
+        subjectMaskJob?.cancel()
         masterAudioEngine.pause()
 
         _countdownSeconds.value = 0
@@ -3668,6 +3672,8 @@ class StudioViewModel @Inject constructor(
         cutoutJob = null
         slowMoBakeJob?.cancel()
         slowMoBakeJob = null
+        subjectMaskJob?.cancel()
+        subjectMaskJob = null
         mcpAgentJob?.cancel()
         mcpAgentJob = null
         _mcpAgentState.value = _mcpAgentState.value.copy(isRunning = false, activeStepStatus = "")
@@ -4593,6 +4599,103 @@ class StudioViewModel @Inject constructor(
             )
             _effectsApplyState.value = MakeEffectsUiState()
             showBanner(if (finalPath != null) "Cutout applied to Clip #${safeIdx + 1} (100%)" else "Could not detect subject clearly")
+        }
+    }
+
+    /**
+     * Build 31: Persistent viewModelScope Frame-by-Frame Video Body Effects Character Tracker.
+     * Survives closing EffectsStudioSheet (✓ Done), tracks moving video characters at 12fps via
+     * HW FastSequentialVideoDecoder + SelfieSegmenter raw-size mask across multi-clip timelines & PiPs.
+     */
+    fun startSubjectMaskExtraction(
+        effectClipId: String,
+        startMs: Long,
+        durationMs: Long,
+        pipClipId: String? = null
+    ) {
+        val proj = _activeProject.value ?: return
+        subjectMaskJob?.cancel()
+
+        val targetClips: List<VideoClipItem>
+        val localStartMs: Long
+        if (pipClipId != null) {
+            val pip = proj.editState.pipClips.firstOrNull { it.id == pipClipId } ?: return
+            targetClips = listOf(
+                VideoClipItem(
+                    id = pip.id,
+                    uriString = pip.uriString,
+                    label = pip.label,
+                    isPhoto = pip.isPhoto,
+                    durationMs = pip.sourceDurationMs.coerceAtLeast(pip.durationMs),
+                    trimStartRatio = (pip.trimStartMs.toFloat() / pip.sourceDurationMs.coerceAtLeast(1L).toFloat()).coerceIn(0f, 0.98f),
+                    trimEndRatio = ((pip.trimStartMs + (pip.durationMs * pip.speed).toLong()).toFloat() / pip.sourceDurationMs.coerceAtLeast(1L).toFloat()).coerceIn(0.02f, 1f),
+                    speed = pip.speed
+                )
+            )
+            localStartMs = (startMs - pip.startTimeMs).coerceAtLeast(0L)
+        } else {
+            targetClips = proj.effectiveVideoClips()
+            localStartMs = startMs.coerceAtLeast(0L)
+        }
+        if (targetClips.isEmpty()) return
+
+        subjectMaskJob = viewModelScope.launch {
+            _effectsApplyState.value = MakeEffectsUiState(
+                stage = EffectsApplyStage.LOADING,
+                progress = 0.04f,
+                statusLine = "Body FX"
+            )
+            val finalPath = OfflineCharacterFxEngine.buildOfflineSubjectMaskTimelineChunked(
+                context = appContext,
+                clips = targetClips,
+                startGlobalMs = localStartMs,
+                durationMs = durationMs.coerceAtLeast(300L),
+                tag = "${effectClipId}_${System.currentTimeMillis()}",
+                onProgress = { pct ->
+                    _effectsApplyState.value = MakeEffectsUiState(
+                        stage = EffectsApplyStage.LOADING,
+                        progress = pct.coerceIn(0.04f, 0.99f),
+                        statusLine = "Body FX"
+                    )
+                },
+                onChunkReady = { maskToken, isFinal ->
+                    val latest = _activeProject.value ?: return@buildOfflineSubjectMaskTimelineChunked
+                    val snap = latest.editState
+                    val nextSnap = if (pipClipId != null) {
+                        snap.copy(
+                            pipClips = snap.pipClips.map { pc ->
+                                if (pc.id != pipClipId) pc
+                                else {
+                                    val pPlan = pc.effectsPlan ?: return@map pc
+                                    pc.copy(
+                                        effectsPlan = pPlan.copy(
+                                            visualEffects = pPlan.visualEffects.map { fx ->
+                                                if (fx.id == effectClipId) fx.copy(subjectMaskPath = maskToken) else fx
+                                            }
+                                        )
+                                    )
+                                }
+                            }
+                        )
+                    } else {
+                        val plan = snap.activeEffectsPlan ?: return@buildOfflineSubjectMaskTimelineChunked
+                        snap.copy(
+                            activeEffectsPlan = plan.copy(
+                                visualEffects = plan.visualEffects.map { fx ->
+                                    if (fx.id == effectClipId) fx.copy(subjectMaskPath = maskToken) else fx
+                                }
+                            )
+                        )
+                    }
+                    val updated = latest.copy(editState = nextSnap, updatedAt = System.currentTimeMillis())
+                    _activeProject.value = updated
+                    if (isFinal) scheduleDebouncedDraftSave(updated)
+                }
+            )
+            _effectsApplyState.value = MakeEffectsUiState()
+            if (finalPath != null) {
+                showBanner("Body FX character tracking locked (100%)")
+            }
         }
     }
 

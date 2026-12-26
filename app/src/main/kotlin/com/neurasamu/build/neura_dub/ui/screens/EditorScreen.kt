@@ -1387,6 +1387,9 @@ fun EditorScreen(
                         onDeletePreset = onDeleteEffectsPreset,
                         onApplyJsonEffects = onApplyMakeEffects,
                         onUpdateEdit = pipAwareOnUpdate,
+                        onStartBackgroundSubjectMask = { fxClipId, sMs, dMs ->
+                            onStartSubjectMaskExtraction(fxClipId, sMs, dMs, activePipSubToolId)
+                        },
                         onDone = {
                             isEffectPickerOpen = false
                             isEffectDirectEditOpen = false
@@ -2108,6 +2111,9 @@ fun EditorScreen(
                         onDeletePreset = onDeleteEffectsPreset,
                         onApplyJsonEffects = onApplyMakeEffects,
                         onUpdateEdit = pipProxyOnUpdate,
+                        onStartBackgroundSubjectMask = { fxClipId, sMs, dMs ->
+                            onStartSubjectMaskExtraction(fxClipId, sMs, dMs, selectedPipClipId)
+                        },
                         onDone = {
                             isEffectPickerOpen = false
                             isEffectDirectEditOpen = false

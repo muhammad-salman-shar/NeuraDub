@@ -274,6 +274,7 @@ fun ManualEffectsShaderSheet(
     onDeletePreset: (String) -> Unit = {},
     onApplyJsonEffects: (String) -> Unit = {},
     onUpdateEdit: ((EditSnapshot) -> EditSnapshot) -> Unit,
+    onStartBackgroundSubjectMask: ((clipId: String, startMs: Long, durationMs: Long) -> Unit)? = null,
     onDone: () -> Unit,
     onCancel: () -> Unit = onDone,
     previewThumb: Bitmap? = null,
@@ -338,6 +339,11 @@ fun ManualEffectsShaderSheet(
     val modeAccent = if (fxMode == "subject") SUBJ_ACCENT else FX_ACCENT
 
     fun triggerOfflineSubjectMask(clipId: String, startMs: Long, durMs: Long) {
+        if (onStartBackgroundSubjectMask != null) {
+            statusMsg = "Tracking video characters frame-by-frame in background..."
+            onStartBackgroundSubjectMask(clipId, startMs, durMs)
+            return
+        }
         val activeClip = project.effectiveVideoClips().firstOrNull()
         statusMsg = "Analyzing characters offline..."
         scopeCoroutines.launch {
