@@ -56,6 +56,21 @@ object PipLayerRenderer {
     }
     private val retrieverCache = ConcurrentHashMap<String, MediaMetadataRetriever>()
     private val exportSequentialDecoders = ConcurrentHashMap<String, SequentialPipVideoDecoder>()
+    private val previewSequentialDecoders = ConcurrentHashMap<String, SequentialPipVideoDecoder>()
+    private val previewDecoderLocks = ConcurrentHashMap<String, Any>()
+    private const val PREVIEW_FRAME_BUCKET_MS = 33L
+
+    fun releasePreviewVideoDecoders(keepClipIds: Set<String> = emptySet()) {
+        val toDrop = previewSequentialDecoders.keys.filter { it !in keepClipIds }
+        for (id in toDrop) {
+            previewSequentialDecoders.remove(id)?.let { dec ->
+                val lock = previewDecoderLocks.remove(id) ?: dec
+                synchronized(lock) {
+                    try { dec.release() } catch (_: Throwable) {}
+                }
+            }
+        }
+    }
 
     /**
      * Opens fast sequential hardware decoders for all video PIP clips before export starts.
@@ -279,8 +294,8 @@ object PipLayerRenderer {
             seqDec.frameAtMs(srcTimeMs)?.let { if (!it.isRecycled) return it }
         }
 
-        // Video PIP frame lookup quantized to 80ms buckets for lightweight fallback preview
-        val bucket = srcTimeMs / 80L
+        // Video PIP frame lookup quantized to 33ms (~30fps) buckets
+        val bucket = srcTimeMs / PREVIEW_FRAME_BUCKET_MS
         val key = "${clip.uriString}#$bucket"
         videoFrameCache[key]?.let { if (!it.isRecycled) return it }
         return decodeVideoPipFrame(context, clip.uriString, srcTimeMs, key, fastSync = false)
@@ -292,7 +307,7 @@ object PipLayerRenderer {
      */
     fun getCachedPipVideoFrameOrNearest(clip: PipClipItem, globalTimeMs: Long): Bitmap? {
         val srcTimeMs = PipEffectsRuntime.computePipSourceTimeMs(clip, globalTimeMs)
-        val bucket = srcTimeMs / 80L
+        val bucket = srcTimeMs / PREVIEW_FRAME_BUCKET_MS
         val exactKey = "${clip.uriString}#$bucket"
         videoFrameCache[exactKey]?.let { if (!it.isRecycled) return it }
         // Nearest already-decoded frame for this clip so preview never flickers blank
@@ -312,18 +327,71 @@ object PipLayerRenderer {
     }
 
     /**
-     * Called on Dispatchers.IO by InteractivePipStageOverlay to decode active video PIP frames
-     * smoothly without blocking the Compose UI thread.
+     * Build 30: Fast O(1) Sequential MediaCodec Preview Prefetcher (30fps, zero random keyframe stalls!)
+     * Falls back to MediaMetadataRetriever only if hardware MediaCodec cannot open the stream or clip is reversed.
      */
     fun prefetchVideoPipFrameIo(context: Context, clip: PipClipItem, globalTimeMs: Long): Boolean {
         if (clip.isPhoto || !clip.cutoutPath.isNullOrBlank()) return false
         val endMs = clip.startTimeMs + clip.durationMs
         if (globalTimeMs !in clip.startTimeMs..endMs) return false
         val srcTimeMs = PipEffectsRuntime.computePipSourceTimeMs(clip, globalTimeMs)
-        val bucket = srcTimeMs / 80L
+        val bucket = srcTimeMs / PREVIEW_FRAME_BUCKET_MS
         val key = "${clip.uriString}#$bucket"
         if (videoFrameCache[key]?.let { !it.isRecycled } == true) return false
+
+        if (!clip.isReversed) {
+            val seqBmp = decodePreviewSequentialFrame(context, clip, srcTimeMs)
+            if (seqBmp != null && !seqBmp.isRecycled) {
+                if (videoFrameCache.size > 40) {
+                    val toRemove = videoFrameCache.keys.take(12)
+                    toRemove.forEach { videoFrameCache.remove(it) }
+                }
+                videoFrameCache[key] = seqBmp
+                return true
+            }
+        }
         return decodeVideoPipFrame(context, clip.uriString, srcTimeMs, key, fastSync = true) != null
+    }
+
+    private fun decodePreviewSequentialFrame(
+        context: Context,
+        clip: PipClipItem,
+        srcTimeMs: Long
+    ): Bitmap? {
+        val lock = previewDecoderLocks.computeIfAbsent(clip.id) { Any() }
+        return synchronized(lock) {
+            try {
+                var dec = previewSequentialDecoders[clip.id]
+                if (dec == null) {
+                    if (previewSequentialDecoders.size >= 3) {
+                        val oldestKey = previewSequentialDecoders.keys.firstOrNull { it != clip.id }
+                        if (oldestKey != null) {
+                            previewSequentialDecoders.remove(oldestKey)?.let { old ->
+                                try { old.release() } catch (_: Throwable) {}
+                            }
+                        }
+                    }
+                    val fresh = SequentialPipVideoDecoder(
+                        context = context,
+                        uriString = clip.uriString,
+                        startTrimMs = srcTimeMs.coerceAtLeast(0L),
+                        maxDim = 540
+                    )
+                    if (fresh.open()) {
+                        previewSequentialDecoders[clip.id] = fresh
+                        dec = fresh
+                    } else {
+                        fresh.release()
+                        return@synchronized null
+                    }
+                }
+                val raw = dec.frameAtMs(srcTimeMs) ?: return@synchronized null
+                if (raw.isRecycled) return@synchronized null
+                raw.copy(Bitmap.Config.ARGB_8888, false)
+            } catch (_: Throwable) {
+                null
+            }
+        }
     }
 
     private fun decodeVideoPipFrame(

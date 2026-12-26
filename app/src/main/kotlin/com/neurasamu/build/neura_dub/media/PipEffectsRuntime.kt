@@ -57,27 +57,73 @@ object PipEffectsRuntime {
         return (baseSpeed * mul).coerceIn(0.1f, 4.0f)
     }
 
+    const val MAX_CONCURRENT_HW_PIPS = 3
+    const val HW_PIP_PREWARM_BEFORE_MS = 1_800L
+    const val HW_PIP_KEEP_AFTER_MS = 900L
+
     /**
-     * Decides whether a Video PiP can stay on 60fps Hardware TextureView+MediaPlayer,
-     * or should route through PipLayerRenderer Canvas for pixel-exact Adjust/FX/Mask/Crop/Reverse parity.
+     * Build 30: Expanded 60fps Hardware TextureView+MediaPlayer routing.
+     * Filters, Color Adjustments, GPU Blur, Crop, Blend Modes & API 33+ Chroma Key ALL stay on 60fps HW surface!
+     * Falls back to O(1) Sequential MediaCodec Canvas ONLY for Reverse, custom non-rect/circle masks,
+     * pre-API-33 Chroma Key, or Canvas-only procedural FX overlays.
      */
     fun shouldUseHardwareVideoPip(clip: PipClipItem, apiLevel: Int): Boolean {
         if (clip.isPhoto || !clip.cutoutPath.isNullOrBlank() || clip.uriString.isBlank()) return false
         if (clip.isReversed) return false
         val stdMask = clip.maskShape.isBlank() || clip.maskShape == "none" || clip.maskShape == "circle" || clip.maskShape == "rect"
         val chromaOk = !clip.chromaKeyEnabled || apiLevel >= 33
-        val cropNone = clip.cropLeft <= 0.01f && clip.cropTop <= 0.01f && clip.cropRight >= 0.99f && clip.cropBottom >= 0.99f
-        val filterNone = clip.filterPresetId.isBlank() || clip.filterPresetId == "original"
+        val blurOk = clip.blurRadius <= 0.5f || apiLevel >= 31
         val plan = clip.effectsPlan
-        val hasCanvasPlanFx = plan != null && (
-            plan.adjustmentLayers.isNotEmpty() ||
-                plan.visualEffects.isNotEmpty() ||
+        val hasCanvasOnlyPlanFx = plan != null && (
+            plan.visualEffects.isNotEmpty() ||
                 plan.overlayLayers.isNotEmpty() ||
                 plan.maskLayers.isNotEmpty() ||
                 plan.collageLayers.isNotEmpty() ||
                 plan.motionGraphics.isNotEmpty()
             )
-        return stdMask && chromaOk && cropNone && filterNone && clip.blurRadius <= 0.5f && !hasCanvasPlanFx
+        return stdMask && chromaOk && blurOk && !hasCanvasOnlyPlanFx
+    }
+
+    /**
+     * Build 30: Active-Window Hardware Decoder Pooler.
+     * Mounts HW MediaPlayer+TextureView ONLY for video PiPs near [currentTimeMs] (pre-warmed 1.8s ahead)
+     * or currently selected, capped at [maxConcurrent] so mid-range GPUs never hit MediaCodec starvation.
+     */
+    fun selectActiveHardwarePipIds(
+        pipClips: List<PipClipItem>,
+        currentTimeMs: Long,
+        selectedPipId: String?,
+        apiLevel: Int,
+        maxConcurrent: Int = MAX_CONCURRENT_HW_PIPS
+    ): Set<String> {
+        val candidates = pipClips.filter { c ->
+            if (!shouldUseHardwareVideoPip(c, apiLevel)) return@filter false
+            val endMs = c.startTimeMs + c.durationMs
+            val inPrewarmWindow = currentTimeMs in (c.startTimeMs - HW_PIP_PREWARM_BEFORE_MS)..(endMs + HW_PIP_KEEP_AFTER_MS)
+            inPrewarmWindow || c.id == selectedPipId
+        }
+        if (candidates.size <= maxConcurrent) {
+            return candidates.map { it.id }.toSet()
+        }
+        return candidates
+            .sortedBy { c ->
+                val endMs = c.startTimeMs + c.durationMs
+                val isActiveNow = currentTimeMs in c.startTimeMs..endMs
+                val dist = when {
+                    isActiveNow -> 0L
+                    currentTimeMs < c.startTimeMs -> c.startTimeMs - currentTimeMs
+                    else -> currentTimeMs - endMs
+                }
+                val priorityPenalty = when {
+                    isActiveNow -> 0L
+                    c.id == selectedPipId -> 500L
+                    else -> 2_000L
+                }
+                priorityPenalty + dist
+            }
+            .take(maxConcurrent)
+            .map { it.id }
+            .toSet()
     }
 
     /**

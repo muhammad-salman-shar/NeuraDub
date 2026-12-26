@@ -2767,6 +2767,7 @@ private fun StudioStagePreview(
             InteractivePipStageOverlay(
                 pipClips = state.pipClips,
                 currentTimeMsState = currentTimeMsState,
+                isPlaying = isPlaying,
                 isPipToolMode = isPipToolMode,
                 selectedPipId = selectedPipClipId,
                 onSelectPip = onSelectPipClip,
