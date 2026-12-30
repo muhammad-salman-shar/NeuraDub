@@ -1,6 +1,7 @@
 package com.neurasamu.build.neura_dub
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Build
@@ -46,8 +47,17 @@ import dagger.hilt.android.AndroidEntryPoint
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
+    private val incomingTemplateLink = mutableStateOf<String?>(null)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        intent.dataString?.takeIf { it.isNotBlank() }?.let { incomingTemplateLink.value = it }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        intent?.dataString?.takeIf { it.isNotBlank() }?.let { incomingTemplateLink.value = it }
         CrashReporter.install(applicationContext)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
@@ -126,7 +136,10 @@ class MainActivity : ComponentActivity() {
                             )
                         }
                     } else {
-                        SaMuDubAppRoot()
+                        SaMuDubAppRoot(
+                            incomingTemplatePayload = incomingTemplateLink.value,
+                            onConsumeIncomingTemplatePayload = { incomingTemplateLink.value = null }
+                        )
                     }
                 }
             }

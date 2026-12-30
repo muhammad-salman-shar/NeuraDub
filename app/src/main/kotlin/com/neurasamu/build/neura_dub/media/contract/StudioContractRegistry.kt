@@ -73,7 +73,7 @@ object StudioContractRegistry {
     val AUDIO_OPS = listOf(
         "split_audio_at_ms", "trim_audio", "delete_audio_range",
         "shift_audio_start_ms", "set_audio_volume", "set_audio_speed",
-        "duplicate_audio", "delete_audio_index", "sync_video_to_audio_duration", "clamp_audio_to_video"
+        "duplicate_audio", "delete_audio_index", "sync_video_to_audio_duration", "clamp_audio_to_video", "add_audio_from_storage"
     )
 
     val MASK_SHAPES = listOf(

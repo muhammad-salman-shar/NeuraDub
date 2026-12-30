@@ -99,7 +99,7 @@ object MakeEffectsSanitizer {
     private val VALID_AUDIO_OPS = setOf(
         "split_audio_at_ms", "trim_audio", "delete_audio_range", "shift_audio_start_ms",
         "set_audio_volume", "set_audio_speed", "duplicate_audio", "delete_audio_index",
-        "sync_video_to_audio_duration", "clamp_audio_to_video"
+        "sync_video_to_audio_duration", "clamp_audio_to_video", "add_audio_from_storage"
     )
 
     private val VALID_CANVAS_RATIOS = setOf(
@@ -442,7 +442,11 @@ object MakeEffectsSanitizer {
                 volume = normVol,
                 muted = o.boolAny("muted", "is_muted", "mute") ?: false,
                 speed = (o.floatAny("speed", "rate") ?: 1.0f).coerceIn(0.25f, 4.0f),
-                ripple = o.boolAny("ripple", "close_gap") ?: true
+                ripple = o.boolAny("ripple", "close_gap") ?: true,
+                storageUri = (o.strAny("storage_uri", "storageUri", "audio_uri", "uri", "file") ?: "").trim().take(180),
+                laneIndex = (o.intAny("lane_index", "laneIndex", "lane") ?: -1).coerceIn(-1, 8),
+                fadeInSec = ((o.timeMsAny("fade_in_ms", "fadeInMs", secKeys = arrayOf("fade_in_sec")) ?: 0L).coerceIn(0L, 15_000L)) / 1000f,
+                fadeOutSec = ((o.timeMsAny("fade_out_ms", "fadeOutMs", secKeys = arrayOf("fade_out_sec")) ?: 0L).coerceIn(0L, 15_000L)) / 1000f
             )
         }
 
@@ -583,8 +587,10 @@ object MakeEffectsSanitizer {
             val origType = normalizeToken(o.strAny("type", "name", "effect") ?: return@forEach)
             val startMs = (o.timeMsAny("start_ms", "time_ms", "startMs", secKeys = arrayOf("start_sec", "time_sec")) ?: 0L).coerceIn(0L, 3_600_000L)
             val endOptFx = o.timeMsAny("end_ms", "endMs", secKeys = arrayOf("end_sec"))
-            val durMs = (o.timeMsAny("duration_ms", "durationMs", secKeys = arrayOf("duration_sec")) ?: if (endOptFx != null) (endOptFx - startMs) else 1200L)
-                .coerceIn(80L, 3_600_000L)
+            val rawDurFx = o.timeMsAny("duration_ms", "durationMs", "dur_ms", secKeys = arrayOf("duration_sec"))
+                ?: if (endOptFx != null) (endOptFx - startMs) else 1200L
+            val durMs = rawDurFx.coerceIn(16L, 3_600_000L)
+            if (durMs != rawDurFx) warnings += "Clamped visual_effects '$origType' duration_ms: ${rawDurFx}ms -> ${durMs}ms."
             val rawIntensityPre = o.floatAny("intensity", "strength", "amount") ?: 50f
             val normAmpPre = if (rawIntensityPre > 1.5f) (rawIntensityPre / 100f).coerceIn(0.05f, 1f) else rawIntensityPre.coerceIn(0.05f, 1f)
             val fxIdPre = o.strAny("id")?.take(48)?.ifBlank { null } ?: "fx_${visualFx.size}"
@@ -1010,11 +1016,12 @@ object MakeEffectsSanitizer {
             val o = el as? JsonObject ?: return@forEach
             val st = (o.longAny("start_ms", "startMs", "time_ms") ?: 0L).coerceIn(0L, 3_600_000L)
             val endOpt = o.longAny("end_ms", "endMs")
-            val dur = (o.longAny("duration_ms", "durationMs") ?: if (endOpt != null) (endOpt - st) else 2_000L)
-                .coerceIn(100L, 600_000L)
+            val rawAdjDur = o.longAny("duration_ms", "durationMs", "dur_ms") ?: if (endOpt != null) (endOpt - st) else 2_000L
+            val dur = rawAdjDur.coerceIn(16L, 600_000L)
             val selRaw = normalizeToken(o.strAny("selective_color", "selective_color_mode", "selectiveColorMode", "look") ?: "none")
             val selMode = if (selRaw in VALID_SELECTIVE_MODES) selRaw else "none"
             val aId = o.strAny("id")?.take(48)?.ifBlank { null } ?: "adj_${adjustmentLayers.size}"
+            if (dur != rawAdjDur) warnings += "Clamped adjustment_layers '$aId' duration_ms: ${rawAdjDur}ms -> ${dur}ms."
             adjustmentLayers += EffectsAdjustmentLayer(
                 id = aId,
                 startMs = st,
@@ -1061,9 +1068,10 @@ object MakeEffectsSanitizer {
             val o = el as? JsonObject ?: return@forEach
             val st = (o.longAny("start_ms", "startMs", "time_ms") ?: 0L).coerceIn(0L, 3_600_000L)
             val endOpt = o.longAny("end_ms", "endMs")
-            val dur = (o.longAny("duration_ms", "durationMs") ?: if (endOpt != null) (endOpt - st) else 2_000L)
-                .coerceIn(100L, 600_000L)
+            val rawSubDur = o.longAny("duration_ms", "durationMs", "dur_ms") ?: if (endOpt != null) (endOpt - st) else 2_000L
+            val dur = rawSubDur.coerceIn(16L, 600_000L)
             val sId = o.strAny("id")?.take(48)?.ifBlank { null } ?: "sub_${subjectFxLayers.size}"
+            if (dur != rawSubDur) warnings += "Clamped subject_fx_layers '$sId' duration_ms: ${rawSubDur}ms -> ${dur}ms."
             subjectFxLayers += EffectsSubjectFxLayer(
                 id = sId,
                 startMs = st,
@@ -1130,17 +1138,30 @@ object MakeEffectsSanitizer {
                 return@forEach
             }
             if (mappedType != rawType) warnings += "Auto-mapped overlay '$rawType' -> '$mappedType'."
-            val blend = GpuBlendModeEngine.normalize(o.strAny("blend_mode", "blendMode", "blend"), fallback = "screen")
+            val ovColorHex = parseColorHex(o.strAny("color", "color_hex", "colorHex")) ?: 0xFFFFFFFF
+            val ovLuma = ((((ovColorHex shr 16) and 0xFFL).toFloat() * 0.299f) +
+                (((ovColorHex shr 8) and 0xFFL).toFloat() * 0.587f) +
+                ((ovColorHex and 0xFFL).toFloat() * 0.114f)) / 255f
+            val defaultBlend = if (mappedType in setOf("solid_color", "color_wash", "letterbox", "vignette", "black_flash") || ovLuma < 0.18f) "normal" else "screen"
+            val rawBlendStr = o.strAny("blend_mode", "blendMode", "blend")
+            val blend = GpuBlendModeEngine.normalize(rawBlendStr, fallback = defaultBlend)
             val st = (o.longAny("start_ms", "startMs", "at_ms") ?: 0L).coerceIn(0L, 3_600_000L)
             val endOpt = o.longAny("end_ms", "endMs")
-            val dur = (o.longAny("duration_ms", "durationMs") ?: if (endOpt != null) (endOpt - st) else 2_000L)
-                .coerceIn(100L, 600_000L)
+            val rawOvDur = o.longAny("duration_ms", "durationMs", "dur_ms") ?: if (endOpt != null) (endOpt - st) else 2_000L
+            val dur = rawOvDur.coerceIn(16L, 600_000L)
             val rawOp = o.floatAny("opacity", "alpha", "intensity") ?: 0.75f
             val op = if (rawOp > 1.5f) (rawOp / 100f).coerceIn(0.05f, 1f) else rawOp.coerceIn(0.05f, 1f)
             val syncTok = normalizeToken(o.strAny("sync_to", "syncTo") ?: "")
             val syncBeats = (o.boolAny("sync_to_beats", "syncToBeats") ?: false) ||
                 syncTok == "audio_beats" || syncTok == "beats"
             val ovId = o.strAny("id")?.take(48)?.ifBlank { null } ?: "ov_${overlayLayers.size}"
+            if (dur != rawOvDur) warnings += "Clamped overlay_layers '$ovId' duration_ms: ${rawOvDur}ms -> ${dur}ms."
+            if (!rawBlendStr.isNullOrBlank() && blend == defaultBlend && normalizeToken(rawBlendStr) !in setOf("normal", "src_over", "default", "none", "screen", "add", "plus", "linear_dodge", "lineardodge", "dodge", "multiply", "mul", "overlay", "soft_light", "softlight", "lighten", "max", "darken", "min", "difference", "diff")) {
+                warnings += "Unknown blend_mode '$rawBlendStr' on overlay '$ovId' -> fallback '$blend'."
+            }
+            val hardOverlay = dur <= 300L || mappedType in setOf("solid_color", "color_wash", "letterbox", "black_flash", "white_flash", "flash")
+            val defFadeIn = if (hardOverlay) 0L else minOf(120L, dur / 4L)
+            val defFadeOut = if (hardOverlay) 0L else minOf(120L, dur / 4L)
             overlayLayers += EffectsOverlayLayer(
                 id = ovId,
                 type = mappedType,
@@ -1149,14 +1170,14 @@ object MakeEffectsSanitizer {
                 durationMs = dur,
                 clipIndex = (o.intAny("clip_index", "clipIndex") ?: -1).coerceIn(-1, 64),
                 opacity = op,
-                fadeInMs = (o.longAny("fade_in_ms", "fadeInMs") ?: 160L).coerceIn(0L, 3_000L),
-                fadeOutMs = (o.longAny("fade_out_ms", "fadeOutMs") ?: 200L).coerceIn(0L, 3_000L),
+                fadeInMs = (o.longAny("fade_in_ms", "fadeInMs") ?: defFadeIn).coerceIn(0L, 3_000L),
+                fadeOutMs = (o.longAny("fade_out_ms", "fadeOutMs") ?: defFadeOut).coerceIn(0L, 3_000L),
                 x = (o.floatAny("x", "pos_x") ?: 0.5f).coerceIn(-0.5f, 1.5f),
                 y = (o.floatAny("y", "pos_y") ?: 0.5f).coerceIn(-0.5f, 1.5f),
                 scale = (o.floatAny("scale", "size") ?: 1.0f).coerceIn(0.2f, 4.0f),
                 rotationDeg = (o.floatAny("rotation", "rotation_deg", "rotationDeg") ?: 0f).coerceIn(-180f, 180f),
                 speed = (o.floatAny("speed") ?: 1.0f).coerceIn(0.1f, 4.0f),
-                colorHex = parseColorHex(o.strAny("color", "color_hex", "colorHex")) ?: 0xFFFFFFFF,
+                colorHex = ovColorHex,
                 syncToBeats = syncBeats,
                 widthFrac = (o.floatAny("width", "w", "width_frac", "widthFrac") ?: 0f).coerceIn(0f, 1.2f),
                 heightFrac = (o.floatAny("height", "h", "height_frac", "heightFrac") ?: 0f).coerceIn(0f, 1.2f),
@@ -1223,8 +1244,9 @@ object MakeEffectsSanitizer {
             }
             val st = (o.longAny("start_ms", "startMs", "at_ms") ?: 0L).coerceIn(0L, 3_600_000L)
             val endOpt = o.longAny("end_ms", "endMs")
-            val dur = (o.longAny("duration_ms", "durationMs") ?: if (endOpt != null) (endOpt - st) else 2_000L)
-                .coerceIn(100L, 600_000L)
+            val rawMaskDur = o.longAny("duration_ms", "durationMs", "dur_ms") ?: if (endOpt != null) (endOpt - st) else 2_000L
+            val dur = rawMaskDur.coerceIn(16L, 600_000L)
+            if (dur != rawMaskDur) warnings += "Clamped mask_layers '$shape' duration_ms: ${rawMaskDur}ms -> ${dur}ms."
             val rawOp = o.floatAny("opacity", "alpha") ?: 1.0f
             val op = if (rawOp > 1.5f) (rawOp / 100f).coerceIn(0.05f, 1f) else rawOp.coerceIn(0.05f, 1f)
             val rawFeather = o.floatAny("feather", "softness", "blur") ?: 0.18f
@@ -1712,7 +1734,11 @@ object MakeEffectsSanitizer {
         defaultPerspectiveFov: Float
     ): List<EffectsPipKeyframeSpec> {
         val pipKeyframes = mutableListOf<EffectsPipKeyframeSpec>()
-        root.arrAny("pip_keyframes", "pipKeyframes", "pip_animations", "pip_ops")?.forEach { el ->
+        val combinedPipEntries = mutableListOf<JsonElement>()
+        listOf("pip_keyframes", "pipKeyframes", "pip_animations", "pip_ops", "pipOps").forEach { key ->
+            (root[key] as? JsonArray)?.forEach { combinedPipEntries += it }
+        }
+        combinedPipEntries.forEach { el ->
             val o = el as? JsonObject ?: return@forEach
             val pipIdx = (o.intAny("pip_index", "pipIndex", "index") ?: 0).coerceIn(0, 32)
             val pipId = o.strAny("pip_id", "pipId", "id")?.take(64) ?: ""
@@ -1926,7 +1952,9 @@ object MakeEffectsSanitizer {
             val pBorderW = o.floatAny("border_width", "border_width_dp", "borderWidthDp")?.coerceIn(0f, 24f)
             val pBorderCol = parseColorHex(o.strAny("border_color", "borderColor", "border_color_hex"))
             val pStartMs = o.timeMsAny("start_ms", "startMs", "start_time_ms", secKeys = arrayOf("start_sec"))?.coerceIn(0L, 3_600_000L)
-            val pDurMs = o.timeMsAny("duration_ms", "durationMs", secKeys = arrayOf("duration_sec"))?.coerceIn(200L, 600_000L)
+            val rawPDurMs = o.timeMsAny("duration_ms", "durationMs", "dur_ms", secKeys = arrayOf("duration_sec"))
+            val pDurMs = rawPDurMs?.coerceIn(100L, 600_000L)
+            if (rawPDurMs != null && pDurMs != rawPDurMs) warnings += "Clamped pip_ops '${pipId.ifBlank { "index=$pipIdx" }}' duration_ms: ${rawPDurMs}ms -> ${pDurMs}ms."
             val pTrimStart = o.longAny("trim_start_ms", "trimStartMs")?.coerceIn(0L, 3_600_000L)
             val pLane = o.intAny("lane_index", "laneIndex", "lane")?.coerceIn(0, 12)
             val pSpeed = o.floatAny("speed", "rate")?.coerceIn(0.1f, 4.0f)
@@ -2330,6 +2358,7 @@ object MakeEffectsSanitizer {
             raw in setOf("delete_audio", "remove_audio", "delete_audio_clip", "remove_audio_index") -> "delete_audio_index"
             raw in setOf("sync_to_audio", "match_audio_duration", "extend_to_audio", "fit_video_to_audio", "match_voiceover") -> "sync_video_to_audio_duration"
             raw in setOf("clamp_audio", "trim_audio_to_video", "fit_audio_to_video", "match_audio_to_video", "cut_audio_to_video", "auto_clamp_audio") -> "clamp_audio_to_video"
+            raw in setOf("add_audio", "audio_from_storage", "insert_audio", "add_storage_audio", "import_audio_from_storage", "add_music_from_storage") -> "add_audio_from_storage"
             else -> null
         }
     }

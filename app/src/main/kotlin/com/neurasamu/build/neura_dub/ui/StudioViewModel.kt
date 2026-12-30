@@ -13,6 +13,8 @@ import com.neurasamu.build.neura_dub.media.ai.McpToolRegistry
 import com.neurasamu.build.neura_dub.media.ai.McpVisualBridge
 import com.neurasamu.build.neura_dub.model.AiErrorKind
 import com.neurasamu.build.neura_dub.model.McpAgentUiState
+import com.neurasamu.build.neura_dub.model.McpPlanStepStatus
+import com.neurasamu.build.neura_dub.model.McpPlannedStep
 import com.neurasamu.build.neura_dub.model.McpChatMessage
 import com.neurasamu.build.neura_dub.model.McpChatRole
 import com.neurasamu.build.neura_dub.model.McpToolCall
@@ -81,6 +83,12 @@ import com.neurasamu.build.neura_dub.media.reverse.ReverseClipEngine
 import com.neurasamu.build.neura_dub.media.MakeEffectsCompiler
 import com.neurasamu.build.neura_dub.media.SubjectCutoutEngine
 import com.neurasamu.build.neura_dub.data.EffectsPresetRepository
+import com.neurasamu.build.neura_dub.data.MakeItYoursRepository
+import com.neurasamu.build.neura_dub.media.MakeItYoursEngine
+import com.neurasamu.build.neura_dub.media.MakeItYoursShareCodec
+import com.neurasamu.build.neura_dub.model.MakeItYoursTemplate
+import com.neurasamu.build.neura_dub.model.TemplateAudioOverride
+import com.neurasamu.build.neura_dub.model.TemplatePickedClip
 import com.neurasamu.build.neura_dub.audio.AudioBeatDetector
 import com.neurasamu.build.neura_dub.media.PreviewProxyTranscoder
 import com.neurasamu.build.neura_dub.media.StudioExportEngine
@@ -127,7 +135,8 @@ class StudioViewModel @Inject constructor(
     private val musicLibraryRepository: MusicLibraryRepository,
     private val effectsPresetRepository: EffectsPresetRepository,
     private val virtualStorageRepository: VirtualStorageRepository,
-    private val aiProviderRepository: AiProviderRepository
+    private val aiProviderRepository: AiProviderRepository,
+    private val makeItYoursRepository: MakeItYoursRepository
 ) : ViewModel() {
 
     companion object {
@@ -146,11 +155,119 @@ class StudioViewModel @Inject constructor(
     val playbackController = VideoPlaybackController()
     val virtualStorageItems: StateFlow<List<VirtualStorageItem>> = virtualStorageRepository.items
     val aiProviderState: StateFlow<AiProviderUiState> = aiProviderRepository.uiState
+    val savedTemplates: StateFlow<List<MakeItYoursTemplate>> = makeItYoursRepository.templates
+    private val _activeMakeItYoursTemplate = MutableStateFlow<MakeItYoursTemplate?>(null)
+    val activeMakeItYoursTemplate: StateFlow<MakeItYoursTemplate?> = _activeMakeItYoursTemplate.asStateFlow()
 
     init {
         viewModelScope.launch {
             virtualStorageRepository.load()
             aiProviderRepository.load()
+            makeItYoursRepository.load()
+        }
+    }
+
+    fun openMakeItYoursTemplate(template: MakeItYoursTemplate) {
+        _activeMakeItYoursTemplate.value = template
+    }
+
+    fun closeMakeItYoursTemplate() {
+        _activeMakeItYoursTemplate.value = null
+    }
+
+    fun deleteSavedTemplate(templateId: String) {
+        viewModelScope.launch {
+            makeItYoursRepository.deleteTemplate(templateId)
+            showBanner("Template removed")
+        }
+    }
+
+    fun saveCurrentProjectAsMakeItYoursTemplate(customTitle: String? = null): String? {
+        val current = _activeProject.value ?: return null
+        val tpl = MakeItYoursEngine.extractFromProject(
+            project = current,
+            customTitle = customTitle,
+            storageItems = virtualStorageRepository.items.value
+        )
+        viewModelScope.launch {
+            makeItYoursRepository.saveTemplate(tpl)
+        }
+        val shareLink = MakeItYoursShareCodec.encodeShareLink(tpl)
+        showBanner("Saved template '${tpl.title}' & copied link!")
+        return shareLink
+    }
+
+    fun importTemplateFromCodeOrLink(rawTextOrUrl: String) {
+        val decoded = MakeItYoursShareCodec.extractAndDecode(rawTextOrUrl)
+        if (decoded == null) {
+            showBanner("No valid NeuraDub template code found")
+            return
+        }
+        viewModelScope.launch {
+            makeItYoursRepository.saveTemplate(decoded)
+        }
+        _activeMakeItYoursTemplate.value = decoded
+        showBanner("Loaded template: ${decoded.title}")
+    }
+
+    fun instantiateMakeItYoursTemplate(
+        template: MakeItYoursTemplate,
+        pickedClips: List<TemplatePickedClip>,
+        textOverrides: Map<String, String>,
+        audioOverride: TemplateAudioOverride?
+    ) {
+        if (pickedClips.isEmpty()) return
+        viewModelScope.launch {
+            val resolvedAudio = if (audioOverride != null && audioOverride.beatResnap) {
+                val beats = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val tempAudioClip = AudioClipItem(
+                            id = "miy_beat_probe",
+                            kind = ClipKind.MUSIC,
+                            title = audioOverride.title,
+                            sourcePathOrUri = audioOverride.uriString,
+                            isUri = true,
+                            startMs = 0L,
+                            durationMs = audioOverride.durationMs.coerceAtLeast(1_000L)
+                        )
+                        val tempProj = StudioProject(
+                            id = "miy_probe",
+                            title = "Beat Probe",
+                            mode = ProjectMode.AUDIO_ONLY,
+                            durationMs = audioOverride.durationMs.coerceAtLeast(1_000L),
+                            editState = EditSnapshot(audioClips = listOf(tempAudioClip))
+                        )
+                        AudioBeatDetector.detectBeatsMs(appContext, tempProj, audioOverride.durationMs.coerceAtLeast(1_000L))
+                    }.getOrDefault(emptyList())
+                }
+                audioOverride.copy(detectedBeatsMs = beats)
+            } else audioOverride
+
+            val result = MakeItYoursEngine.instantiate(
+                template = template,
+                pickedMedia = pickedClips,
+                textOverrides = textOverrides,
+                replacementAudio = resolvedAudio,
+                storageItems = virtualStorageRepository.items.value
+            )
+            _activeMakeItYoursTemplate.value = null
+            openProjectInternal(
+                project = result.project,
+                saveImmediately = true,
+                openRecordBoothImmediately = false
+            )
+            val videoClipsOnly = result.project.effectiveVideoClips().filter { !it.isPhoto && !it.uriString.isNullOrBlank() }
+            if (videoClipsOnly.isEmpty()) {
+                _perfTelemetry.value = _perfTelemetry.value.copy(isProxyReady = true, proxyProgress = 1f)
+                _isPlayerReady.value = true
+                scheduleAudioCacheRebuild(result.project, debounceMs = 0L)
+            } else {
+                videoClipsOnly.forEach { vc ->
+                    vc.uriString?.let { u -> prepareProxyAndAudioCacheForClip(vc.id, Uri.parse(u)) }
+                }
+            }
+            val snapNote = if (result.beatResnappedCuts > 0) " · ${result.beatResnappedCuts} beat-snapped cuts" else ""
+            showBanner("Created '${result.project.title}'$snapNote")
         }
     }
 
@@ -194,7 +311,7 @@ class StudioViewModel @Inject constructor(
     }
 
     fun setMcpMaxSteps(steps: Int) {
-        _mcpAgentState.value = _mcpAgentState.value.copy(maxSteps = steps.coerceIn(3, 25))
+        _mcpAgentState.value = _mcpAgentState.value.copy(maxSteps = steps.coerceIn(0, 60))
     }
 
     fun clearMcpChat() {
@@ -277,6 +394,8 @@ class StudioViewModel @Inject constructor(
             activeStepStatus = "Connecting to ${activeProfile.selectedModelId}...",
             currentStepIndex = 0,
             liveSteps = emptyList(),
+            planSteps = emptyList(),
+            planComplexity = "",
             lastError = null
         )
 
@@ -288,16 +407,18 @@ class StudioViewModel @Inject constructor(
         mcpAgentJob = viewModelScope.launch {
             val storageList = virtualStorageRepository.items.value
             val myCount = storageList.count { it.folder == VirtualFolder.MY }
+            val audioCount = storageList.count { it.folder == VirtualFolder.AUDIO }
             val refCount = storageList.count { it.folder == VirtualFolder.REFERENCE }
             val proj = _activeProject.value
             val workspaceHint = buildString {
                 append("Active Project: ")
                 if (proj != null) {
-                    append("${proj.title} (${proj.effectiveVideoClips().size} clips, ${proj.effectiveTotalDurationMs()}ms, aspect=${proj.editState.aspectRatio})")
+                    val clipTags = proj.effectiveVideoClips().mapIndexed { i, c -> c.sequenceBadge(i) }.joinToString(", ")
+                    append("${proj.title} (${proj.effectiveVideoClips().size} clips [$clipTags], ${proj.effectiveTotalDurationMs()}ms, aspect=${proj.editState.aspectRatio}, audioTracks=${proj.editState.audioClips.size})")
                 } else {
                     append("None open yet")
                 }
-                append("\nVirtual Storage: My Folder=$myCount files, Reference Folder=$refCount files.")
+                append("\nVirtual Storage: My Clips=$myCount files, Audio=$audioCount files, Reference=$refCount files.")
             }
 
             val runResult = McpAgentRunner.runAgentTurn(
@@ -327,11 +448,18 @@ class StudioViewModel @Inject constructor(
             mcpConversationHistory.clear()
             mcpConversationHistory.addAll(runResult.updatedHistory.takeLast(48))
 
+            val finalPlan = _mcpAgentState.value.planSteps.map { ps ->
+                if (runResult.success && ps.status != McpPlanStepStatus.FAILED) {
+                    ps.copy(status = McpPlanStepStatus.COMPLETED)
+                } else ps
+            }
             val replyMsg = McpChatMessage(
                 id = "a_${System.currentTimeMillis()}",
                 role = if (runResult.success) McpChatRole.ASSISTANT else McpChatRole.SYSTEM_ERROR,
                 text = runResult.finalText,
                 steps = runResult.steps,
+                planSteps = finalPlan,
+                complexity = _mcpAgentState.value.planComplexity,
                 errorKind = runResult.errorKind
             )
             _mcpAgentState.value = _mcpAgentState.value.copy(
@@ -339,6 +467,8 @@ class StudioViewModel @Inject constructor(
                 isRunning = false,
                 activeStepStatus = "",
                 liveSteps = emptyList(),
+                planSteps = emptyList(),
+                planComplexity = "",
                 lastQuota = runResult.lastQuota ?: _mcpAgentState.value.lastQuota,
                 lastError = if (runResult.success) null else runResult.finalText
             )
@@ -359,7 +489,8 @@ class StudioViewModel @Inject constructor(
                 val filter = argStr("folder").lowercase()
                 val allItems = virtualStorageRepository.items.value
                 val filtered = when (filter) {
-                    "my" -> allItems.filter { it.folder == VirtualFolder.MY }
+                    "my", "my_clips" -> allItems.filter { it.folder == VirtualFolder.MY }
+                    "audio", "music", "sfx" -> allItems.filter { it.folder == VirtualFolder.AUDIO }
                     "reference", "ref" -> allItems.filter { it.folder == VirtualFolder.REFERENCE }
                     else -> allItems
                 }
@@ -373,6 +504,13 @@ class StudioViewModel @Inject constructor(
                                 put("folder", item.folder.dirName())
                                 put("name", item.name)
                                 put("storage_uri", item.storageUri())
+                                if (item.originClipNumber > 0) {
+                                    put("origin_number", item.originClipNumber)
+                                    put("clip_tag", item.sequenceBadge())
+                                }
+                                if (item.timelineSlots.isNotEmpty()) {
+                                    put("timeline_slots", buildJsonArray { item.timelineSlots.forEach { s -> add(kotlinx.serialization.json.JsonPrimitive(s)) } })
+                                }
                                 put("kind", item.kind.name.lowercase())
                                 put("duration_ms", item.durationMs)
                                 put("width", item.width)
@@ -543,23 +681,88 @@ class StudioViewModel @Inject constructor(
                 }
             }
 
+            McpToolRegistry.TOOL_REPORT_PLAN -> {
+                val complexity = argStr("complexity").ifBlank { "Custom" }
+                val rawSteps = when (val sEl = args["steps_json"]) {
+                    is kotlinx.serialization.json.JsonArray -> sEl.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { s -> s.isNotEmpty() } }
+                    is JsonPrimitive -> {
+                        val txt = sEl.contentOrNull.orEmpty().trim()
+                        val parsedArr = runCatching { mcpJsonParser.parseToJsonElement(txt) as? kotlinx.serialization.json.JsonArray }.getOrNull()
+                        if (parsedArr != null) {
+                            parsedArr.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { s -> s.isNotEmpty() } }
+                        } else {
+                            txt.lines().map { it.trim().trimStart('-', '*', '•', ' ').trim() }.filter { it.isNotEmpty() }
+                        }
+                    }
+                    else -> emptyList()
+                }.take(24)
+                val activeStep = (args["active_step"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: 1
+                val completedSteps = (args["completed_steps"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: 0
+                val builtPlan = rawSteps.mapIndexed { idx, title ->
+                    val stepNum = idx + 1
+                    val status = when {
+                        stepNum <= completedSteps -> McpPlanStepStatus.COMPLETED
+                        activeStep > 0 && stepNum == activeStep -> McpPlanStepStatus.IN_PROGRESS
+                        else -> McpPlanStepStatus.PENDING
+                    }
+                    McpPlannedStep(index = stepNum, title = title, status = status)
+                }
+                if (builtPlan.isNotEmpty()) {
+                    _mcpAgentState.value = _mcpAgentState.value.copy(
+                        planSteps = builtPlan,
+                        planComplexity = complexity
+                    )
+                }
+                val outObj = buildJsonObject {
+                    put("ok", true)
+                    put("complexity", complexity)
+                    put("planned_step_count", builtPlan.size)
+                }
+                McpToolExecutionResult(
+                    toolCallId = tc.id,
+                    toolName = tc.name,
+                    success = true,
+                    outputJson = mcpJsonParser.encodeToString(JsonObject.serializer(), outObj),
+                    summary = "Planned ${builtPlan.size} dynamic step(s) ($complexity)",
+                    elapsedMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                )
+            }
+
             McpToolRegistry.TOOL_APPLY_EDIT_PATCH -> {
                 val rawPatch = when (val pEl = args["patch_json"]) {
                     is JsonPrimitive -> pEl.contentOrNull.orEmpty()
                     is JsonObject -> mcpJsonParser.encodeToString(JsonObject.serializer(), pEl)
                     else -> ""
                 }
+                val stepTitle = argStr("step_title")
                 val (ok, summaryText) = applyMakeEffectsJsonForAgent(rawPatch)
+                val curPlan = _mcpAgentState.value.planSteps
+                if (curPlan.isNotEmpty()) {
+                    val activeIdx = curPlan.indexOfFirst { it.status == McpPlanStepStatus.IN_PROGRESS }
+                        .takeIf { it >= 0 }
+                        ?: curPlan.indexOfFirst { it.status == McpPlanStepStatus.PENDING }
+                    if (activeIdx >= 0) {
+                        val updatedPlan = curPlan.mapIndexed { idx, ps ->
+                            when {
+                                idx == activeIdx -> ps.copy(status = if (ok) McpPlanStepStatus.COMPLETED else McpPlanStepStatus.FAILED)
+                                ok && idx == activeIdx + 1 && ps.status == McpPlanStepStatus.PENDING -> ps.copy(status = McpPlanStepStatus.IN_PROGRESS)
+                                else -> ps
+                            }
+                        }
+                        _mcpAgentState.value = _mcpAgentState.value.copy(planSteps = updatedPlan)
+                    }
+                }
+                val finalSummary = if (stepTitle.isNotBlank()) "$stepTitle — $summaryText" else summaryText
                 val outObj = buildJsonObject {
                     put("ok", ok)
-                    put("summary", summaryText)
+                    put("summary", finalSummary)
                 }
                 McpToolExecutionResult(
                     toolCallId = tc.id,
                     toolName = tc.name,
                     success = ok,
                     outputJson = mcpJsonParser.encodeToString(JsonObject.serializer(), outObj),
-                    summary = summaryText,
+                    summary = finalSummary,
                     elapsedMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
                 )
             }
@@ -662,6 +865,7 @@ class StudioViewModel @Inject constructor(
             editState = EditSnapshot(videoClips = clips)
         )
         _activeProject.value = project
+        syncProjectMediaWithVirtualStorage(project)
         _undoStack.value = emptyList()
         _redoStack.value = emptyList()
         _selectedVideoClipId.value = clips.firstOrNull()?.id
@@ -817,6 +1021,41 @@ class StudioViewModel @Inject constructor(
         viewModelScope.launch {
             virtualStorageRepository.clearFolder(folder)
             showBanner("Cleared ${folder.displayTitle()}")
+        }
+    }
+
+    private fun syncProjectMediaWithVirtualStorage(project: StudioProject) {
+        val clips = project.effectiveVideoClips()
+        val audios = project.editState.audioClips
+        viewModelScope.launch {
+            if (clips.isNotEmpty()) {
+                val assigned = virtualStorageRepository.syncProjectTimelineToMyClips(clips)
+                if (assigned.isNotEmpty()) {
+                    val live = _activeProject.value
+                    if (live != null && live.id == project.id) {
+                        var changed = false
+                        val tagged = live.editState.videoClips.map { c ->
+                            val num = assigned[c.id]
+                            if (num != null && num > 0 && c.originSlotNumber != num) {
+                                changed = true
+                                c.copy(originSlotNumber = num)
+                            } else c
+                        }
+                        if (changed) {
+                            _activeProject.value = live.copy(editState = live.editState.copy(videoClips = tagged))
+                        }
+                    }
+                }
+            }
+            for (ac in audios) {
+                if (ac.sourcePathOrUri.isNotBlank() && !ac.id.startsWith("ai_sfx_")) {
+                    virtualStorageRepository.registerAudioToVirtualStorage(
+                        uriString = ac.sourcePathOrUri,
+                        title = ac.title,
+                        durationMs = ac.durationMs
+                    )
+                }
+            }
         }
     }
 
@@ -1330,6 +1569,7 @@ class StudioViewModel @Inject constructor(
         _liveRecording.value = LiveRecordingState()
         _showAddMusicSheet.value = false
         _activeProject.value = project
+        syncProjectMediaWithVirtualStorage(project)
         _selectedVideoClipId.value = project.effectiveVideoClips().firstOrNull()?.id
         _isVideoClipSelected.value = false
         _selectedAudioClipId.value = null
@@ -1405,6 +1645,12 @@ class StudioViewModel @Inject constructor(
         viewModelScope.launch {
             val added = musicLibraryRepository.importAudioUriToLibrary(uri)
             if (added != null) {
+                val audUri = if (added.localFilePath.startsWith("content://") || added.localFilePath.startsWith("file://")) {
+                    added.localFilePath
+                } else {
+                    Uri.fromFile(File(added.localFilePath)).toString()
+                }
+                virtualStorageRepository.registerAudioToVirtualStorage(audUri, added.title, added.durationMs)
                 showBanner("Added to Library: ${added.title}")
             } else {
                 showBanner("Could not import selected audio file")
@@ -1454,6 +1700,7 @@ class StudioViewModel @Inject constructor(
             updatedAt = System.currentTimeMillis()
         )
         _activeProject.value = updated
+        syncProjectMediaWithVirtualStorage(updated)
         _activeClipIndex.value = toIndex.coerceIn(0, reordered.lastIndex)
         userScrubToTimeMs(targetStartMs)
         scheduleDebouncedDraftSave(updated)
@@ -1479,6 +1726,7 @@ class StudioViewModel @Inject constructor(
             updatedAt = System.currentTimeMillis()
         )
         _activeProject.value = updated
+        syncProjectMediaWithVirtualStorage(updated)
         _activeClipIndex.value = targetIdx
         userScrubToTimeMs(targetStartMs)
         scheduleDebouncedDraftSave(updated)
@@ -3280,6 +3528,9 @@ class StudioViewModel @Inject constructor(
             updatedAt = now
         )
         _activeProject.value = updated
+        if (oldSnapshot.videoClips != newSnapshot.videoClips || oldSnapshot.audioClips != newSnapshot.audioClips) {
+            syncProjectMediaWithVirtualStorage(updated)
+        }
         scheduleDebouncedDraftSave(updated)
         val pipAudioChanged = oldSnapshot.pipClips.map {
             listOf(it.id, it.uriString, it.isPhoto, it.startTimeMs, it.durationMs, it.trimStartMs, it.speed, it.volume)
@@ -4163,6 +4414,7 @@ class StudioViewModel @Inject constructor(
                 updatedAt = System.currentTimeMillis()
             )
             _activeProject.value = updatedProject
+            syncProjectMediaWithVirtualStorage(updatedProject)
             scheduleDebouncedDraftSave(updatedProject)
 
             var finalProjectAfterBake = updatedProject
@@ -4764,6 +5016,7 @@ class StudioViewModel @Inject constructor(
             editState = EditSnapshot(videoClips = clips)
         )
         _activeProject.value = project
+        syncProjectMediaWithVirtualStorage(project)
         _undoStack.value = emptyList()
         _redoStack.value = emptyList()
         _selectedVideoClipId.value = clips.firstOrNull()?.id

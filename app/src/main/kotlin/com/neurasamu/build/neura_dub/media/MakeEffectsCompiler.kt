@@ -1,5 +1,7 @@
 package com.neurasamu.build.neura_dub.media
 
+import com.neurasamu.build.neura_dub.audio.AudioTimelineConstants
+
 import com.neurasamu.build.neura_dub.model.parseAspectRatioOrNull
 
 import com.neurasamu.build.neura_dub.model.PipClipItem
@@ -209,10 +211,17 @@ object MakeEffectsCompiler {
                 val resolvedCanvasAr = parseAspectRatioOrNull(nextAr)
                     ?: updatedVideoClips.first().nativeAspectRatio().coerceIn(0.15f, 4.0f)
 
+                val isMergeOrPatch = spec.mode == "merge" || spec.mode == "patch"
+                val wantsFramingOverwrite = co.toggleFitFill || co.hasZoom || co.hasPanX || co.hasPanY ||
+                    co.hasFlipHorizontal || co.hasFlipVertical || co.align.isNotEmpty()
                 updatedVideoClips = updatedVideoClips.mapIndexed { idx, clip ->
                     val targeted = (co.clipIndex < 0 || co.applyAll || co.clipIndex == idx)
                     if (!targeted) clip
                     else {
+                        val hasCustomClipFraming = abs(clip.canvasZoom - 1.0f) > 0.005f ||
+                            abs(clip.canvasPanX) > 0.005f || abs(clip.canvasPanY) > 0.005f ||
+                            abs(clip.canvasRotationDeg) > 0.05f || clip.flipX || clip.flipY
+                        val protectPerClipFraming = isMergeOrPatch && co.clipIndex < 0 && !co.applyAll && !co.resetFraming && hasCustomClipFraming
                         var c = clip
                         if (co.resetFraming) {
                             c = c.copy(
@@ -228,6 +237,11 @@ object MakeEffectsCompiler {
                         if (co.fitMode.isNotEmpty()) {
                             c = c.copy(canvasFitMode = co.fitMode)
                         }
+                        if (protectPerClipFraming) {
+                            if (wantsFramingOverwrite) {
+                                compilerWarnings += "canvas_ops (${spec.mode}): preserved custom per-clip camera/flip on clip #$idx (pass apply_all=true, reset_framing=true, or clip_index=$idx to override)."
+                            }
+                        } else {
                         if (co.toggleFitFill) {
                             val clipRatio = c.nativeAspectRatio().coerceIn(0.15f, 4.0f)
                             val currentlyFilled = c.canvasFitMode != "fit" || c.canvasZoom > 1.04f
@@ -269,6 +283,7 @@ object MakeEffectsCompiler {
                                 "end" -> if (isVert) c.copy(canvasPanY = endY.coerceIn(-1.5f, 1.5f)) else c.copy(canvasPanX = endX.coerceIn(-1.5f, 1.5f))
                                 else -> c
                             }
+                        }
                         }
                         c
                     }
@@ -581,7 +596,8 @@ object MakeEffectsCompiler {
                                 durationMs = resolvedDur,
                                 width = if (item.width > 0) item.width else 1080,
                                 height = if (item.height > 0) item.height else 1920,
-                                isPhoto = isPhotoItem
+                                isPhoto = isPhotoItem,
+                                originSlotNumber = item.originClipNumber
                             )
                             val insertIdx = if (op.clipIndex in 0..clips.size) op.clipIndex else clips.size
                             clips.add(insertIdx, newClip)
@@ -927,7 +943,7 @@ object MakeEffectsCompiler {
         // ------------------------------------------------------------------
         var appliedAudioOps = 0
         if (spec.audioOps.isNotEmpty()) {
-            val (updatedAfterAudio, audioOpCount) = applyAudioOps(next, spec.audioOps)
+            val (updatedAfterAudio, audioOpCount) = applyAudioOps(next, spec.audioOps, storageItems, compilerWarnings)
             next = updatedAfterAudio
             appliedAudioOps = audioOpCount
         }
@@ -1253,7 +1269,7 @@ object MakeEffectsCompiler {
         }
 
         // MODULE 7A-2: AI PIP Ops & Keyframes -> Full 100% Atomic Control onto PIP overlay clips
-        next = applyPipOpsToSnapshot(next, spec, delSet, safeTotal, storageItems)
+        next = applyPipOpsToSnapshot(next, spec, delSet, safeTotal, storageItems, compilerWarnings)
         // ------------------------------------------------------------------
         // MODULE 7B: Audio FX
         // ------------------------------------------------------------------
@@ -1678,7 +1694,8 @@ object MakeEffectsCompiler {
         spec: MakeEffectsSpec,
         delSet: Set<String>,
         safeTotal: Long,
-        storageItems: List<VirtualStorageItem>
+        storageItems: List<VirtualStorageItem>,
+        compilerWarnings: MutableList<String> = mutableListOf()
     ): EditSnapshot {
         var next = initial
         val pipTimelineOps = spec.timelineOps.filter { it.op in setOf("split_pip", "copy_pip", "duplicate_pip", "delete_pip") }
@@ -1941,6 +1958,8 @@ object MakeEffectsCompiler {
                     if (pk.pipAction.isNotEmpty()) {
                         executePipAction(targetIdx, pk.pipAction, pk.actionAtMs)
                     }
+                } else {
+                    compilerWarnings += "pip_ops target '${pk.pipId.ifBlank { "index=${pk.pipIndex}" }}' skipped: PiP clip not found (total=${updatedPips.size})."
                 }
             }
             for (pOp in pipTimelineOps) {
@@ -2020,7 +2039,9 @@ object MakeEffectsCompiler {
 
     private fun applyAudioOps(
         snapshot: EditSnapshot,
-        ops: List<com.neurasamu.build.neura_dub.model.EffectsAudioOp>
+        ops: List<com.neurasamu.build.neura_dub.model.EffectsAudioOp>,
+        storageItems: List<VirtualStorageItem> = emptyList(),
+        compilerWarnings: MutableList<String> = mutableListOf()
     ): Pair<EditSnapshot, Int> {
         var videoClips = snapshot.videoClips.toMutableList()
         var audioClips = snapshot.audioClips.toMutableList()
@@ -2036,6 +2057,50 @@ object MakeEffectsCompiler {
 
         for (op in ops) {
             when (op.op) {
+                "add_audio_from_storage" -> {
+                    val item = VirtualStorageUriResolver.resolve(op.storageUri, storageItems)
+                    if (item != null && audioClips.size < 40) {
+                        val rawDur = when {
+                            item.durationMs > 0L -> item.durationMs.coerceIn(100L, 3_600_000L)
+                            op.endMs > op.startMs -> (op.endMs - op.startMs).coerceIn(100L, 3_600_000L)
+                            else -> 10_000L
+                        }
+                        val targetEndRatio = if (op.endMs > op.startMs && op.endMs - op.startMs < rawDur) {
+                            ((op.endMs - op.startMs).toFloat() / rawDur.toFloat()).coerceIn(0.01f, 1.0f)
+                        } else if (op.endRatio in 0.02f..1.0f) {
+                            op.endRatio
+                        } else 1.0f
+                        val targetStartRatio = if (op.startRatio in 0f..0.98f && op.startRatio < targetEndRatio) op.startRatio else 0f
+                        val effDur = ((rawDur * (targetEndRatio - targetStartRatio)) / op.speed.coerceIn(0.25f, 4.0f)).toLong().coerceAtLeast(100L)
+                        val lane = if (op.laneIndex in 0 until AudioTimelineConstants.MAX_AUDIO_TRACKS) {
+                            op.laneIndex
+                        } else {
+                            findFirstFreeAudioLane(audioClips, op.startMs.coerceAtLeast(0L), effDur)
+                        }
+                        val addedAudio = AudioClipItem(
+                            id = op.trackId.ifBlank { "aud_${UUID.randomUUID().toString().take(8)}" },
+                            kind = ClipKind.MUSIC,
+                            title = item.name.substringBeforeLast('.').ifBlank { item.name },
+                            sourcePathOrUri = item.uriString,
+                            isUri = true,
+                            startMs = op.startMs.coerceAtLeast(0L),
+                            durationMs = rawDur,
+                            trimStartRatio = targetStartRatio,
+                            trimEndRatio = targetEndRatio,
+                            laneIndex = lane,
+                            volume = if (op.muted) 0f else op.volume.coerceIn(0f, 4.0f),
+                            isMuted = op.muted,
+                            speed = op.speed.coerceIn(0.25f, 4.0f),
+                            fadeInSec = op.fadeInSec.coerceIn(0f, 15f),
+                            fadeOutSec = op.fadeOutSec.coerceIn(0f, 15f),
+                            enhanceEngineEnabled = false
+                        )
+                        audioClips.add(addedAudio)
+                        applied++
+                    } else {
+                        compilerWarnings += "add_audio_from_storage('${op.storageUri}') skipped: not found in Virtual Storage or audio limit reached"
+                    }
+                }
                 "duplicate_audio" -> {
                     val idx = findTargetIndices(op).firstOrNull()
                     if (idx != null && idx in audioClips.indices && audioClips.size < 40) {

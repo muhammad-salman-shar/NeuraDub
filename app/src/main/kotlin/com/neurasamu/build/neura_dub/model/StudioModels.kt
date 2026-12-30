@@ -107,8 +107,16 @@ data class VideoClipItem(
     val chromaKeyShadow: Float = 0.35f,
     val chromaKeySpill: Float = 0.55f,
     // Optional embedded JSON for AI/User custom procedural clip transitions (Build 14B)
-    val transitionOutCustomJson: String = ""
+    val transitionOutCustomJson: String = "",
+    // Build 44: Persistent My Clips origin number (#1, #2...) so moves/repeats track as #1(03)
+    val originSlotNumber: Int = 0
 ) {
+    fun sequenceBadge(currentSlotIndex0: Int): String {
+        val slot1 = (currentSlotIndex0 + 1).coerceAtLeast(1)
+        val origin = if (originSlotNumber > 0) originSlotNumber else slot1
+        return if (origin == slot1) "#$origin" else String.format(java.util.Locale.US, "#%d(%02d)", origin, slot1)
+    }
+
     fun nativeAspectRatio(): Float {
         val w = width.coerceAtLeast(1).toFloat()
         val h = height.coerceAtLeast(1).toFloat()

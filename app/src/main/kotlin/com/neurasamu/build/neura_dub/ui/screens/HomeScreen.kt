@@ -5,6 +5,10 @@ import com.neurasamu.build.neura_dub.model.AiProviderUiState
 
 import com.neurasamu.build.neura_dub.model.VirtualFolder
 import com.neurasamu.build.neura_dub.model.VirtualStorageItem
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items as lazyRowItems
+import com.neurasamu.build.neura_dub.model.MakeItYoursTemplate
+import com.neurasamu.build.neura_dub.ui.components.ImportTemplateCodeDialog
 import com.neurasamu.build.neura_dub.ui.components.VirtualStorageWorkspaceScreen
 import com.neurasamu.build.neura_dub.ui.theme.StudioViolet
 
@@ -101,10 +105,22 @@ fun HomeScreen(
     onSelectAiProviderProfile: (String) -> Unit = {},
     onDeleteAiProviderProfile: (String) -> Unit = {},
     onSelectAiModel: (String) -> Unit = {},
-    onOpenAiEditMcp: () -> Unit = {}
+    onOpenAiEditMcp: () -> Unit = {},
+    savedTemplates: List<MakeItYoursTemplate> = emptyList(),
+    onOpenMakeItYoursTemplate: (MakeItYoursTemplate) -> Unit = {},
+    onDeleteSavedTemplate: (String) -> Unit = {},
+    onImportTemplateCodeOrLink: (String) -> Unit = {}
 ) {
     var pickerMode by remember { mutableStateOf<ProjectMode?>(null) }
     var isVirtualStorageOpen by remember { mutableStateOf(false) }
+    var showImportTemplateDialog by remember { mutableStateOf(false) }
+
+    if (showImportTemplateDialog) {
+        ImportTemplateCodeDialog(
+            onDismiss = { showImportTemplateDialog = false },
+            onImportRaw = onImportTemplateCodeOrLink
+        )
+    }
 
     if (isVirtualStorageOpen) {
         VirtualStorageWorkspaceScreen(
@@ -287,6 +303,71 @@ fun HomeScreen(
                         accent = StudioViolet,
                         onClick = onOpenAiEditMcp
                     )
+                }
+            }
+
+            // Build 45: Make It Yours Templates & Link/Code Importer
+            item {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = if (savedTemplates.isEmpty()) "Make It Yours" else "Templates (${savedTemplates.size})",
+                            color = TextPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(StudioViolet.copy(alpha = 0.16f))
+                                .border(1.dp, StudioViolet.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                                .clickable { showImportTemplateDialog = true }
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = "+ Paste Link / Code",
+                                color = StudioViolet,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                    if (savedTemplates.isNotEmpty()) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            lazyRowItems(savedTemplates, key = { it.id }) { tpl ->
+                                Column(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(StudioSurfaceElevated)
+                                        .border(1.dp, StudioBorder, RoundedCornerShape(12.dp))
+                                        .clickable { onOpenMakeItYoursTemplate(tpl) }
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Text(
+                                        text = tpl.title.take(20),
+                                        color = TextPrimary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
+                                    Text(
+                                        text = "${tpl.requiredSlots.size} clips · ${tpl.aspectRatio}",
+                                        color = StudioCyan,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
 

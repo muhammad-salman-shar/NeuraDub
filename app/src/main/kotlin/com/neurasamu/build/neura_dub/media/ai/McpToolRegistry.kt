@@ -23,19 +23,20 @@ object McpToolRegistry {
     const val TOOL_CREATE_PROJECT = "create_project_from_storage"
     const val TOOL_APPLY_EDIT_PATCH = "apply_edit_patch"
     const val TOOL_CAPTURE_PREVIEW = "capture_preview_sheet"
+    const val TOOL_REPORT_PLAN = "report_edit_plan"
     const val TOOL_UNDO_LAST = "undo_last_step"
 
     val ALL_TOOLS: List<McpToolSpec> = listOf(
         McpToolSpec(
             name = TOOL_STORAGE_LIST,
-            description = "List all media files placed by the user in Virtual Storage (My Folder and Reference Folder) with exact storage:// URIs, media kind, duration_ms, and dimensions.",
+            description = "List all media files in Virtual Storage (My Clips with #1/#1(03) tags, Audio Storage, and Reference Folder) with exact storage:// URIs, clip_tag, timeline_slots, duration_ms, and dimensions.",
             params = listOf(
                 McpToolParamSpec(
                     name = "folder",
                     type = "string",
-                    description = "Optional filter: 'all', 'my', or 'reference'. Defaults to 'all'.",
+                    description = "Optional filter: 'all', 'my', 'audio', or 'reference'. Defaults to 'all'.",
                     required = false,
-                    enumValues = listOf("all", "my", "reference")
+                    enumValues = listOf("all", "my", "audio", "reference")
                 )
             )
         ),
@@ -100,9 +101,46 @@ object McpToolRegistry {
             )
         ),
         McpToolSpec(
-            name = TOOL_APPLY_EDIT_PATCH,
-            description = "Execute a real NeuraDub v4 JSON edit patch on the live timeline (timeline_ops, canvas_ops, crop, camera_keyframes, pip_ops, visual_effects, adjustment_layers, overlay_layers, kinetic_texts, audio_ops, storage:// clips/PiP/bg, auto_reframe, motion_track). Automatically saves an Undo checkpoint.",
+            name = TOOL_REPORT_PLAN,
+            description = "Publish or update your dynamic step-by-step edit plan to the user's live UI before and during editing. Create only the exact steps this specific edit needs — never use a fixed step count.",
             params = listOf(
+                McpToolParamSpec(
+                    name = "complexity",
+                    type = "string",
+                    description = "Edit complexity tier: 'Simple', 'Hard', or 'Critical'.",
+                    required = false,
+                    enumValues = listOf("Simple", "Hard", "Critical")
+                ),
+                McpToolParamSpec(
+                    name = "steps_json",
+                    type = "string",
+                    description = "JSON array of concise step titles you planned for this edit (e.g. [\"Cut clips to beat drop\", \"Animate 3D camera zoom & motion blur\", \"Grade dark cinematic look\"]).",
+                    required = true
+                ),
+                McpToolParamSpec(
+                    name = "active_step",
+                    type = "integer",
+                    description = "1-based index of the step currently being executed (0 if all completed).",
+                    required = false
+                ),
+                McpToolParamSpec(
+                    name = "completed_steps",
+                    type = "integer",
+                    description = "How many steps from the start of steps_json are already completed (0..N).",
+                    required = false
+                )
+            )
+        ),
+        McpToolSpec(
+            name = TOOL_APPLY_EDIT_PATCH,
+            description = "Execute a real NeuraDub v4 JSON edit patch on the live timeline (canvas_ops, timeline_ops, audio_ops including add_audio_from_storage, crop, camera_keyframes, combo_animations, custom_transitions, pip_ops, visual_effects, adjustment_layers, overlay_layers, kinetic_texts, bake_and_reload, storage://my/#1 clips/PiP/bg, auto_reframe, motion_track). Automatically saves an Undo checkpoint.",
+            params = listOf(
+                McpToolParamSpec(
+                    name = "step_title",
+                    type = "string",
+                    description = "Short human-readable label for this live edit step shown in the user's step tracker (e.g. 'Sync cuts + 0.5x smooth slow-mo').",
+                    required = false
+                ),
                 McpToolParamSpec(
                     name = "patch_json",
                     type = "string",

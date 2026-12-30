@@ -79,8 +79,12 @@ fun VirtualStorageWorkspaceScreen(
     onSelectAiModel: (String) -> Unit = {},
     onBack: () -> Unit
 ) {
-    var activeTab by remember { mutableStateOf(0) } // 0 = My Folder, 1 = Reference, 2 = AI Models
-    val activeFolder = if (activeTab == 1) VirtualFolder.REFERENCE else VirtualFolder.MY
+    var activeTab by remember { mutableStateOf(0) } // 0 = My Clips, 1 = Audio, 2 = Reference, 3 = AI Models
+    val activeFolder = when (activeTab) {
+        1 -> VirtualFolder.AUDIO
+        2 -> VirtualFolder.REFERENCE
+        else -> VirtualFolder.MY
+    }
     var showInAppPickerForFolder by remember { mutableStateOf<VirtualFolder?>(null) }
     var copiedNotice by remember { mutableStateOf<String?>(null) }
     val clipboard = LocalClipboardManager.current
@@ -118,8 +122,13 @@ fun VirtualStorageWorkspaceScreen(
     }
 
     val myItems = remember(items) { items.filter { it.folder == VirtualFolder.MY } }
+    val audioItems = remember(items) { items.filter { it.folder == VirtualFolder.AUDIO } }
     val refItems = remember(items) { items.filter { it.folder == VirtualFolder.REFERENCE } }
-    val visibleItems = if (activeFolder == VirtualFolder.MY) myItems else refItems
+    val visibleItems = when (activeFolder) {
+        VirtualFolder.MY -> myItems
+        VirtualFolder.AUDIO -> audioItems
+        VirtualFolder.REFERENCE -> refItems
+    }
 
     Column(
         modifier = Modifier
@@ -159,12 +168,12 @@ fun VirtualStorageWorkspaceScreen(
                     color = TextPrimary
                 )
                 Text(
-                    text = "Sandboxed workspace · AI sees only these 2 folders",
+                    text = "Sandboxed workspace · My Clips, Audio & Reference",
                     fontSize = 11.sp,
                     color = TextSecondary
                 )
             }
-            if (activeTab != 2 && visibleItems.isNotEmpty()) {
+            if (activeTab != 3 && visibleItems.isNotEmpty()) {
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
@@ -178,18 +187,19 @@ fun VirtualStorageWorkspaceScreen(
             }
         }
 
-        // 3 Workspace Tabs: My Folder | Reference | AI Models (BYOK)
+        // 4 Workspace Tabs: My Clips | Audio | Ref | AI API (BYOK)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             val activeModelShort = if (!aiProviderState.activeProfile?.selectedModelId.isNullOrBlank()) "●" else ""
             listOf(
                 Triple(0, "My (${myItems.size})", StudioCyan),
-                Triple(1, "Ref (${refItems.size})", StudioViolet),
-                Triple(2, "AI API $activeModelShort".trim(), StudioGreen)
+                Triple(1, "Audio (${audioItems.size})", StudioGreen),
+                Triple(2, "Ref (${refItems.size})", StudioViolet),
+                Triple(3, "AI $activeModelShort".trim(), StudioAmber)
             ).forEach { (tabIdx, label, accent) ->
                 val selected = activeTab == tabIdx
                 Box(
@@ -216,7 +226,7 @@ fun VirtualStorageWorkspaceScreen(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        if (activeTab == 2) {
+        if (activeTab == 3) {
             AiProviderConfigPanel(
                 state = aiProviderState,
                 onSaveAndDiscover = onSaveAndDiscoverAiProvider,
@@ -237,18 +247,32 @@ fun VirtualStorageWorkspaceScreen(
                 .padding(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            val accent = if (activeFolder == VirtualFolder.MY) StudioCyan else StudioViolet
+            val accent = when (activeFolder) {
+                VirtualFolder.MY -> StudioCyan
+                VirtualFolder.AUDIO -> StudioGreen
+                VirtualFolder.REFERENCE -> StudioViolet
+            }
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .clip(RoundedCornerShape(11.dp))
                     .background(accent)
-                    .clickable { showInAppPickerForFolder = activeFolder }
+                    .clickable {
+                        if (activeFolder == VirtualFolder.AUDIO) {
+                            safMultiLauncher.launch(arrayOf("audio/*"))
+                        } else {
+                            showInAppPickerForFolder = activeFolder
+                        }
+                    }
                     .padding(vertical = 10.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = if (activeFolder == VirtualFolder.MY) "+ Add Clips / Photos" else "+ Pick Reference Video",
+                    text = when (activeFolder) {
+                        VirtualFolder.MY -> "+ Add Clips / Photos"
+                        VirtualFolder.AUDIO -> "+ Add Audio Files"
+                        VirtualFolder.REFERENCE -> "+ Pick Reference Video"
+                    },
                     color = Color(0xFF090C10),
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold
@@ -303,10 +327,10 @@ fun VirtualStorageWorkspaceScreen(
                 .padding(12.dp)
         ) {
             Text(
-                text = if (activeFolder == VirtualFolder.MY) {
-                    "Files here are exposed to AI Inspector as storage://my/<name>. Manual JSON & MCP tools can insert them as clips, PiPs, or backgrounds without gallery access."
-                } else {
-                    "Place target reference videos here (storage://reference/<name>). Live BYOK AI models & split-window MCP Agent execution arrive in Builds 20–22."
+                text = when (activeFolder) {
+                    VirtualFolder.MY -> "My Clips auto-syncs with your timeline (#1, #1(03) when moved). AI sees storage://my/<name> or storage://my/#1 for main timeline, PiP, or backgrounds."
+                    VirtualFolder.AUDIO -> "Audio Storage exposes music & SFX as storage://audio/<name> or storage://audio/#1. AI can place tracks directly via audio_ops.add_audio_from_storage."
+                    VirtualFolder.REFERENCE -> "Place target reference videos here (storage://reference/<name>) for Reference Cloner & MCP visual analysis."
                 },
                 color = TextSecondary,
                 fontSize = 11.sp,
@@ -330,7 +354,11 @@ fun VirtualStorageWorkspaceScreen(
                         modifier = Modifier.size(34.dp)
                     )
                     Text(
-                        text = if (activeFolder == VirtualFolder.MY) "My Folder is empty" else "Reference Folder is empty",
+                        text = when (activeFolder) {
+                            VirtualFolder.MY -> "My Clips is empty"
+                            VirtualFolder.AUDIO -> "Audio Storage is empty"
+                            VirtualFolder.REFERENCE -> "Reference Folder is empty"
+                        },
                         color = TextSecondary,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold
@@ -374,8 +402,9 @@ fun VirtualStorageWorkspaceScreen(
                                 .border(1.dp, kindTint.copy(alpha = 0.5f), RoundedCornerShape(7.dp))
                                 .padding(horizontal = 7.dp, vertical = 4.dp)
                         ) {
+                            val seqTag = item.sequenceBadge()
                             Text(
-                                text = item.kind.name.take(3),
+                                text = if (seqTag.isNotEmpty()) seqTag else item.kind.name.take(3),
                                 color = kindTint,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold

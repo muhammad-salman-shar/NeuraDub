@@ -102,6 +102,7 @@ fun AiEditMcpWorkspaceScreen(
     var activeTab by remember { mutableIntStateOf(0) } // 0 = Live Split Chat, 1 = Virtual Storage, 2 = AI API
     val currentTimeMs by currentTimeMsState.collectAsState()
     val myCount = remember(virtualStorageItems) { virtualStorageItems.count { it.folder == VirtualFolder.MY } }
+    val audioCount = remember(virtualStorageItems) { virtualStorageItems.count { it.folder == VirtualFolder.AUDIO } }
     val refCount = remember(virtualStorageItems) { virtualStorageItems.count { it.folder == VirtualFolder.REFERENCE } }
 
     if (activeTab == 1) {
@@ -436,6 +437,7 @@ fun AiEditMcpWorkspaceScreen(
             providerState = aiProviderState,
             myFolderCount = myCount,
             refFolderCount = refCount,
+            audioFolderCount = audioCount,
             hasActiveProject = activeProject != null,
             onSendMessage = onSendMcpMessage,
             onStopAgent = onStopMcpAgent,

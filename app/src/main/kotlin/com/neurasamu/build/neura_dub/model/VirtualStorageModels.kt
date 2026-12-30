@@ -6,15 +6,18 @@ import java.util.Locale
 @Serializable
 enum class VirtualFolder {
     MY,
+    AUDIO,
     REFERENCE;
 
     fun dirName(): String = when (this) {
         MY -> "my"
+        AUDIO -> "audio"
         REFERENCE -> "reference"
     }
 
     fun displayTitle(): String = when (this) {
-        MY -> "My Folder"
+        MY -> "My Clips"
+        AUDIO -> "Audio"
         REFERENCE -> "Reference Folder"
     }
 }
@@ -38,9 +41,19 @@ data class VirtualStorageItem(
     val height: Int = 0,
     val sizeBytes: Long = 0L,
     val addedAtMs: Long = 0L,
-    val isInternalCopy: Boolean = false
+    val isInternalCopy: Boolean = false,
+    val originClipNumber: Int = 0,
+    val timelineSlots: List<Int> = emptyList()
 ) {
     fun storageUri(): String = "storage://${folder.dirName()}/$name"
+
+    fun sequenceBadge(): String {
+        if (originClipNumber <= 0) return ""
+        if (timelineSlots.isEmpty()) return "#$originClipNumber"
+        if (timelineSlots.size == 1 && timelineSlots.first() == originClipNumber) return "#$originClipNumber"
+        val slotsFormatted = timelineSlots.joinToString(",") { String.format(Locale.US, "%02d", it) }
+        return "#$originClipNumber($slotsFormatted)"
+    }
 }
 
 @Serializable
@@ -71,12 +84,14 @@ object VirtualStorageUriResolver {
                 val folderToken = remainder.substring(0, slashIdx).lowercase(Locale.US)
                 val fileToken = remainder.substring(slashIdx + 1).trim()
                 val targetFolder = when (folderToken) {
-                    "my", "my_folder", "media", "assets" -> VirtualFolder.MY
+                    "my", "my_folder", "my_clips", "clips", "media", "assets" -> VirtualFolder.MY
+                    "audio", "audio_folder", "music", "sfx", "sounds" -> VirtualFolder.AUDIO
                     "reference", "ref", "reference_folder", "refs" -> VirtualFolder.REFERENCE
                     else -> null
                 }
                 if (targetFolder != null) {
                     val scoped = items.filter { it.folder == targetFolder }
+                    resolveByNumberTag(fileToken, scoped)?.let { return it }
                     scoped.firstOrNull { it.name.equals(fileToken, ignoreCase = true) }?.let { return it }
                     scoped.firstOrNull { it.id.equals(fileToken, ignoreCase = true) }?.let { return it }
                 }
@@ -89,10 +104,24 @@ object VirtualStorageUriResolver {
             return null
         }
 
-        // Direct ID or exact filename convenience fallback
+        // Direct #N tag (defaults to My Clips), ID, or exact filename convenience fallback
+        resolveByNumberTag(trimmed, items.filter { it.folder == VirtualFolder.MY })?.let { return it }
         items.firstOrNull { it.id.equals(trimmed, ignoreCase = true) }?.let { return it }
         items.firstOrNull { it.name.equals(trimmed, ignoreCase = true) }?.let { return it }
         return null
+    }
+
+    private fun resolveByNumberTag(token: String, scoped: List<VirtualStorageItem>): VirtualStorageItem? {
+        val clean = token.trim()
+        if (!clean.startsWith("#")) return null
+        val digits = clean.drop(1).takeWhile { it.isDigit() }
+        if (digits.isEmpty()) return null
+        val rest = clean.drop(1 + digits.length)
+        if (rest.isNotEmpty() && !(rest.length >= 2 && rest.first() == '(' && rest.last() == ')')) return null
+        val num = digits.toIntOrNull() ?: return null
+        if (num <= 0) return null
+        scoped.firstOrNull { it.originClipNumber == num }?.let { return it }
+        return scoped.getOrNull(num - 1)
     }
 
     fun buildUniqueName(rawTitle: String, kind: VirtualMediaKind, existingNames: Set<String>): String {

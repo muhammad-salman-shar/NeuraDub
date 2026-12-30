@@ -1393,6 +1393,21 @@ fun InShotCenterTimeline(
                                             }
                                             Box(
                                                 modifier = Modifier
+                                                    .align(Alignment.TopStart)
+                                                    .padding(2.dp)
+                                                    .clip(RoundedCornerShape(4.dp))
+                                                    .background(Color.Black.copy(alpha = 0.78f))
+                                                    .padding(horizontal = 3.dp, vertical = 1.dp)
+                                            ) {
+                                                Text(
+                                                    text = vClip.sequenceBadge(idx),
+                                                    color = StudioCyan,
+                                                    fontSize = 8.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                            Box(
+                                                modifier = Modifier
                                                     .align(Alignment.BottomCenter)
                                                     .fillMaxWidth()
                                                     .background(Color.Black.copy(alpha = 0.72f))
@@ -1437,6 +1452,7 @@ fun InShotCenterTimeline(
                                         val isSelected = isVideoClipSelected && (clip.id == selectedVideoClipId || clips.size == 1)
                                         CurtainTrimFilmstripClipBox(
                                             clip = clip,
+                                            clipIndex = clipIdx,
                                             clipStartGlobalMs = thisClipStartMs,
                                             keyframeGlobalMs = videoDiamondTimesMs,
                                             isSelected = isSelected,
@@ -1980,6 +1996,7 @@ fun InShotCenterTimeline(
 @Composable
 private fun CurtainTrimFilmstripClipBox(
     clip: VideoClipItem,
+    clipIndex: Int = 0,
     clipStartGlobalMs: Long = 0L,
     keyframeGlobalMs: List<Long> = emptyList(),
     isSelected: Boolean,
@@ -2060,6 +2077,25 @@ private fun CurtainTrimFilmstripClipBox(
                     .width(InShotTimelineConstants.SPLIT_DIVIDER_GAP_DP.dp)
                     .fillMaxHeight()
                     .background(Color.Black)
+            )
+        }
+
+        // Build 44: Persistent My Clips sequence pill (#1, #1(03))
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(start = if (isSelected) 16.dp else 4.dp, top = 3.dp)
+                .clip(RoundedCornerShape(4.dp))
+                .background(Color.Black.copy(alpha = 0.72f))
+                .border(0.5.dp, StudioCyan.copy(alpha = 0.6f), RoundedCornerShape(4.dp))
+                .padding(horizontal = 4.dp, vertical = 1.dp)
+        ) {
+            Text(
+                text = clip.sequenceBadge(clipIndex),
+                color = StudioCyan,
+                fontSize = 9.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1
             )
         }
 

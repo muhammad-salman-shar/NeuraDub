@@ -725,7 +725,11 @@ data class EffectsAudioOp(
     val volume: Float = 1.0f,
     val muted: Boolean = false,
     val speed: Float = 1.0f,
-    val ripple: Boolean = true
+    val ripple: Boolean = true,
+    val storageUri: String = "",
+    val laneIndex: Int = -1,
+    val fadeInSec: Float = 0f,
+    val fadeOutSec: Float = 0f
 )
 
 @Serializable

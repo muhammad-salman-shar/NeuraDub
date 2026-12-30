@@ -49,12 +49,28 @@ enum class McpChatRole {
 }
 
 @Serializable
+enum class McpPlanStepStatus {
+    PENDING,
+    IN_PROGRESS,
+    COMPLETED,
+    FAILED
+}
+
+@Serializable
+data class McpPlannedStep(
+    val index: Int,
+    val title: String,
+    val status: McpPlanStepStatus = McpPlanStepStatus.PENDING
+)
+
+@Serializable
 data class McpStepRecord(
     val id: String,
     val toolName: String,
     val summary: String,
     val success: Boolean,
-    val elapsedMs: Long = 0L
+    val elapsedMs: Long = 0L,
+    val stepTitle: String = ""
 )
 
 @Serializable
@@ -63,6 +79,8 @@ data class McpChatMessage(
     val role: McpChatRole,
     val text: String,
     val steps: List<McpStepRecord> = emptyList(),
+    val planSteps: List<McpPlannedStep> = emptyList(),
+    val complexity: String = "",
     val errorKind: AiErrorKind = AiErrorKind.NONE,
     val timestampMs: Long = System.currentTimeMillis()
 )
@@ -72,8 +90,10 @@ data class McpAgentUiState(
     val isRunning: Boolean = false,
     val activeStepStatus: String = "",
     val currentStepIndex: Int = 0,
-    val maxSteps: Int = 12,
+    val maxSteps: Int = 0, // 0 = Dynamic (AI plans its own steps, no hardcoded 12-step limit)
     val liveSteps: List<McpStepRecord> = emptyList(),
+    val planSteps: List<McpPlannedStep> = emptyList(),
+    val planComplexity: String = "",
     val lastQuota: AiQuotaSnapshot? = null,
     val lastError: String? = null
 )

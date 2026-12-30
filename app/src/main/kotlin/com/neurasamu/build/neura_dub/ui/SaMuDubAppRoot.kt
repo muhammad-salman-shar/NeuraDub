@@ -4,6 +4,8 @@ import com.neurasamu.build.neura_dub.model.VirtualFolder
 import com.neurasamu.build.neura_dub.ui.components.AiEditMcpWorkspaceScreen
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import com.neurasamu.build.neura_dub.ui.components.MakeItYoursScreen
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -16,8 +18,16 @@ import com.neurasamu.build.neura_dub.ui.screens.HomeScreen
 
 @Composable
 fun SaMuDubAppRoot(
-    viewModel: StudioViewModel = hiltViewModel()
+    viewModel: StudioViewModel = hiltViewModel(),
+    incomingTemplatePayload: String? = null,
+    onConsumeIncomingTemplatePayload: () -> Unit = {}
 ) {
+    LaunchedEffect(incomingTemplatePayload) {
+        if (!incomingTemplatePayload.isNullOrBlank()) {
+            viewModel.importTemplateFromCodeOrLink(incomingTemplatePayload)
+            onConsumeIncomingTemplatePayload()
+        }
+    }
     val drafts by viewModel.drafts.collectAsState()
     val musicLibrary by viewModel.musicLibrary.collectAsState()
     val savedEffectsPresets by viewModel.savedEffectsPresets.collectAsState()
@@ -66,9 +76,22 @@ fun SaMuDubAppRoot(
     val aiProviderState by viewModel.aiProviderState.collectAsState()
     val mcpAgentState by viewModel.mcpAgentState.collectAsState()
     val isMcpWorkspaceOpen by viewModel.isMcpWorkspaceOpen.collectAsState()
+    val savedTemplates by viewModel.savedTemplates.collectAsState()
+    val activeMakeItYoursTemplate by viewModel.activeMakeItYoursTemplate.collectAsState()
 
     val current = activeProject
+    val openTemplate = activeMakeItYoursTemplate
     when {
+        openTemplate != null -> {
+            MakeItYoursScreen(
+                template = openTemplate,
+                virtualStorageItems = virtualStorageItems,
+                onCreateEdit = { clips, texts, aud ->
+                    viewModel.instantiateMakeItYoursTemplate(openTemplate, clips, texts, aud)
+                },
+                onBack = viewModel::closeMakeItYoursTemplate
+            )
+        }
         isMcpWorkspaceOpen -> {
             AiEditMcpWorkspaceScreen(
                 activeProject = current,
@@ -128,7 +151,11 @@ fun SaMuDubAppRoot(
                 onSelectAiProviderProfile = viewModel::selectAiProviderProfile,
                 onDeleteAiProviderProfile = viewModel::deleteAiProviderProfile,
                 onSelectAiModel = viewModel::selectAiModel,
-                onOpenAiEditMcp = { viewModel.openMcpWorkspace(fromEditor = false) }
+                onOpenAiEditMcp = { viewModel.openMcpWorkspace(fromEditor = false) },
+                savedTemplates = savedTemplates,
+                onOpenMakeItYoursTemplate = viewModel::openMakeItYoursTemplate,
+                onDeleteSavedTemplate = viewModel::deleteSavedTemplate,
+                onImportTemplateCodeOrLink = viewModel::importTemplateFromCodeOrLink
             )
         }
         isExportScreenOpen -> {
@@ -141,7 +168,8 @@ fun SaMuDubAppRoot(
                 errorMessage = exportError,
                 onCancelOrBackToEditor = viewModel::closeExportScreenToEditor,
                 onRetryExport = viewModel::startExportRender,
-                onDoneToHome = viewModel::closeExportScreenToHome
+                onDoneToHome = viewModel::closeExportScreenToHome,
+                onSaveAsMakeItYoursTemplate = { viewModel.saveCurrentProjectAsMakeItYoursTemplate() }
             )
         }
         else -> {

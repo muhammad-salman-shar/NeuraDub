@@ -19,12 +19,12 @@ class McpAgentBuild21Test {
 
     @Test
     fun mcpRegistryExportsValidSchemasForAllProviders() {
-        assertEquals(8, McpToolRegistry.ALL_TOOLS.size)
-        assertEquals(8, McpToolRegistry.toOpenAiToolsJson().size)
-        assertEquals(8, McpToolRegistry.toGeminiFunctionDeclarationsJson().size)
-        assertEquals(8, McpToolRegistry.toAnthropicToolsJson().size)
+        assertEquals(9, McpToolRegistry.ALL_TOOLS.size)
+        assertEquals(9, McpToolRegistry.toOpenAiToolsJson().size)
+        assertEquals(9, McpToolRegistry.toGeminiFunctionDeclarationsJson().size)
+        assertEquals(9, McpToolRegistry.toAnthropicToolsJson().size)
         val mcpObj = McpToolRegistry.toMcpListToolsJson()
-        assertEquals(8, (mcpObj["tools"] as JsonArray).size)
+        assertEquals(9, (mcpObj["tools"] as JsonArray).size)
     }
 
     @Test

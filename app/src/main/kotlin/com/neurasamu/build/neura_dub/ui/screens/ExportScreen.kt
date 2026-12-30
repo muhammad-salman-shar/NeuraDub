@@ -48,7 +48,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import com.neurasamu.build.neura_dub.ui.theme.StudioViolet
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -85,9 +88,12 @@ fun ExportScreen(
     errorMessage: String?,
     onCancelOrBackToEditor: () -> Unit,
     onRetryExport: () -> Unit,
-    onDoneToHome: () -> Unit
+    onDoneToHome: () -> Unit,
+    onSaveAsMakeItYoursTemplate: () -> String? = { null }
 ) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    var templateLinkCopied by remember { mutableStateOf(false) }
     var miniThumb by remember(result?.outputUriString) { mutableStateOf<Bitmap?>(null) }
 
     LaunchedEffect(result) {
@@ -453,6 +459,27 @@ fun ExportScreen(
                     }
 
                     HorizontalDivider(color = StudioBorder)
+
+                    OutlinedButton(
+                        onClick = {
+                            val link = onSaveAsMakeItYoursTemplate()
+                            if (!link.isNullOrBlank()) {
+                                clipboard.setText(AnnotatedString(link))
+                                templateLinkCopied = true
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Text(
+                            text = if (templateLinkCopied) "Copied neurasam.com/store Template Link!" else "Save & Copy 'Make It Yours' Link",
+                            color = if (templateLinkCopied) StudioGreen else StudioViolet,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp
+                        )
+                    }
 
                     Button(
                         onClick = { shareExportedMedia(context, result, null) },

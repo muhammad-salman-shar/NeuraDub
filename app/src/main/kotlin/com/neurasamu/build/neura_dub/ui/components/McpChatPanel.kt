@@ -48,6 +48,8 @@ import com.neurasamu.build.neura_dub.model.AiProviderUiState
 import com.neurasamu.build.neura_dub.model.McpAgentUiState
 import com.neurasamu.build.neura_dub.model.McpChatMessage
 import com.neurasamu.build.neura_dub.model.McpChatRole
+import com.neurasamu.build.neura_dub.model.McpPlanStepStatus
+import com.neurasamu.build.neura_dub.model.McpPlannedStep
 import com.neurasamu.build.neura_dub.model.McpStepRecord
 import com.neurasamu.build.neura_dub.ui.theme.StudioAmber
 import com.neurasamu.build.neura_dub.ui.theme.StudioBorder
@@ -72,6 +74,7 @@ fun McpChatPanel(
     myFolderCount: Int,
     refFolderCount: Int,
     hasActiveProject: Boolean,
+    audioFolderCount: Int = 0,
     onSendMessage: (String) -> Unit,
     onStopAgent: () -> Unit,
     onClearChat: () -> Unit,
@@ -85,7 +88,7 @@ fun McpChatPanel(
     val activeModel = activeProfile?.selectedModelId.orEmpty()
     val quotaSummary = (agentState.lastQuota ?: providerState.liveQuota)?.formatSummary().orEmpty()
 
-    LaunchedEffect(agentState.messages.size, agentState.liveSteps.size, agentState.isRunning) {
+    LaunchedEffect(agentState.messages.size, agentState.liveSteps.size, agentState.planSteps.size, agentState.isRunning) {
         val total = agentState.messages.size + if (agentState.isRunning) 1 else 0
         if (total > 0) {
             listState.animateScrollToItem((total - 1).coerceAtLeast(0))
@@ -130,7 +133,7 @@ fun McpChatPanel(
                     text = if (quotaSummary.isNotBlank()) {
                         quotaSummary
                     } else {
-                        "Storage: My($myFolderCount) · Ref($refFolderCount) · Cap ${agentState.maxSteps} steps"
+                        "My($myFolderCount) · Audio($audioFolderCount) · Ref($refFolderCount) · Dynamic MCP"
                     },
                     color = TextSecondary,
                     fontSize = 9.5.sp,
@@ -255,9 +258,9 @@ fun McpChatPanel(
                 if (agentState.isRunning) {
                     item(key = "live_running_card") {
                         McpLiveExecutionCard(
-                            status = agentState.activeStepStatus.ifBlank { "Thinking..." },
-                            stepIndex = agentState.currentStepIndex,
-                            maxSteps = agentState.maxSteps,
+                            status = agentState.activeStepStatus.ifBlank { "Planning edits..." },
+                            planComplexity = agentState.planComplexity,
+                            planSteps = agentState.planSteps,
                             liveSteps = agentState.liveSteps
                         )
                     }
@@ -368,7 +371,13 @@ private fun McpMessageBubble(
                 .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            if (message.steps.isNotEmpty()) {
+            if (message.planSteps.isNotEmpty() || message.steps.isNotEmpty()) {
+                val badgeLabel = if (message.planSteps.isNotEmpty()) {
+                    val compTag = if (message.complexity.isNotBlank()) " · ${message.complexity}" else ""
+                    "AI Plan (${message.planSteps.size} steps$compTag) · ${message.steps.size} action(s)"
+                } else {
+                    "Executed ${message.steps.size} live edit step(s)"
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -380,10 +389,13 @@ private fun McpMessageBubble(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "Executed ${message.steps.size} MCP step(s)",
+                        text = badgeLabel,
                         color = StudioCyan,
                         fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
                     Icon(
                         imageVector = if (stepsExpanded) StudioIcons.ChevronUp else StudioIcons.ChevronDown,
@@ -394,6 +406,9 @@ private fun McpMessageBubble(
                 }
                 if (stepsExpanded) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        message.planSteps.forEach { ps ->
+                            McpPlannedStepRow(step = ps)
+                        }
                         message.steps.forEach { st ->
                             McpStepRow(step = st)
                         }
@@ -434,10 +449,18 @@ private fun McpMessageBubble(
 @Composable
 private fun McpLiveExecutionCard(
     status: String,
-    stepIndex: Int,
-    maxSteps: Int,
+    planComplexity: String,
+    planSteps: List<McpPlannedStep>,
     liveSteps: List<McpStepRecord>
 ) {
+    val headerSuffix = if (planSteps.isNotEmpty()) {
+        val done = planSteps.count { it.status == McpPlanStepStatus.COMPLETED }
+        val comp = if (planComplexity.isNotBlank()) " · $planComplexity" else ""
+        " ($done/${planSteps.size}$comp)"
+    } else if (liveSteps.isNotEmpty()) {
+        " (${liveSteps.size} done)"
+    } else ""
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -457,7 +480,7 @@ private fun McpLiveExecutionCard(
                 strokeWidth = 2.dp
             )
             Text(
-                text = "$status (${stepIndex.coerceAtLeast(1)}/$maxSteps)",
+                text = "$status$headerSuffix",
                 color = StudioCyan,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
@@ -465,9 +488,46 @@ private fun McpLiveExecutionCard(
                 overflow = TextOverflow.Ellipsis
             )
         }
+        if (planSteps.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                planSteps.forEach { ps ->
+                    McpPlannedStepRow(step = ps)
+                }
+            }
+        }
         liveSteps.forEach { st ->
             McpStepRow(step = st)
         }
+    }
+}
+
+@Composable
+private fun McpPlannedStepRow(step: McpPlannedStep) {
+    val (glyph, tint) = when (step.status) {
+        McpPlanStepStatus.COMPLETED -> "✓" to StudioGreen
+        McpPlanStepStatus.IN_PROGRESS -> "●" to StudioCyan
+        McpPlanStepStatus.FAILED -> "✕" to StudioRose
+        McpPlanStepStatus.PENDING -> "○" to TextMuted
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(6.dp))
+            .background(StudioSurfaceElevated.copy(alpha = 0.65f))
+            .padding(horizontal = 7.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text(text = glyph, color = tint, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+        Text(
+            text = "${step.index}. ${step.title}",
+            color = if (step.status == McpPlanStepStatus.PENDING) TextMuted else TextPrimary,
+            fontSize = 10.5.sp,
+            fontWeight = if (step.status == McpPlanStepStatus.IN_PROGRESS) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
     }
 }
 
@@ -489,7 +549,7 @@ private fun McpStepRow(step: McpStepRecord) {
             fontWeight = FontWeight.ExtraBold
         )
         Text(
-            text = "${step.toolName}: ${step.summary}",
+            text = if (step.stepTitle.isNotBlank()) "${step.stepTitle}: ${step.summary}" else "${step.toolName}: ${step.summary}",
             color = TextSecondary,
             fontSize = 10.sp,
             maxLines = 2,

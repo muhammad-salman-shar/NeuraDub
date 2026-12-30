@@ -8,7 +8,7 @@ import org.junit.Test
 class Build42ReferenceClonerPromptTests {
 
     @Test
-    fun referenceClonerPromptEmphasizesFullAppControlZeroPresetsAndAllV4Tools() {
+    fun referenceClonerPromptCoversBreakdownPassesZeroPresetsStorageAndBakeReload() {
         assertEquals("Reference Cloner", MakeEffectsPrompts.REFERENCE_CLONER_CARD.title)
         val prompt = MakeEffectsPrompts.buildReferenceClonerPrompt(
             videoDurationMs = 12_500L,
@@ -17,15 +17,15 @@ class Build42ReferenceClonerPromptTests {
             clipCount = 2
         )
         val required = listOf(
-            "100% COMPLETE, ATOMIC CONTROL OVER THE ENTIRE NEURADUB APP",
-            "ZERO-PRESET PROCEDURAL CRAFT",
-            "custom_anim_in",
+            "SECOND-BY-SECOND REFERENCE BREAKDOWN",
+            "max 2 passes",
+            "3 passes",
+            "NO Built-In Presets",
+            "Virtual Storage",
+            "bake_and_reload",
+            "These are just samples",
             "custom_transitions",
-            "set_clip_stabilize",
-            "split_pip",
-            "set_crop",
-            "smooth_bloom",
-            "curve_master",
+            "custom_anim_in",
             "12.5s (12500 ms)"
         )
         for (tok in required) {
