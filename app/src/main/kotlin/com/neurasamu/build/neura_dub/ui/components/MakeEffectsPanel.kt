@@ -217,17 +217,16 @@ fun MakeEffectsBottomSheetContent(
             }
 
             McpChatPanel(
-                agentState = mcpAgentState,
+                mcpState = mcpAgentState,
                 providerState = aiProviderState,
-                hasActiveProject = true,
                 onSendMessage = { msg, _ -> onSendMcpMessage(msg) },
-                onStopAgent = onStopMcpAgent,
+                onStop = onStopMcpAgent,
                 onClearChat = onClearMcpChat,
-                onOpenAiApiConfig = {
+                onOpenApiConfig = {
                     onClose()
                     onOpenMcpWorkspace()
                 },
-                onOpenStorageTab = {
+                onOpenStorage = {
                     onClose()
                     onOpenMcpWorkspace()
                 },

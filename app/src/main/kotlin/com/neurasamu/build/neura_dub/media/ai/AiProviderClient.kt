@@ -75,7 +75,7 @@ object AiProviderClient {
             host.startsWith("192.168.") ||
             host.startsWith("10.") ||
             host.endsWith(".local") ||
-            Regex("^172\.(1[6-9]|2[0-9]|3[0-1])\.").containsMatchIn(host) ||
+            Regex("""^172\.(1[6-9]|2[0-9]|3[0-1])\.""").containsMatchIn(host) ||
             hostPort.contains(':')
     }
 

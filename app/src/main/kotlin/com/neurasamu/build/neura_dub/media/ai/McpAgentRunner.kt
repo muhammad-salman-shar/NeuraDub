@@ -7,6 +7,7 @@ import com.neurasamu.build.neura_dub.model.AiQuotaSnapshot
 import com.neurasamu.build.neura_dub.model.McpStepRecord
 import com.neurasamu.build.neura_dub.model.McpToolCall
 import com.neurasamu.build.neura_dub.model.McpToolExecutionResult
+import com.neurasamu.build.neura_dub.model.McpToolImageAttachment
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.serialization.json.Json
