@@ -2075,7 +2075,7 @@ object MakeEffectsCompiler {
                         val lane = if (op.laneIndex in 0 until AudioTimelineConstants.MAX_AUDIO_TRACKS) {
                             op.laneIndex
                         } else {
-                            findFirstFreeAudioLane(audioClips, op.startMs.coerceAtLeast(0L), effDur)
+                            findFirstFreeAudioLane(audioClips, 0, op.startMs.coerceAtLeast(0L), effDur)
                         }
                         val addedAudio = AudioClipItem(
                             id = op.trackId.ifBlank { "aud_${UUID.randomUUID().toString().take(8)}" },

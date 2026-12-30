@@ -1,5 +1,6 @@
 package com.neurasamu.build.neura_dub.model
 
+import com.neurasamu.build.neura_dub.audio.ClipFxState
 import kotlinx.serialization.Serializable
 
 @Serializable
