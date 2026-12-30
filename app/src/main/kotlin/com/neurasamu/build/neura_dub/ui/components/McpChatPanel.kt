@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -36,6 +35,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
@@ -43,7 +43,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.neurasamu.build.neura_dub.model.AiErrorKind
 import com.neurasamu.build.neura_dub.model.AiProviderUiState
 import com.neurasamu.build.neura_dub.model.McpAgentUiState
 import com.neurasamu.build.neura_dub.model.McpChatMessage
@@ -51,192 +50,211 @@ import com.neurasamu.build.neura_dub.model.McpChatRole
 import com.neurasamu.build.neura_dub.model.McpPlanStepStatus
 import com.neurasamu.build.neura_dub.model.McpPlannedStep
 import com.neurasamu.build.neura_dub.model.McpStepRecord
+import com.neurasamu.build.neura_dub.model.McpTokenMode
+import com.neurasamu.build.neura_dub.model.VirtualStorageItem
 import com.neurasamu.build.neura_dub.ui.theme.StudioAmber
 import com.neurasamu.build.neura_dub.ui.theme.StudioBorder
 import com.neurasamu.build.neura_dub.ui.theme.StudioCyan
 import com.neurasamu.build.neura_dub.ui.theme.StudioGreen
 import com.neurasamu.build.neura_dub.ui.theme.StudioRose
-import com.neurasamu.build.neura_dub.ui.theme.StudioSurface
-import com.neurasamu.build.neura_dub.ui.theme.StudioSurfaceElevated
 import com.neurasamu.build.neura_dub.ui.theme.StudioViolet
 import com.neurasamu.build.neura_dub.ui.theme.TextMuted
 import com.neurasamu.build.neura_dub.ui.theme.TextPrimary
 import com.neurasamu.build.neura_dub.ui.theme.TextSecondary
 
-/**
- * Build 22: Reusable Real MCP Agent Chat Panel.
- * Used in both the standalone AI Edit MCP Dual-Window Workspace and the Editor's AI Edit Chat Mode.
- */
+private data class StarterPreset(
+    val title: String,
+    val subtitle: String,
+    val prompt: String,
+    val accent: Color
+)
+
+private val STARTER_PRESETS = listOf(
+    StarterPreset(
+        title = "Beat-Sync Cinematic Edit",
+        subtitle = "Auto-cut to beats, zoom & color grade",
+        prompt = "Inspect my timeline and virtual storage, sync cuts to the beat, apply cinematic color grading, and add smooth 120fps camera zoom keyframes.",
+        accent = StudioCyan
+    ),
+    StarterPreset(
+        title = "Clone Reference Style",
+        subtitle = "Match pacing, transitions & vibe from Ref",
+        prompt = "Analyze the video in my Reference folder and recreate its pacing, transitions, motion blur, and color look on my active clips.",
+        accent = StudioViolet
+    ),
+    StarterPreset(
+        title = "Kinetic Titles & SFX",
+        subtitle = "Bold animated captions with whoosh hits",
+        prompt = "Add punchy kinetic titles timed to key moments with glow styling, subtle shakes, and matching whoosh/impact audio SFX.",
+        accent = StudioAmber
+    )
+)
+
 @Composable
 fun McpChatPanel(
-    agentState: McpAgentUiState,
+    mcpState: McpAgentUiState,
     providerState: AiProviderUiState,
-    myFolderCount: Int,
-    refFolderCount: Int,
-    hasActiveProject: Boolean,
-    audioFolderCount: Int = 0,
-    onSendMessage: (String) -> Unit,
-    onStopAgent: () -> Unit,
-    onClearChat: () -> Unit,
-    onOpenAiApiConfig: () -> Unit,
-    onOpenStorageTab: (() -> Unit)? = null,
+    virtualStorageItems: List<VirtualStorageItem> = emptyList(),
+    attachedItems: List<VirtualStorageItem> = emptyList(),
+    onOpenAttachPicker: () -> Unit = {},
+    onRemoveAttachedItem: (String) -> Unit = {},
+    onClearAttachments: () -> Unit = {},
+    onCycleTokenMode: () -> Unit = {},
+    onSendMessage: (String, List<String>) -> Unit,
+    onStop: () -> Unit,
+    onClearChat: () -> Unit = {},
+    onOpenApiConfig: () -> Unit,
+    onOpenStorage: () -> Unit = {},
+    compactMode: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    var inputText by remember { mutableStateOf("") }
+    var draft by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
+    val storageById = remember(virtualStorageItems) { virtualStorageItems.associateBy { it.id } }
+
     val activeProfile = providerState.activeProfile
     val activeModel = activeProfile?.selectedModelId.orEmpty()
-    val quotaSummary = (agentState.lastQuota ?: providerState.liveQuota)?.formatSummary().orEmpty()
+    val isReady = activeProfile != null && activeModel.isNotBlank()
 
-    LaunchedEffect(agentState.messages.size, agentState.liveSteps.size, agentState.planSteps.size, agentState.isRunning) {
-        val total = agentState.messages.size + if (agentState.isRunning) 1 else 0
-        if (total > 0) {
-            listState.animateScrollToItem((total - 1).coerceAtLeast(0))
+    LaunchedEffect(mcpState.messages.size, mcpState.liveSteps.size, mcpState.isRunning) {
+        val target = (mcpState.messages.size + if (mcpState.isRunning) 1 else 0).coerceAtLeast(1) - 1
+        if (target >= 0) {
+            runCatching { listState.animateScrollToItem(target) }
         }
     }
 
     Column(
         modifier = modifier
             .fillMaxSize()
-            .imePadding()
+            .background(Color(0xFF0A0C10))
     ) {
-        // Compact Model + Quota + Clear Strip
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(StudioSurface)
-                .border(1.dp, StudioBorder, RoundedCornerShape(10.dp))
-                .padding(horizontal = 10.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Box(
+        if (!isReady) {
+            Row(
                 modifier = Modifier
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(if (activeModel.isNotBlank()) StudioGreen else StudioAmber)
-            )
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .clickable(onClick = onOpenAiApiConfig)
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 6.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(StudioAmber.copy(alpha = 0.12f))
+                    .border(1.dp, StudioAmber.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                    .clickable(onClick = onOpenApiConfig)
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                Icon(
+                    imageVector = StudioIcons.SparklesMagic,
+                    contentDescription = null,
+                    tint = StudioAmber,
+                    modifier = Modifier.size(16.dp)
+                )
                 Text(
-                    text = if (activeModel.isNotBlank()) activeModel else "No AI Model Connected — Tap to setup API",
-                    color = if (activeModel.isNotBlank()) TextPrimary else StudioAmber,
-                    fontSize = 11.sp,
+                    text = "Connect an AI model (OpenRouter, Gemini, or SaMu Lab Local) to start",
+                    color = StudioAmber,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = "Setup",
+                    color = Color(0xFF090C10),
+                    fontSize = 10.5.sp,
                     fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = if (quotaSummary.isNotBlank()) {
-                        quotaSummary
-                    } else {
-                        "My($myFolderCount) · Audio($audioFolderCount) · Ref($refFolderCount) · Dynamic MCP"
-                    },
-                    color = TextSecondary,
-                    fontSize = 9.5.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            if (onOpenStorageTab != null) {
-                Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(7.dp))
-                        .background(StudioSurfaceElevated)
-                        .border(1.dp, StudioBorder, RoundedCornerShape(7.dp))
-                        .clickable(onClick = onOpenStorageTab)
-                        .padding(horizontal = 7.dp, vertical = 4.dp)
-                ) {
-                    Text("Files", color = StudioCyan, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
-                }
-            }
-            if (agentState.messages.isNotEmpty() && !agentState.isRunning) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(7.dp))
-                        .background(StudioSurfaceElevated)
-                        .border(1.dp, StudioBorder, RoundedCornerShape(7.dp))
-                        .clickable(onClick = onClearChat)
-                        .padding(horizontal = 7.dp, vertical = 4.dp)
-                ) {
-                    Text("Clear", color = TextSecondary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
-                }
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(StudioAmber)
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                )
             }
         }
 
-        Spacer(modifier = Modifier.height(6.dp))
-
-        // Chat Stream & Step Cards
-        if (agentState.messages.isEmpty() && !agentState.isRunning) {
-            Column(
+        if (mcpState.messages.isEmpty() && !mcpState.isRunning) {
+            LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f)
-                    .padding(horizontal = 4.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally
+                    .weight(1f),
+                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Icon(
-                    imageVector = StudioIcons.AiEditChip,
-                    contentDescription = null,
-                    tint = StudioViolet,
-                    modifier = Modifier.size(28.dp)
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = "AI Edit MCP Ready",
-                    color = TextPrimary,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = if (refFolderCount > 0) {
-                        "Reference video detected — AI can analyze its cuts & beats automatically."
-                    } else if (hasActiveProject) {
-                        "Live timeline connected — ask AI to cut, grade, track, or pull clips from Virtual Storage."
-                    } else {
-                        "Add clips to My Folder / Reference Folder, then tell AI what to edit."
-                    },
-                    color = TextSecondary,
-                    fontSize = 11.sp,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                val quickPrompts = buildList {
-                    if (refFolderCount > 0) {
-                        add("Analyze my Reference video & My Folder, then ask how I want to edit" to "Check Reference")
+                item {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = if (compactMode) 4.dp else 18.dp, bottom = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Hello, Creator",
+                            fontSize = if (compactMode) 20.sp else 26.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            style = TextStyle(
+                                brush = Brush.horizontalGradient(listOf(StudioCyan, Color(0xFF7FA6FF), StudioViolet))
+                            )
+                        )
+                        Text(
+                            text = "What should we edit on your timeline today?",
+                            color = TextSecondary,
+                            fontSize = if (compactMode) 12.5.sp else 14.sp,
+                            lineHeight = 20.sp
+                        )
                     }
-                    if (!hasActiveProject && myFolderCount > 0) {
-                        add("Load my clips from My Folder into a project and inspect the timeline" to "Load My Folder")
-                    }
-                    add("Inspect my timeline and Virtual Storage files" to "Inspect Workspace")
-                    add("Auto-reframe to 9:16 and apply a clean cinematic split-tone grade" to "9:16 + Grade")
                 }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    quickPrompts.forEach { (promptText, chipLabel) ->
+
+                items(STARTER_PRESETS) { preset ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(15.dp))
+                            .background(Color(0xFF13161E))
+                            .border(1.dp, StudioBorder, RoundedCornerShape(15.dp))
+                            .clickable {
+                                if (isReady) {
+                                    onSendMessage(preset.prompt, attachedItems.map { it.id })
+                                    onClearAttachments()
+                                } else {
+                                    draft = preset.prompt
+                                    onOpenApiConfig()
+                                }
+                            }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
                         Box(
                             modifier = Modifier
+                                .size(34.dp)
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(StudioViolet.copy(alpha = 0.16f))
-                                .border(1.dp, StudioViolet.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
-                                .clickable { onSendMessage(promptText) }
-                                .padding(horizontal = 10.dp, vertical = 7.dp)
+                                .background(preset.accent.copy(alpha = 0.14f))
+                                .border(1.dp, preset.accent.copy(alpha = 0.42f), RoundedCornerShape(10.dp)),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Text(
-                                text = chipLabel,
-                                color = StudioViolet,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold
+                            Icon(
+                                imageVector = StudioIcons.SparklesMagic,
+                                contentDescription = null,
+                                tint = preset.accent,
+                                modifier = Modifier.size(16.dp)
                             )
                         }
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = preset.title,
+                                color = TextPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = preset.subtitle,
+                                color = TextSecondary,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Icon(
+                            imageVector = StudioIcons.ChevronRight,
+                            contentDescription = null,
+                            tint = TextMuted,
+                            modifier = Modifier.size(16.dp)
+                        )
                     }
                 }
             }
@@ -246,91 +264,225 @@ fun McpChatPanel(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
-                contentPadding = PaddingValues(vertical = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                items(agentState.messages, key = { it.id }) { msg ->
-                    McpMessageBubble(
-                        message = msg,
-                        onOpenAiApiConfig = onOpenAiApiConfig
-                    )
+                items(mcpState.messages, key = { it.id }) { msg ->
+                    McpMessageBubble(msg = msg, storageById = storageById)
                 }
-                if (agentState.isRunning) {
-                    item(key = "live_running_card") {
+                if (mcpState.isRunning) {
+                    item(key = "live_exec_card") {
                         McpLiveExecutionCard(
-                            status = agentState.activeStepStatus.ifBlank { "Planning edits..." },
-                            planComplexity = agentState.planComplexity,
-                            planSteps = agentState.planSteps,
-                            liveSteps = agentState.liveSteps
+                            status = mcpState.activeStepStatus,
+                            stepIndex = mcpState.currentStepIndex,
+                            planSteps = mcpState.planSteps,
+                            liveSteps = mcpState.liveSteps
                         )
                     }
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(6.dp))
+        if (attachedItems.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                attachedItems.forEach { item ->
+                    Box(modifier = Modifier.size(56.dp)) {
+                        VirtualStorageThumbnail(
+                            item = item,
+                            sizeDp = 52.dp,
+                            cornerDp = 11.dp,
+                            modifier = Modifier.align(Alignment.BottomStart)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .size(19.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF1F232E))
+                                .border(1.dp, StudioBorder, CircleShape)
+                                .clickable { onRemoveAttachedItem(item.id) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = StudioIcons.CloseCross,
+                                contentDescription = "Remove attachment",
+                                tint = TextPrimary,
+                                modifier = Modifier.size(10.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
 
-        // Bottom Input Bar + Send / Stop
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(StudioSurfaceElevated)
-                .border(1.dp, StudioBorder, RoundedCornerShape(12.dp))
-                .padding(horizontal = 10.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .clip(RoundedCornerShape(24.dp))
+                .background(Color(0xFF161922))
+                .border(1.dp, Color(0xFF282D3B), RoundedCornerShape(24.dp))
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Box(modifier = Modifier.weight(1f)) {
-                if (inputText.isEmpty()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF222736))
+                        .border(1.dp, StudioBorder, CircleShape)
+                        .clickable(onClick = onOpenAttachPicker),
+                    contentAlignment = Alignment.Center
+                ) {
                     Text(
-                        text = if (agentState.isRunning) "Agent executing live steps..." else "Tell AI what to edit...",
-                        color = TextMuted,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        text = "+",
+                        color = StudioCyan,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold
                     )
                 }
-                BasicTextField(
-                    value = inputText,
-                    onValueChange = { inputText = it },
-                    enabled = !agentState.isRunning,
-                    maxLines = 3,
-                    textStyle = TextStyle(color = TextPrimary, fontSize = 12.5.sp),
-                    cursorBrush = SolidColor(StudioCyan),
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-            if (agentState.isRunning) {
+
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(StudioRose)
-                        .clickable(onClick = onStopAgent)
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    contentAlignment = Alignment.Center
+                        .weight(1f)
+                        .padding(vertical = 4.dp),
+                    contentAlignment = Alignment.CenterStart
                 ) {
-                    Text("STOP", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                    if (draft.isEmpty()) {
+                        Text(
+                            text = "Ask NeuraDub AI to edit...",
+                            color = TextMuted,
+                            fontSize = 13.5.sp
+                        )
+                    }
+                    BasicTextField(
+                        value = draft,
+                        onValueChange = { draft = it },
+                        textStyle = TextStyle(
+                            color = TextPrimary,
+                            fontSize = 13.5.sp,
+                            lineHeight = 19.sp
+                        ),
+                        cursorBrush = SolidColor(StudioCyan),
+                        maxLines = 4,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
-            } else {
-                val canSend = inputText.isNotBlank()
+
+                val canSend = (draft.isNotBlank() || attachedItems.isNotEmpty()) && !mcpState.isRunning
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(if (canSend) StudioCyan else StudioSurface)
-                        .clickable(enabled = canSend) {
-                            val toSend = inputText.trim()
-                            inputText = ""
-                            onSendMessage(toSend)
-                        }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(
+                            when {
+                                mcpState.isRunning -> StudioRose
+                                canSend -> StudioCyan
+                                else -> Color(0xFF242936)
+                            }
+                        )
+                        .clickable {
+                            if (mcpState.isRunning) {
+                                onStop()
+                            } else if (canSend) {
+                                val textToSend = draft.trim()
+                                val idsToSend = attachedItems.map { it.id }
+                                draft = ""
+                                onClearAttachments()
+                                onSendMessage(textToSend, idsToSend)
+                            }
+                        },
                     contentAlignment = Alignment.Center
                 ) {
+                    if (mcpState.isRunning) {
+                        Box(
+                            modifier = Modifier
+                                .size(11.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(Color.White)
+                        )
+                    } else {
+                        Icon(
+                            imageVector = StudioIcons.ArrowUp,
+                            contentDescription = "Send",
+                            tint = if (canSend) Color(0xFF07090D) else TextMuted,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val modeColor = when (mcpState.tokenMode) {
+                        McpTokenMode.ECONOMY -> StudioGreen
+                        McpTokenMode.BALANCED -> StudioCyan
+                        McpTokenMode.PRO_VISION -> StudioViolet
+                    }
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(modeColor.copy(alpha = 0.14f))
+                            .border(1.dp, modeColor.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                            .clickable(onClick = onCycleTokenMode)
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(modeColor)
+                        )
+                        Text(
+                            text = mcpState.tokenMode.shortLabel,
+                            color = modeColor,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
                     Text(
-                        text = "Send",
-                        color = if (canSend) Color(0xFF090C10) else TextMuted,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
+                        text = "${virtualStorageItems.size} stored",
+                        color = TextMuted,
+                        fontSize = 10.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onOpenStorage)
+                            .padding(horizontal = 5.dp, vertical = 2.dp)
+                    )
+                }
+
+                val quotaText = mcpState.lastQuota?.formatSummary().orEmpty()
+                if (quotaText.isNotBlank()) {
+                    Text(
+                        text = quotaText,
+                        color = TextMuted,
+                        fontSize = 9.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -340,108 +492,123 @@ fun McpChatPanel(
 
 @Composable
 private fun McpMessageBubble(
-    message: McpChatMessage,
-    onOpenAiApiConfig: () -> Unit
+    msg: McpChatMessage,
+    storageById: Map<String, VirtualStorageItem>
 ) {
-    val isUser = message.role == McpChatRole.USER
-    val isError = message.role == McpChatRole.SYSTEM_ERROR
-    var stepsExpanded by remember(message.id) { mutableStateOf(message.steps.size <= 3) }
+    val isUser = msg.role == McpChatRole.USER
+    val isErr = msg.role == McpChatRole.SYSTEM_ERROR
+    var showSteps by remember(msg.id) { mutableStateOf(false) }
 
-    Row(
+    Column(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start
+        horizontalAlignment = if (isUser) Alignment.End else Alignment.Start,
+        verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
-        val bgColor = when {
-            isUser -> StudioCyan.copy(alpha = 0.16f)
-            isError -> StudioRose.copy(alpha = 0.14f)
-            else -> StudioSurfaceElevated
-        }
-        val borderColor = when {
-            isUser -> StudioCyan.copy(alpha = 0.5f)
-            isError -> StudioRose.copy(alpha = 0.55f)
-            else -> StudioBorder
-        }
-
-        Column(
-            modifier = Modifier
-                .widthIn(max = 310.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(bgColor)
-                .border(1.dp, borderColor, RoundedCornerShape(12.dp))
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            if (message.planSteps.isNotEmpty() || message.steps.isNotEmpty()) {
-                val badgeLabel = if (message.planSteps.isNotEmpty()) {
-                    val compTag = if (message.complexity.isNotBlank()) " · ${message.complexity}" else ""
-                    "AI Plan (${message.planSteps.size} steps$compTag) · ${message.steps.size} action(s)"
-                } else {
-                    "Executed ${message.steps.size} live edit step(s)"
-                }
+        if (isUser && msg.attachedItemIds.isNotEmpty()) {
+            val items = msg.attachedItemIds.mapNotNull { storageById[it] }
+            if (items.isNotEmpty()) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(StudioSurface)
-                        .clickable { stepsExpanded = !stepsExpanded }
-                        .padding(horizontal = 8.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.horizontalScroll(rememberScrollState())
                 ) {
-                    Text(
-                        text = badgeLabel,
-                        color = StudioCyan,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Icon(
-                        imageVector = if (stepsExpanded) StudioIcons.ChevronUp else StudioIcons.ChevronDown,
-                        contentDescription = null,
-                        tint = TextSecondary,
-                        modifier = Modifier.size(13.dp)
-                    )
-                }
-                if (stepsExpanded) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        message.planSteps.forEach { ps ->
-                            McpPlannedStepRow(step = ps)
-                        }
-                        message.steps.forEach { st ->
-                            McpStepRow(step = st)
-                        }
+                    items.forEach { item ->
+                        VirtualStorageThumbnail(item = item, sizeDp = 42.dp, cornerDp = 9.dp)
                     }
                 }
             }
+        }
 
-            Text(
-                text = message.text,
-                color = if (isError) StudioRose else TextPrimary,
-                fontSize = 12.sp,
-                lineHeight = 17.sp
-            )
-
-            if (isError && message.errorKind in setOf(
-                    AiErrorKind.MISSING_KEY_OR_URL,
-                    AiErrorKind.AUTH_INVALID_KEY,
-                    AiErrorKind.INSUFFICIENT_CREDITS,
-                    AiErrorKind.QUOTA_OR_RATE_LIMITED,
-                    AiErrorKind.ENDPOINT_NOT_FOUND
-                )
+        if (!isUser && msg.steps.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth(0.94f)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFF12151D))
+                    .border(1.dp, StudioBorder, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Box(
+                Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(7.dp))
-                        .background(StudioAmber.copy(alpha = 0.16f))
-                        .border(1.dp, StudioAmber.copy(alpha = 0.55f), RoundedCornerShape(7.dp))
-                        .clickable(onClick = onOpenAiApiConfig)
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .fillMaxWidth()
+                        .clickable { showSteps = !showSteps },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("Open AI API Settings", color = StudioAmber, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val okCount = msg.steps.count { it.success }
+                        Icon(
+                            imageVector = StudioIcons.SparklesMagic,
+                            contentDescription = null,
+                            tint = StudioCyan,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = "Executed $okCount/${msg.steps.size} studio actions",
+                            color = StudioCyan,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Icon(
+                        imageVector = if (showSteps) StudioIcons.ChevronUp else StudioIcons.ChevronDown,
+                        contentDescription = "Toggle actions",
+                        tint = TextSecondary,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+                if (showSteps) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    msg.steps.forEach { step ->
+                        McpStepRow(step)
+                    }
                 }
             }
+        }
+
+        Box(
+            modifier = Modifier
+                .widthIn(max = 320.dp)
+                .clip(
+                    RoundedCornerShape(
+                        topStart = 18.dp,
+                        topEnd = 18.dp,
+                        bottomStart = if (isUser) 18.dp else 5.dp,
+                        bottomEnd = if (isUser) 5.dp else 18.dp
+                    )
+                )
+                .background(
+                    when {
+                        isUser -> Color(0xFF1D293B)
+                        isErr -> StudioRose.copy(alpha = 0.14f)
+                        else -> Color(0xFF141720)
+                    }
+                )
+                .border(
+                    1.dp,
+                    when {
+                        isUser -> StudioCyan.copy(alpha = 0.35f)
+                        isErr -> StudioRose.copy(alpha = 0.45f)
+                        else -> Color(0xFF232836)
+                    },
+                    RoundedCornerShape(
+                        topStart = 18.dp,
+                        topEnd = 18.dp,
+                        bottomStart = if (isUser) 18.dp else 5.dp,
+                        bottomEnd = if (isUser) 5.dp else 18.dp
+                    )
+                )
+                .padding(horizontal = 13.dp, vertical = 10.dp)
+        ) {
+            Text(
+                text = msg.text,
+                color = if (isErr) StudioRose else TextPrimary,
+                fontSize = 13.sp,
+                lineHeight = 19.sp
+            )
         }
     }
 }
@@ -449,25 +616,17 @@ private fun McpMessageBubble(
 @Composable
 private fun McpLiveExecutionCard(
     status: String,
-    planComplexity: String,
+    stepIndex: Int,
     planSteps: List<McpPlannedStep>,
     liveSteps: List<McpStepRecord>
 ) {
-    val headerSuffix = if (planSteps.isNotEmpty()) {
-        val done = planSteps.count { it.status == McpPlanStepStatus.COMPLETED }
-        val comp = if (planComplexity.isNotBlank()) " · $planComplexity" else ""
-        " ($done/${planSteps.size}$comp)"
-    } else if (liveSteps.isNotEmpty()) {
-        " (${liveSteps.size} done)"
-    } else ""
-
     Column(
         modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(StudioViolet.copy(alpha = 0.12f))
-            .border(1.dp, StudioViolet.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .fillMaxWidth(0.94f)
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color(0xFF121622))
+            .border(1.dp, StudioCyan.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+            .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Row(
@@ -480,88 +639,79 @@ private fun McpLiveExecutionCard(
                 strokeWidth = 2.dp
             )
             Text(
-                text = "$status$headerSuffix",
+                text = status.ifBlank { "Thinking..." },
                 color = StudioCyan,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
+            if (stepIndex > 0) {
+                Text(
+                    text = "Step $stepIndex",
+                    color = TextMuted,
+                    fontSize = 10.sp
+                )
+            }
         }
         if (planSteps.isNotEmpty()) {
-            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                planSteps.forEach { ps ->
-                    McpPlannedStepRow(step = ps)
+            planSteps.forEach { ps ->
+                val dotColor = when (ps.status) {
+                    McpPlanStepStatus.COMPLETED -> StudioGreen
+                    McpPlanStepStatus.IN_PROGRESS -> StudioCyan
+                    McpPlanStepStatus.FAILED -> StudioRose
+                    McpPlanStepStatus.PENDING -> TextMuted
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(dotColor))
+                    Text(
+                        text = ps.title,
+                        color = if (ps.status == McpPlanStepStatus.PENDING) TextMuted else TextSecondary,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }
-        liveSteps.forEach { st ->
-            McpStepRow(step = st)
+        if (liveSteps.isNotEmpty()) {
+            liveSteps.takeLast(4).forEach { step ->
+                McpStepRow(step)
+            }
         }
-    }
-}
-
-@Composable
-private fun McpPlannedStepRow(step: McpPlannedStep) {
-    val (glyph, tint) = when (step.status) {
-        McpPlanStepStatus.COMPLETED -> "✓" to StudioGreen
-        McpPlanStepStatus.IN_PROGRESS -> "●" to StudioCyan
-        McpPlanStepStatus.FAILED -> "✕" to StudioRose
-        McpPlanStepStatus.PENDING -> "○" to TextMuted
-    }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(6.dp))
-            .background(StudioSurfaceElevated.copy(alpha = 0.65f))
-            .padding(horizontal = 7.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        Text(text = glyph, color = tint, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
-        Text(
-            text = "${step.index}. ${step.title}",
-            color = if (step.status == McpPlanStepStatus.PENDING) TextMuted else TextPrimary,
-            fontSize = 10.5.sp,
-            fontWeight = if (step.status == McpPlanStepStatus.IN_PROGRESS) FontWeight.Bold else FontWeight.Medium,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
-        )
     }
 }
 
 @Composable
 private fun McpStepRow(step: McpStepRecord) {
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(7.dp))
-            .background(StudioSurface.copy(alpha = 0.85f))
-            .padding(horizontal = 7.dp, vertical = 4.dp),
+        modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Text(
-            text = if (step.success) "✓" else "✕",
-            color = if (step.success) StudioGreen else StudioRose,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.ExtraBold
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(if (step.success) StudioGreen else StudioRose)
         )
         Text(
-            text = if (step.stepTitle.isNotBlank()) "${step.stepTitle}: ${step.summary}" else "${step.toolName}: ${step.summary}",
-            color = TextSecondary,
-            fontSize = 10.sp,
-            maxLines = 2,
+            text = step.stepTitle.ifBlank { step.toolName },
+            color = TextPrimary,
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
-        if (step.elapsedMs > 0L) {
-            Text(
-                text = "${step.elapsedMs}ms",
-                color = TextMuted,
-                fontSize = 9.sp
-            )
-        }
+        Text(
+            text = "${step.elapsedMs}ms",
+            color = TextMuted,
+            fontSize = 9.5.sp
+        )
     }
 }

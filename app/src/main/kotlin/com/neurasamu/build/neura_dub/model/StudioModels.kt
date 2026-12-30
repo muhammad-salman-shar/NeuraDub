@@ -419,10 +419,12 @@ data class StudioProject(
     val durationMs: Long = 18_500L,
     val updatedAt: Long = System.currentTimeMillis(),
     val isDraft: Boolean = true,
+    val isBlankCanvas: Boolean = false,
     val editState: EditSnapshot = EditSnapshot()
 ) {
     fun effectiveVideoClips(): List<VideoClipItem> {
         if (editState.videoClips.isNotEmpty()) return editState.videoClips
+        if (isBlankCanvas && mediaUri.isNullOrBlank()) return emptyList()
         return listOf(
             VideoClipItem(
                 id = "primary_$id",
@@ -438,6 +440,7 @@ data class StudioProject(
 
     fun effectiveTotalDurationMs(): Long {
         val clips = effectiveVideoClips()
+        if (clips.isEmpty()) return durationMs.coerceAtLeast(1000L)
         val sum = clips.sumOf { it.visibleDurationMs() }
         return sum.coerceAtLeast(100L)
     }

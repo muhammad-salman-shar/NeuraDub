@@ -62,11 +62,18 @@ object AiProviderPresets {
             hint = "Ultra-fast OpenAI-compatible inference"
         ),
         AiProviderPreset(
+            id = "samu_local",
+            label = "SaMu Lab / Local",
+            providerType = AiProviderType.OPENAI_COMPATIBLE,
+            defaultBaseUrl = "http://127.0.0.1:8080/v1",
+            hint = "Local HTTP server (SaMu Lab, Ollama, LM Studio) · API key optional"
+        ),
+        AiProviderPreset(
             id = "custom",
             label = "Custom URL",
             providerType = AiProviderType.OPENAI_COMPATIBLE,
             defaultBaseUrl = "",
-            hint = "Any OpenAI-compatible proxy or local server"
+            hint = "Any OpenAI-compatible proxy or local HTTP/HTTPS server"
         )
     )
 }

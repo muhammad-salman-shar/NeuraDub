@@ -133,11 +133,12 @@ object AiChatCompletionClient {
         allowVisionImages: Boolean = true,
         transport: AiHttpPostTransport = defaultTransport
     ): AiChatTurnResponse = withContext(Dispatchers.IO) {
-        if (apiKey.isBlank() || modelId.isBlank()) {
+        val isLocal = AiProviderClient.isLocalOrPrivateEndpoint(baseUrl)
+        if ((apiKey.isBlank() && !isLocal) || modelId.isBlank()) {
             return@withContext AiChatTurnResponse(
                 success = false,
                 errorKind = AiErrorKind.MISSING_KEY_OR_URL,
-                errorMessage = "Configure API key and select a live model in AI API tab first."
+                errorMessage = "Configure API settings and select a live model first."
             )
         }
 
@@ -149,7 +150,7 @@ object AiChatCompletionClient {
             AiProviderType.ANTHROPIC_NATIVE -> buildAnthropicRequestBody(modelId, systemPrompt, history, tools, allowVisionImages)
         }
 
-        val resp = try {
+        var resp = try {
             transport.post(endpointUrl, headers, payload)
         } catch (t: Throwable) {
             return@withContext AiChatTurnResponse(
@@ -157,6 +158,14 @@ object AiChatCompletionClient {
                 errorKind = AiErrorKind.NETWORK_ERROR,
                 errorMessage = "Network error: ${t.message?.take(120) ?: t.javaClass.simpleName}"
             )
+        }
+        if (resp.statusCode == 404 && providerType == AiProviderType.OPENAI_COMPATIBLE && !endpointUrl.lowercase(Locale.US).contains("/v1/")) {
+            val norm = AiProviderClient.normalizeBaseUrl(baseUrl, providerType).removeSuffix("/models")
+            val altUrl = "$norm/v1/chat/completions"
+            val altResp = runCatching { transport.post(altUrl, headers, payload) }.getOrNull()
+            if (altResp != null && altResp.statusCode != 404) {
+                resp = altResp
+            }
         }
 
         val quota = AiProviderClient.extractQuotaFromHeaders(resp.headers, providerType.displayLabel)

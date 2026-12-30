@@ -1,5 +1,7 @@
 package com.neurasamu.build.neura_dub.ui
 
+import com.neurasamu.build.neura_dub.model.McpTokenMode
+
 import com.neurasamu.build.neura_dub.media.OfflineCharacterFxEngine
 
 import com.neurasamu.build.neura_dub.media.slowmo.SmoothSlowMoBakeEngine
@@ -314,11 +316,24 @@ class StudioViewModel @Inject constructor(
         _mcpAgentState.value = _mcpAgentState.value.copy(maxSteps = steps.coerceIn(0, 60))
     }
 
+    fun cycleMcpTokenMode() {
+        val next = _mcpAgentState.value.tokenMode.next()
+        _mcpAgentState.value = _mcpAgentState.value.copy(tokenMode = next)
+        showBanner("AI Mode: ${next.shortLabel} — ${next.detail}")
+    }
+
+    fun setMcpTokenMode(mode: McpTokenMode) {
+        _mcpAgentState.value = _mcpAgentState.value.copy(tokenMode = mode)
+    }
+
     fun clearMcpChat() {
         mcpAgentJob?.cancel()
         mcpAgentJob = null
         mcpConversationHistory.clear()
-        _mcpAgentState.value = McpAgentUiState(maxSteps = _mcpAgentState.value.maxSteps)
+        _mcpAgentState.value = McpAgentUiState(
+            maxSteps = _mcpAgentState.value.maxSteps,
+            tokenMode = _mcpAgentState.value.tokenMode
+        )
     }
 
     fun openMcpWorkspace(fromEditor: Boolean = false) {
@@ -362,15 +377,16 @@ class StudioViewModel @Inject constructor(
         showBanner("AI Agent stopped")
     }
 
-    fun sendMcpUserMessage(rawText: String) {
+    fun sendMcpUserMessage(rawText: String, attachedItemIds: List<String> = emptyList()) {
         val prompt = rawText.trim()
-        if (prompt.isEmpty()) return
+        if (prompt.isEmpty() && attachedItemIds.isEmpty()) return
 
         val provState = aiProviderRepository.uiState.value
         val activeProfile = provState.activeProfile
         val apiKey = aiProviderRepository.readActiveApiKey()
-        if (activeProfile == null || apiKey.isBlank() || activeProfile.selectedModelId.isBlank()) {
-            val err = "Connect a provider and select a live model in the AI API tab first."
+        val isLocalEndpoint = activeProfile != null && com.neurasamu.build.neura_dub.media.ai.AiProviderClient.isLocalOrPrivateEndpoint(activeProfile.baseUrl)
+        if (activeProfile == null || (apiKey.isBlank() && !isLocalEndpoint) || activeProfile.selectedModelId.isBlank()) {
+            val err = "Connect a provider and select a live model in API Settings first."
             _mcpAgentState.value = _mcpAgentState.value.copy(
                 messages = _mcpAgentState.value.messages + McpChatMessage(
                     id = "err_${System.currentTimeMillis()}",
@@ -383,10 +399,12 @@ class StudioViewModel @Inject constructor(
             return
         }
 
+        val displayPrompt = prompt.ifBlank { "Edit using the attached media files." }
         val userMsg = McpChatMessage(
             id = "u_${System.currentTimeMillis()}",
             role = McpChatRole.USER,
-            text = prompt
+            text = displayPrompt,
+            attachedItemIds = attachedItemIds
         )
         _mcpAgentState.value = _mcpAgentState.value.copy(
             messages = _mcpAgentState.value.messages + userMsg,
@@ -399,26 +417,67 @@ class StudioViewModel @Inject constructor(
             lastError = null
         )
 
+        val tokenMode = _mcpAgentState.value.tokenMode
         val selectedModelMeta = provState.discoveredModels.firstOrNull { it.id == activeProfile.selectedModelId }
-        val allowVision = selectedModelMeta?.supportsVision ?: true
-        val maxSteps = _mcpAgentState.value.maxSteps
+        val modelVisionCapable = selectedModelMeta?.supportsVision ?: true
+        val allowVision = modelVisionCapable && tokenMode != McpTokenMode.ECONOMY
+        val maxSteps = when (tokenMode) {
+            McpTokenMode.ECONOMY -> if (_mcpAgentState.value.maxSteps > 0) _mcpAgentState.value.maxSteps.coerceAtMost(8) else 10
+            else -> _mcpAgentState.value.maxSteps
+        }
 
         mcpAgentJob?.cancel()
         mcpAgentJob = viewModelScope.launch {
             val storageList = virtualStorageRepository.items.value
-            val myCount = storageList.count { it.folder == VirtualFolder.MY }
+            val attachedItems = attachedItemIds.mapNotNull { id -> storageList.firstOrNull { it.id == id } }
+            val videoCount = storageList.count { it.folder == VirtualFolder.MY && it.kind == VirtualMediaKind.VIDEO }
+            val photoCount = storageList.count { it.folder == VirtualFolder.MY && it.kind == VirtualMediaKind.PHOTO }
             val audioCount = storageList.count { it.folder == VirtualFolder.AUDIO }
             val refCount = storageList.count { it.folder == VirtualFolder.REFERENCE }
             val proj = _activeProject.value
             val workspaceHint = buildString {
+                append("Token Mode: ${tokenMode.name} (${tokenMode.detail})\n")
+                if (tokenMode == McpTokenMode.ECONOMY) {
+                    append("ECONOMY MODE: Keep replies ultra-concise, minimize tool calls, batch all edits into a single apply_studio_json call.\n")
+                }
                 append("Active Project: ")
                 if (proj != null) {
-                    val clipTags = proj.effectiveVideoClips().mapIndexed { i, c -> c.sequenceBadge(i) }.joinToString(", ")
-                    append("${proj.title} (${proj.effectiveVideoClips().size} clips [$clipTags], ${proj.effectiveTotalDurationMs()}ms, aspect=${proj.editState.aspectRatio}, audioTracks=${proj.editState.audioClips.size})")
+                    val clipsNow = proj.effectiveVideoClips()
+                    val clipTags = clipsNow.mapIndexed { i, c -> c.sequenceBadge(i) }.joinToString(", ")
+                    append("${proj.title} (${clipsNow.size} clips [$clipTags], ${proj.effectiveTotalDurationMs()}ms, aspect=${proj.editState.aspectRatio}, audioTracks=${proj.editState.audioClips.size})")
                 } else {
                     append("None open yet")
                 }
-                append("\nVirtual Storage: My Clips=$myCount files, Audio=$audioCount files, Reference=$refCount files.")
+                append("\nVirtual Storage: Videos=$videoCount, Photos=$photoCount, Audio=$audioCount, Reference=$refCount.")
+            }
+
+            val enrichedPrompt = if (attachedItems.isNotEmpty()) {
+                val manifest = attachedItems.joinToString("\n") { item ->
+                    val dur = if (item.durationMs > 0L) " (${item.durationMs}ms)" else ""
+                    "- ${item.storageUri()} [${item.kind.name}$dur]"
+                }
+                "$displayPrompt\n\n[Attached Virtual Storage Files]\n$manifest"
+            } else {
+                displayPrompt
+            }
+
+            val attachedVisionImages = if (allowVision && attachedItems.isNotEmpty()) {
+                val imgCap = if (tokenMode == McpTokenMode.PRO_VISION) 6 else 3
+                val dimCap = if (tokenMode == McpTokenMode.PRO_VISION) 640 else 448
+                attachedItems
+                    .filter { it.kind != VirtualMediaKind.AUDIO }
+                    .take(imgCap)
+                    .mapNotNull { item ->
+                        McpVisualBridge.peekStorageItemImage(appContext, item, timeMs = 0L, maxDim = dimCap)
+                    }
+            } else {
+                emptyList()
+            }
+
+            val historyWindow = when (tokenMode) {
+                McpTokenMode.ECONOMY -> 14
+                McpTokenMode.BALANCED -> 32
+                McpTokenMode.PRO_VISION -> 48
             }
 
             val runResult = McpAgentRunner.runAgentTurn(
@@ -428,8 +487,9 @@ class StudioViewModel @Inject constructor(
                 modelId = activeProfile.selectedModelId,
                 allowVisionImages = allowVision,
                 workspaceHint = workspaceHint,
-                priorHistory = mcpConversationHistory.toList(),
-                userMessage = prompt,
+                priorHistory = mcpConversationHistory.takeLast(historyWindow),
+                userMessage = enrichedPrompt,
+                userImages = attachedVisionImages,
                 maxSteps = maxSteps,
                 onStatusUpdate = { stepIdx, status ->
                     _mcpAgentState.value = _mcpAgentState.value.copy(
@@ -865,7 +925,7 @@ class StudioViewModel @Inject constructor(
             editState = EditSnapshot(videoClips = clips)
         )
         _activeProject.value = project
-        syncProjectMediaWithVirtualStorage(project)
+        syncProjectMediaWithVirtualStorage(project, resetSessionFirst = true)
         _undoStack.value = emptyList()
         _redoStack.value = emptyList()
         _selectedVideoClipId.value = clips.firstOrNull()?.id
@@ -1017,17 +1077,39 @@ class StudioViewModel @Inject constructor(
         }
     }
 
-    fun clearVirtualStorageFolder(folder: VirtualFolder) {
+    fun renameVirtualStorageItem(itemId: String, newName: String) {
         viewModelScope.launch {
-            virtualStorageRepository.clearFolder(folder)
-            showBanner("Cleared ${folder.displayTitle()}")
+            val updated = virtualStorageRepository.renameItem(itemId, newName)
+            if (updated != null) showBanner("Renamed to ${updated.name}")
         }
     }
 
-    private fun syncProjectMediaWithVirtualStorage(project: StudioProject) {
+    fun clearVirtualStorageFolder(folder: VirtualFolder, kindFilter: VirtualMediaKind? = null) {
+        viewModelScope.launch {
+            virtualStorageRepository.clearFolder(folder, kindFilter)
+            val label = when {
+                folder == VirtualFolder.MY && kindFilter == VirtualMediaKind.VIDEO -> "Videos"
+                folder == VirtualFolder.MY && kindFilter == VirtualMediaKind.PHOTO -> "Photos"
+                else -> folder.displayTitle()
+            }
+            showBanner("Cleared $label")
+        }
+    }
+
+    private fun clearSessionVirtualStorageAsync() {
+        viewModelScope.launch {
+            virtualStorageRepository.clearAutoSyncedSessionItems()
+        }
+    }
+
+    private fun syncProjectMediaWithVirtualStorage(project: StudioProject, resetSessionFirst: Boolean = false) {
         val clips = project.effectiveVideoClips()
+        val pips = project.editState.pipClips
         val audios = project.editState.audioClips
         viewModelScope.launch {
+            if (resetSessionFirst) {
+                virtualStorageRepository.clearAutoSyncedSessionItems()
+            }
             if (clips.isNotEmpty()) {
                 val assigned = virtualStorageRepository.syncProjectTimelineToMyClips(clips)
                 if (assigned.isNotEmpty()) {
@@ -1047,12 +1129,16 @@ class StudioViewModel @Inject constructor(
                     }
                 }
             }
+            if (pips.isNotEmpty()) {
+                virtualStorageRepository.syncProjectPipsToMyClips(pips)
+            }
             for (ac in audios) {
                 if (ac.sourcePathOrUri.isNotBlank() && !ac.id.startsWith("ai_sfx_")) {
                     virtualStorageRepository.registerAudioToVirtualStorage(
                         uriString = ac.sourcePathOrUri,
                         title = ac.title,
-                        durationMs = ac.durationMs
+                        durationMs = ac.durationMs,
+                        isAutoSynced = true
                     )
                 }
             }
@@ -3477,6 +3563,7 @@ class StudioViewModel @Inject constructor(
         debouncedDraftSaveJob?.cancel()
         viewModelScope.launch {
             draftRepository.saveOrUpdateDraft(current)
+            virtualStorageRepository.clearAutoSyncedSessionItems()
             _showExitDialog.value = false
             _activeProject.value = null
             showBanner("Saved to Drafts")
@@ -3489,9 +3576,10 @@ class StudioViewModel @Inject constructor(
         debouncedDraftSaveJob?.cancel()
         viewModelScope.launch {
             draftRepository.deleteDraft(current.id)
+            virtualStorageRepository.clearAutoSyncedSessionItems()
             _showExitDialog.value = false
             _activeProject.value = null
-            showBanner("Draft discarded")
+            showBanner("Draft discarded · session storage cleared")
         }
     }
 
@@ -3790,6 +3878,7 @@ class StudioViewModel @Inject constructor(
                 )
                 _exportProgress.value = 1.0f
                 _exportResult.value = res
+                virtualStorageRepository.clearAutoSyncedSessionItems()
                 StudioNotificationHelper.showSavedComplete(
                     context = appContext,
                     projectTitle = current.title,
@@ -3826,6 +3915,7 @@ class StudioViewModel @Inject constructor(
         _exportResult.value = null
         _exportError.value = null
         _activeProject.value = null
+        clearSessionVirtualStorageAsync()
     }
 
     private fun showBanner(message: String) {
@@ -4980,6 +5070,38 @@ class StudioViewModel @Inject constructor(
         }
     }
 
+    fun startBlankProject() {
+        val projectTitle = "Untitled_Edit_${(100..999).random()}"
+        val project = StudioProject(
+            id = UUID.randomUUID().toString(),
+            title = projectTitle,
+            mode = ProjectMode.VIDEO,
+            mediaUri = null,
+            mediaLabel = "Blank Timeline",
+            durationMs = 5_000L,
+            isBlankCanvas = true,
+            editState = EditSnapshot(videoClips = emptyList())
+        )
+        _activeProject.value = project
+        clearSessionVirtualStorageAsync()
+        _undoStack.value = emptyList()
+        _redoStack.value = emptyList()
+        _selectedVideoClipId.value = null
+        _isVideoClipSelected.value = false
+        _selectedAudioClipId.value = null
+        _currentTimeMs.value = 0L
+        _isPlaying.value = false
+        _isExportScreenOpen.value = false
+        _dockLevel.value = DockLevel.ROOT
+        _activeVideoTool.value = null
+        _activeAudioTool.value = null
+        _perfTelemetry.value = _perfTelemetry.value.copy(isProxyReady = true, proxyProgress = 1f)
+        _isPlayerReady.value = true
+        _exportSettings.value = _exportSettings.value.copy(format = ExportFormat.MP4_VIDEO)
+        scheduleDebouncedDraftSave(project)
+        showBanner("Blank timeline ready — tap + to add clips or open AI Edit")
+    }
+
     fun startNewProjectWithMedia(items: List<DeviceMediaItem>) {
         if (items.isEmpty()) return
         val first = items.first()
@@ -5016,7 +5138,7 @@ class StudioViewModel @Inject constructor(
             editState = EditSnapshot(videoClips = clips)
         )
         _activeProject.value = project
-        syncProjectMediaWithVirtualStorage(project)
+        syncProjectMediaWithVirtualStorage(project, resetSessionFirst = true)
         _undoStack.value = emptyList()
         _redoStack.value = emptyList()
         _selectedVideoClipId.value = clips.firstOrNull()?.id
@@ -5075,6 +5197,7 @@ class StudioViewModel @Inject constructor(
         _isVideoClipSelected.value = true
         _activeProject.value = _activeProject.value?.copy(
             durationMs = newTotalDur,
+            isBlankCanvas = false,
             mediaUri = current.mediaUri ?: newClips.first().uriString
         )
         newClips.filter { !it.isPhoto && !it.uriString.isNullOrBlank() }.forEach { vc ->

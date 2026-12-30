@@ -219,10 +219,8 @@ fun MakeEffectsBottomSheetContent(
             McpChatPanel(
                 agentState = mcpAgentState,
                 providerState = aiProviderState,
-                myFolderCount = virtualStorageMyCount,
-                refFolderCount = virtualStorageRefCount,
                 hasActiveProject = true,
-                onSendMessage = onSendMcpMessage,
+                onSendMessage = { msg, _ -> onSendMcpMessage(msg) },
                 onStopAgent = onStopMcpAgent,
                 onClearChat = onClearMcpChat,
                 onOpenAiApiConfig = {

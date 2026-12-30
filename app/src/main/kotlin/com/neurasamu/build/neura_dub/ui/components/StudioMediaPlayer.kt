@@ -1184,7 +1184,8 @@ fun StudioVideoSurfacePlayer(
             val activeCleanCutout = editState.activeEffectsPlan?.cutoutReveals?.lastOrNull { cut ->
                 (cut.revealStyle == "clean_person" || cut.revealStyle == "clean_background") &&
                     !cut.cachedCutoutPath.isNullOrBlank() &&
-                    cutTimeMs in cut.startMs..(cut.startMs + cut.durationMs)
+                    (cutTimeMs in cut.startMs..(cut.startMs + cut.durationMs + 80L) ||
+                        (cut.clipIndex == activeClipIndex && activeClip.isPhoto))
             }
             if (activeCleanCutout != null) {
                 SubjectCutoutEngine.loadCutoutFrameAt(
@@ -1210,16 +1211,18 @@ fun StudioVideoSurfacePlayer(
             } else {
                 rawPhotoBmp
             }
-            if (bmp != null) {
-                val cachedPhotoImg = remember(bmp) { bmp.asImageBitmap() }
-                Image(
-                    bitmap = cachedPhotoImg,
-                    contentDescription = activeClip.label,
-                    contentScale = ContentScale.FillBounds,
-                    modifier = stageModifier
-                )
-            } else {
-                Box(modifier = stageModifier.background(Color.Black))
+            if (activeCutoutBmp == null) {
+                if (bmp != null) {
+                    val cachedPhotoImg = remember(bmp) { bmp.asImageBitmap() }
+                    Image(
+                        bitmap = cachedPhotoImg,
+                        contentDescription = activeClip.label,
+                        contentScale = ContentScale.FillBounds,
+                        modifier = stageModifier
+                    )
+                } else {
+                    Box(modifier = stageModifier.background(Color.Black))
+                }
             }
         } else {
             val liveAdjForView = remember(editState, bypassColorAdjust) { VideoAdjustEngine.resolve(editState) }
@@ -1280,8 +1283,9 @@ fun StudioVideoSurfacePlayer(
             )
         }
         if (activeCutoutBmp != null) {
+            val cachedCutoutImg = remember(activeCutoutBmp) { activeCutoutBmp.asImageBitmap() }
             Image(
-                bitmap = activeCutoutBmp.asImageBitmap(),
+                bitmap = cachedCutoutImg,
                 contentDescription = "Subject Cutout",
                 contentScale = ContentScale.FillBounds,
                 modifier = stageModifier

@@ -56,10 +56,34 @@ object AiProviderClient {
                 AiProviderType.ANTHROPIC_NATIVE -> "https://api.anthropic.com"
             }
         }
-        val withScheme = if (cleaned.startsWith("http://", ignoreCase = true) ||
-            cleaned.startsWith("https://", ignoreCase = true)
-        ) cleaned else "https://$cleaned"
+        val withScheme = when {
+            cleaned.startsWith("http://", ignoreCase = true) ||
+                cleaned.startsWith("https://", ignoreCase = true) -> cleaned
+            isLocalHostPrefix(cleaned) -> "http://$cleaned"
+            else -> "https://$cleaned"
+        }
         return withScheme.trimEnd('/')
+    }
+
+    private fun isLocalHostPrefix(raw: String): Boolean {
+        val hostPort = raw.lowercase(Locale.US).substringBefore('/')
+        val host = hostPort.substringBefore(':')
+        return host == "localhost" ||
+            host == "127.0.0.1" ||
+            host == "0.0.0.0" ||
+            host == "10.0.2.2" ||
+            host.startsWith("192.168.") ||
+            host.startsWith("10.") ||
+            host.endsWith(".local") ||
+            Regex("^172\.(1[6-9]|2[0-9]|3[0-1])\.").containsMatchIn(host) ||
+            hostPort.contains(':')
+    }
+
+    fun isLocalOrPrivateEndpoint(baseUrl: String): Boolean {
+        val lower = baseUrl.trim().lowercase(Locale.US)
+        if (lower.startsWith("http://")) return true
+        val noScheme = lower.removePrefix("https://").removePrefix("http://")
+        return isLocalHostPrefix(noScheme)
     }
 
     fun buildModelsEndpointUrl(baseUrl: String, providerType: AiProviderType): String {
@@ -100,11 +124,12 @@ object AiProviderClient {
     ): AiDiscoveryResult = withContext(Dispatchers.IO) {
         val key = apiKey.trim()
         val normBase = normalizeBaseUrl(baseUrl, providerType)
-        if (key.isEmpty()) {
+        val isLocal = isLocalOrPrivateEndpoint(normBase)
+        if (key.isEmpty() && !isLocal) {
             return@withContext AiDiscoveryResult(
                 success = false,
                 errorKind = AiErrorKind.MISSING_KEY_OR_URL,
-                message = "Enter your API key first."
+                message = "Enter your API key first (or use a local HTTP URL like http://127.0.0.1:8080/v1)."
             )
         }
         if (normBase.isEmpty()) {
@@ -118,7 +143,7 @@ object AiProviderClient {
         val modelsUrl = buildModelsEndpointUrl(normBase, providerType)
         val reqHeaders = buildAuthHeaders(providerType, key, normBase)
 
-        val resp = try {
+        var resp = try {
             executeGet(modelsUrl, reqHeaders)
         } catch (t: Throwable) {
             return@withContext AiDiscoveryResult(
@@ -126,6 +151,26 @@ object AiProviderClient {
                 errorKind = AiErrorKind.NETWORK_ERROR,
                 message = "Network error: ${t.message?.take(120) ?: t.javaClass.simpleName}"
             )
+        }
+        // Smart fallback for Local / SaMu Lab servers entered without /v1 (e.g. http://127.0.0.1:8080 -> /v1/models or Ollama /api/tags)
+        if (resp.statusCode == 404 && providerType == AiProviderType.OPENAI_COMPATIBLE) {
+            val lowerNorm = normBase.lowercase(Locale.US)
+            val candidates = buildList {
+                if (!lowerNorm.endsWith("/v1") && !lowerNorm.endsWith("/models")) {
+                    add("$normBase/v1/models")
+                }
+                if (isLocal) {
+                    val rootOrigin = normBase.removeSuffix("/v1").removeSuffix("/models")
+                    add("$rootOrigin/api/tags")
+                }
+            }
+            for (altUrl in candidates) {
+                val altResp = runCatching { executeGet(altUrl, reqHeaders) }.getOrNull()
+                if (altResp != null && altResp.statusCode in 200..299) {
+                    resp = altResp
+                    break
+                }
+            }
         }
 
         if (resp.statusCode !in 200..299) {
@@ -212,19 +257,26 @@ object AiProviderClient {
             "Accept" to "application/json",
             "User-Agent" to "NeuraDub-Android-MCP/1.0"
         )
+        val cleanKey = apiKey.trim()
         when (providerType) {
             AiProviderType.OPENAI_COMPATIBLE -> {
-                map["Authorization"] = "Bearer $apiKey"
+                if (cleanKey.isNotEmpty()) {
+                    map["Authorization"] = "Bearer $cleanKey"
+                }
                 if (isOpenRouterUrl(baseUrl)) {
                     map["HTTP-Referer"] = "https://neurasamu.com"
                     map["X-Title"] = "NeuraDub AI Edit MCP"
                 }
             }
             AiProviderType.GEMINI_NATIVE -> {
-                map["x-goog-api-key"] = apiKey
+                if (cleanKey.isNotEmpty()) {
+                    map["x-goog-api-key"] = cleanKey
+                }
             }
             AiProviderType.ANTHROPIC_NATIVE -> {
-                map["x-api-key"] = apiKey
+                if (cleanKey.isNotEmpty()) {
+                    map["x-api-key"] = cleanKey
+                }
                 map["anthropic-version"] = ANTHROPIC_VERSION
             }
         }

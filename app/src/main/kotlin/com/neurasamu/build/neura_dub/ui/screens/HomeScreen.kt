@@ -4,6 +4,7 @@ import com.neurasamu.build.neura_dub.model.AiProviderType
 import com.neurasamu.build.neura_dub.model.AiProviderUiState
 
 import com.neurasamu.build.neura_dub.model.VirtualFolder
+import com.neurasamu.build.neura_dub.model.VirtualMediaKind
 import com.neurasamu.build.neura_dub.model.VirtualStorageItem
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items as lazyRowItems
@@ -92,6 +93,7 @@ fun HomeScreen(
     statusBanner: String?,
     onStartProject: (ProjectMode, Uri?, String?, Long?, Boolean) -> Unit,
     onStartMultiMediaProject: (List<DeviceMediaItem>) -> Unit = {},
+    onStartBlankProject: () -> Unit = {},
     onOpenDraft: (StudioProject) -> Unit,
     onDeleteDraft: (String) -> Unit,
     onRestoreVaultUri: (Uri) -> Unit = {},
@@ -99,7 +101,8 @@ fun HomeScreen(
     onImportVirtualStorageMedia: (VirtualFolder, List<DeviceMediaItem>) -> Unit = { _, _ -> },
     onImportVirtualStorageUris: (VirtualFolder, List<Uri>) -> Unit = { _, _ -> },
     onRemoveVirtualStorageItem: (String) -> Unit = {},
-    onClearVirtualStorageFolder: (VirtualFolder) -> Unit = {},
+    onRenameVirtualStorageItem: (String, String) -> Unit = { _, _ -> },
+    onClearVirtualStorageFolder: (VirtualFolder, VirtualMediaKind?) -> Unit = { _, _ -> },
     aiProviderState: AiProviderUiState = AiProviderUiState(),
     onSaveAndDiscoverAiProvider: (String?, String, AiProviderType, String, String) -> Unit = { _, _, _, _, _ -> },
     onSelectAiProviderProfile: (String) -> Unit = {},
@@ -128,6 +131,7 @@ fun HomeScreen(
             onImportDeviceMedia = onImportVirtualStorageMedia,
             onImportDocumentUris = onImportVirtualStorageUris,
             onRemoveItem = onRemoveVirtualStorageItem,
+            onRenameItem = onRenameVirtualStorageItem,
             onClearFolder = onClearVirtualStorageFolder,
             aiProviderState = aiProviderState,
             onSaveAndDiscoverAiProvider = onSaveAndDiscoverAiProvider,
@@ -189,56 +193,100 @@ fun HomeScreen(
         return
     }
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(StudioBg)
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        // Minimalist Brand Header
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 18.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = "SaMu",
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = TextPrimary
-                )
-                Text(
-                    text = "Dub",
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = StudioCyan
-                )
-            }
-
-            // Minimal Vault Restore icon (loads saved effects/styles/animations from Download/NeuraDub_Vault)
-            Box(
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Minimalist Brand Header + Top-Right Virtual Storage Pill
+            Row(
                 modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(StudioSurfaceElevated)
-                    .border(1.dp, StudioBorder, CircleShape)
-                    .clickable {
-                        vaultRestoreLauncher.launch(arrayOf("application/json", "*/*"))
-                    },
-                contentAlignment = Alignment.Center
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Icon(
-                    imageVector = StudioIcons.Folder,
-                    contentDescription = "Restore Saved Vault",
-                    tint = TextSecondary,
-                    modifier = Modifier.size(17.dp)
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "SaMu",
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = TextPrimary
+                    )
+                    Text(
+                        text = "Dub",
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = StudioCyan
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(StudioSurfaceElevated)
+                            .border(1.dp, StudioCyan.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+                            .clickable { isVirtualStorageOpen = true }
+                            .padding(horizontal = 11.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = StudioIcons.Folder,
+                            contentDescription = "Virtual Storage",
+                            tint = StudioCyan,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = "Storage",
+                            color = TextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (virtualStorageItems.isNotEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(StudioCyan.copy(alpha = 0.22f))
+                                    .padding(horizontal = 5.dp, vertical = 1.dp)
+                            ) {
+                                Text(
+                                    text = "${virtualStorageItems.size}",
+                                    color = StudioCyan,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(StudioSurfaceElevated)
+                            .border(1.dp, StudioBorder, CircleShape)
+                            .clickable {
+                                vaultRestoreLauncher.launch(arrayOf("application/json", "*/*"))
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = StudioIcons.BookmarkSave,
+                            contentDescription = "Restore Saved Vault",
+                            tint = TextSecondary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
             }
-        }
 
         if (statusBanner != null) {
             Box(
@@ -409,7 +457,47 @@ fun HomeScreen(
                 }
             }
 
-            item { Spacer(modifier = Modifier.height(24.dp)) }
+            item { Spacer(modifier = Modifier.height(92.dp)) }
+        }
+        }
+
+        // Prominent Bottom-Center "+ Start Edit" Blank 0-Clip Editor CTA
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 18.dp)
+                .clip(RoundedCornerShape(28.dp))
+                .background(
+                    Brush.horizontalGradient(
+                        listOf(StudioCyan, Color(0xFF5B8CFF), StudioViolet)
+                    )
+                )
+                .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(28.dp))
+                .clickable(onClick = onStartBlankProject)
+                .padding(horizontal = 26.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .background(Color(0x2807090D)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "+",
+                    color = Color(0xFF07090D),
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Black
+                )
+            }
+            Text(
+                text = "Start Edit",
+                color = Color(0xFF07090D),
+                fontSize = 15.sp,
+                fontWeight = FontWeight.ExtraBold
+            )
         }
     }
 }

@@ -124,6 +124,7 @@ ${StudioContractRegistry.buildAutoContractAddendum()}
         workspaceHint: String,
         priorHistory: List<AgentConversationTurn>,
         userMessage: String,
+        userImages: List<McpToolImageAttachment> = emptyList(),
         maxSteps: Int = 0, // 0 = Dynamic (no hardcoded 12-step limit; internal runaway ceiling 60)
         transport: AiHttpPostTransport = AiChatCompletionClient.defaultTransport,
         onStatusUpdate: (stepIndex: Int, status: String) -> Unit = { _, _ -> },
@@ -134,7 +135,11 @@ ${StudioContractRegistry.buildAutoContractAddendum()}
         val effectiveCeiling = if (hasExplicitCap) maxSteps.coerceIn(1, RUNAWAY_SAFETY_CEILING) else RUNAWAY_SAFETY_CEILING
         val systemPrompt = buildAgentSystemPrompt(workspaceHint)
         val history = priorHistory.toMutableList()
-        history += AgentConversationTurn(role = "user", text = userMessage.trim())
+        history += AgentConversationTurn(
+            role = "user",
+            text = userMessage.trim(),
+            images = if (allowVisionImages) userImages else emptyList()
+        )
 
         val recordedSteps = mutableListOf<McpStepRecord>()
         var latestQuota: AiQuotaSnapshot? = null

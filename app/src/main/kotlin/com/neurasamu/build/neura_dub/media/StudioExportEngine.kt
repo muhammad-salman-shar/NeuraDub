@@ -2854,7 +2854,7 @@ object StudioExportEngine {
                 state.activeEffectsPlan?.cutoutReveals?.lastOrNull { cut ->
                     (cut.revealStyle == "clean_person" || cut.revealStyle == "clean_background") &&
                         !cut.cachedCutoutPath.isNullOrBlank() &&
-                        globalTimeMs in cut.startMs..(cut.startMs + cut.durationMs)
+                        globalTimeMs in cut.startMs..(cut.startMs + cut.durationMs + 80L)
                 }
             } else null
             if (activeCleanCutout != null) {

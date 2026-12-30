@@ -42,6 +42,19 @@ data class McpToolExecutionResult(
 )
 
 @Serializable
+enum class McpTokenMode(val shortLabel: String, val detail: String) {
+    ECONOMY("Lite", "Text-only · Lowest token usage"),
+    BALANCED("Balanced", "Smart context · Selective vision"),
+    PRO_VISION("Pro Vision", "Full context · Direct vision frames");
+
+    fun next(): McpTokenMode = when (this) {
+        ECONOMY -> BALANCED
+        BALANCED -> PRO_VISION
+        PRO_VISION -> ECONOMY
+    }
+}
+
+@Serializable
 enum class McpChatRole {
     USER,
     ASSISTANT,
@@ -81,6 +94,7 @@ data class McpChatMessage(
     val steps: List<McpStepRecord> = emptyList(),
     val planSteps: List<McpPlannedStep> = emptyList(),
     val complexity: String = "",
+    val attachedItemIds: List<String> = emptyList(),
     val errorKind: AiErrorKind = AiErrorKind.NONE,
     val timestampMs: Long = System.currentTimeMillis()
 )
@@ -94,6 +108,7 @@ data class McpAgentUiState(
     val liveSteps: List<McpStepRecord> = emptyList(),
     val planSteps: List<McpPlannedStep> = emptyList(),
     val planComplexity: String = "",
+    val tokenMode: McpTokenMode = McpTokenMode.BALANCED,
     val lastQuota: AiQuotaSnapshot? = null,
     val lastError: String? = null
 )

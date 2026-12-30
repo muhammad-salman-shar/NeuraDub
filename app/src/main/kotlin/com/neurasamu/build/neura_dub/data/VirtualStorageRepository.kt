@@ -7,6 +7,7 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
 import com.neurasamu.build.neura_dub.media.AiProjectInspector
+import com.neurasamu.build.neura_dub.model.PipClipItem
 import com.neurasamu.build.neura_dub.model.VideoClipItem
 import com.neurasamu.build.neura_dub.model.VirtualFolder
 import com.neurasamu.build.neura_dub.model.VirtualMediaKind
@@ -78,20 +79,26 @@ class VirtualStorageRepository @Inject constructor(
                     fallbackTitle = m.title,
                     fallbackDurationMs = m.durationMs
                 )
-                val existingNames = current.filter { it.folder == folder }.map { it.name }.toSet()
+                val targetFolder = when {
+                    folder == VirtualFolder.REFERENCE -> VirtualFolder.REFERENCE
+                    probed.kind == VirtualMediaKind.AUDIO -> VirtualFolder.AUDIO
+                    else -> VirtualFolder.MY
+                }
+                if (current.any { it.folder == targetFolder && it.uriString == uriStr }) continue
+                val existingNames = current.filter { it.folder == targetFolder }.map { it.name }.toSet()
                 val uniqueName = VirtualStorageUriResolver.buildUniqueName(probed.title, probed.kind, existingNames)
-                val nextIdx = (current.count { it.folder == folder } + 1)
-                val idPrefix = when (folder) {
+                val nextIdx = (current.count { it.folder == targetFolder } + 1)
+                val idPrefix = when (targetFolder) {
                     VirtualFolder.MY -> "my"
                     VirtualFolder.AUDIO -> "aud"
                     VirtualFolder.REFERENCE -> "ref"
                 }
-                val nextOrigin = if (folder == VirtualFolder.MY || folder == VirtualFolder.AUDIO) {
-                    (current.filter { it.folder == folder }.maxOfOrNull { it.originClipNumber } ?: 0) + 1
+                val nextOrigin = if (targetFolder == VirtualFolder.MY || targetFolder == VirtualFolder.AUDIO) {
+                    (current.filter { it.folder == targetFolder }.maxOfOrNull { it.originClipNumber } ?: 0) + 1
                 } else 0
                 val item = VirtualStorageItem(
                     id = "${idPrefix}_${System.currentTimeMillis() % 1_000_000L}_$nextIdx",
-                    folder = folder,
+                    folder = targetFolder,
                     name = uniqueName,
                     uriString = uriStr,
                     kind = probed.kind,
@@ -131,20 +138,26 @@ class VirtualStorageRepository @Inject constructor(
                 val uriStr = uri.toString()
                 if (current.any { it.folder == folder && it.uriString == uriStr }) continue
                 val probed = probeUriMetadata(uri = uri, fallbackTitle = "", fallbackDurationMs = 0L)
-                val existingNames = current.filter { it.folder == folder }.map { it.name }.toSet()
+                val targetFolder = when {
+                    folder == VirtualFolder.REFERENCE -> VirtualFolder.REFERENCE
+                    probed.kind == VirtualMediaKind.AUDIO -> VirtualFolder.AUDIO
+                    else -> VirtualFolder.MY
+                }
+                if (current.any { it.folder == targetFolder && it.uriString == uriStr }) continue
+                val existingNames = current.filter { it.folder == targetFolder }.map { it.name }.toSet()
                 val uniqueName = VirtualStorageUriResolver.buildUniqueName(probed.title, probed.kind, existingNames)
-                val nextIdx = (current.count { it.folder == folder } + 1)
-                val idPrefix = when (folder) {
+                val nextIdx = (current.count { it.folder == targetFolder } + 1)
+                val idPrefix = when (targetFolder) {
                     VirtualFolder.MY -> "my"
                     VirtualFolder.AUDIO -> "aud"
                     VirtualFolder.REFERENCE -> "ref"
                 }
-                val nextOrigin = if (folder == VirtualFolder.MY || folder == VirtualFolder.AUDIO) {
-                    (current.filter { it.folder == folder }.maxOfOrNull { it.originClipNumber } ?: 0) + 1
+                val nextOrigin = if (targetFolder == VirtualFolder.MY || targetFolder == VirtualFolder.AUDIO) {
+                    (current.filter { it.folder == targetFolder }.maxOfOrNull { it.originClipNumber } ?: 0) + 1
                 } else 0
                 val item = VirtualStorageItem(
                     id = "${idPrefix}_${System.currentTimeMillis() % 1_000_000L}_$nextIdx",
-                    folder = folder,
+                    folder = targetFolder,
                     name = uniqueName,
                     uriString = uriStr,
                     kind = probed.kind,
@@ -175,12 +188,74 @@ class VirtualStorageRepository @Inject constructor(
         }
     }
 
-    suspend fun clearFolder(folder: VirtualFolder) = withContext(Dispatchers.IO) {
+    suspend fun renameItem(itemId: String, rawNewName: String): VirtualStorageItem? = withContext(Dispatchers.IO) {
+        val cleanInput = rawNewName.trim()
+        if (cleanInput.isEmpty()) return@withContext null
         mutex.withLock {
-            val next = _items.value.filterNot { it.folder == folder }
+            val current = _items.value.toMutableList()
+            val idx = current.indexOfFirst { it.id == itemId }
+            if (idx < 0) return@withContext null
+            val target = current[idx]
+            val existingOtherNames = current.filter { it.folder == target.folder && it.id != itemId }.map { it.name }.toSet()
+            val unique = VirtualStorageUriResolver.buildUniqueName(cleanInput, target.kind, existingOtherNames)
+            val updated = target.copy(name = unique)
+            current[idx] = updated
+            persistLocked(current)
+            updated
+        }
+    }
+
+    suspend fun clearFolder(folder: VirtualFolder, kindFilter: VirtualMediaKind? = null) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val next = _items.value.filterNot {
+                it.folder == folder && (kindFilter == null || it.kind == kindFilter)
+            }
             if (next.size != _items.value.size) {
                 persistLocked(next)
             }
+        }
+    }
+
+    suspend fun clearAutoSyncedSessionItems() = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val next = _items.value
+                .filterNot { it.isAutoSyncedFromSession }
+                .map { if (it.timelineSlots.isNotEmpty()) it.copy(timelineSlots = emptyList()) else it }
+            if (next != _items.value) {
+                persistLocked(next)
+            }
+        }
+    }
+
+    suspend fun syncProjectPipsToMyClips(pips: List<PipClipItem>) = withContext(Dispatchers.IO) {
+        if (pips.isEmpty()) return@withContext
+        mutex.withLock {
+            val current = _items.value.toMutableList()
+            var nextOrigin = current.filter { it.folder == VirtualFolder.MY }.maxOfOrNull { it.originClipNumber } ?: 0
+            var changed = false
+            for (pip in pips) {
+                val uriStr = pip.uriString.trim()
+                if (uriStr.isBlank()) continue
+                if (current.any { it.folder == VirtualFolder.MY && it.uriString == uriStr }) continue
+                nextOrigin += 1
+                val kind = if (pip.isPhoto) VirtualMediaKind.PHOTO else VirtualMediaKind.VIDEO
+                val existingNames = current.filter { it.folder == VirtualFolder.MY }.map { it.name }.toSet()
+                val uniqueName = VirtualStorageUriResolver.buildUniqueName(pip.label.ifBlank { "pip_$nextOrigin" }, kind, existingNames)
+                current += VirtualStorageItem(
+                    id = "my_${System.currentTimeMillis() % 1_000_000L}_p$nextOrigin",
+                    folder = VirtualFolder.MY,
+                    name = uniqueName,
+                    uriString = uriStr,
+                    kind = kind,
+                    durationMs = pip.sourceDurationMs.coerceAtLeast(pip.durationMs),
+                    addedAtMs = System.currentTimeMillis(),
+                    isInternalCopy = false,
+                    originClipNumber = nextOrigin,
+                    isAutoSyncedFromSession = true
+                )
+                changed = true
+            }
+            if (changed) persistLocked(current)
         }
     }
 
@@ -264,7 +339,8 @@ class VirtualStorageRepository @Inject constructor(
                         addedAtMs = System.currentTimeMillis(),
                         isInternalCopy = false,
                         originClipNumber = resolvedOrigin,
-                        timelineSlots = listOf(slot1)
+                        timelineSlots = listOf(slot1),
+                        isAutoSyncedFromSession = true
                     )
                     current += newItem
                     newItem
@@ -296,7 +372,8 @@ class VirtualStorageRepository @Inject constructor(
     suspend fun registerAudioToVirtualStorage(
         uriString: String,
         title: String,
-        durationMs: Long
+        durationMs: Long,
+        isAutoSynced: Boolean = true
     ): VirtualStorageItem? = withContext(Dispatchers.IO) {
         val cleanUri = uriString.trim()
         if (cleanUri.isBlank()) return@withContext null
@@ -319,7 +396,8 @@ class VirtualStorageRepository @Inject constructor(
                 durationMs = durationMs.coerceAtLeast(0L),
                 addedAtMs = System.currentTimeMillis(),
                 isInternalCopy = false,
-                originClipNumber = nextOrigin
+                originClipNumber = nextOrigin,
+                isAutoSyncedFromSession = isAutoSynced
             )
             current += item
             persistLocked(current)

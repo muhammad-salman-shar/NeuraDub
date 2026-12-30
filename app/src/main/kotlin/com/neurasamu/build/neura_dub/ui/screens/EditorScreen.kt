@@ -196,6 +196,7 @@ import com.neurasamu.build.neura_dub.ui.theme.StudioAmber
 import com.neurasamu.build.neura_dub.ui.theme.StudioBg
 import com.neurasamu.build.neura_dub.ui.theme.StudioBorder
 import com.neurasamu.build.neura_dub.ui.theme.StudioCyan
+import com.neurasamu.build.neura_dub.ui.theme.StudioViolet
 import com.neurasamu.build.neura_dub.ui.theme.StudioGreen
 import com.neurasamu.build.neura_dub.ui.theme.StudioRose
 import com.neurasamu.build.neura_dub.ui.theme.StudioSurfaceElevated
@@ -1724,6 +1725,7 @@ fun EditorScreen(
                     globalSyncOffsetMs = globalSyncOffsetMs,
                     onOpenVideoEdit = onOpenVideoEdit,
                     onOpenAudioEdit = onOpenAudioEdit,
+                    onOpenAiEdit = coreCallbacks.onOpenMcpWorkspaceFromEditor,
                     onSelectVideoTool = onSelectVideoTool,
                     onSelectAudioTool = onSelectAudioTool,
                     onDockBackClick = onDockBackClick,
@@ -3438,6 +3440,7 @@ private fun StudioToolsRibbon(
     globalSyncOffsetMs: Int,
     onOpenVideoEdit: () -> Unit,
     onOpenAudioEdit: () -> Unit,
+    onOpenAiEdit: () -> Unit = {},
     onSelectVideoTool: (VideoTool) -> Unit,
     onSelectAudioTool: (AudioTool) -> Unit,
     onDockBackClick: () -> Unit,
@@ -3493,13 +3496,13 @@ private fun StudioToolsRibbon(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     RootDockButton(
                         modifier = Modifier.weight(1f),
                         title = "Video Edit",
-                        subtitle = "Canvas, Filter, Text, AI Edit, Speed & Split",
+                        subtitle = "Cut, FX, Text",
                         icon = StudioIcons.VideoFilm,
                         accent = StudioCyan,
                         onClick = onOpenVideoEdit
@@ -3507,10 +3510,18 @@ private fun StudioToolsRibbon(
                     RootDockButton(
                         modifier = Modifier.weight(1f),
                         title = "Audio Edit",
-                        subtitle = "Music, Record, Volume, Split & EQ",
+                        subtitle = "Music, Mic, EQ",
                         icon = StudioIcons.MicStudio,
                         accent = StudioAmber,
                         onClick = onOpenAudioEdit
+                    )
+                    RootDockButton(
+                        modifier = Modifier.weight(1f),
+                        title = "AI Edit",
+                        subtitle = "MCP Agent",
+                        icon = StudioIcons.SparklesMagic,
+                        accent = StudioViolet,
+                        onClick = onOpenAiEdit
                     )
                 }
             }
@@ -3629,12 +3640,12 @@ private fun RootDockButton(
             .background(Color(0xFF282828))
             .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 9.dp),
+            .padding(horizontal = 9.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
             modifier = Modifier
-                .size(32.dp)
+                .size(28.dp)
                 .clip(RoundedCornerShape(8.dp))
                 .background(accent.copy(alpha = 0.16f)),
             contentAlignment = Alignment.Center
@@ -3643,15 +3654,18 @@ private fun RootDockButton(
                 imageVector = icon,
                 contentDescription = title,
                 tint = accent,
-                modifier = Modifier.size(17.dp)
+                modifier = Modifier.size(15.dp)
             )
         }
-        Spacer(modifier = Modifier.width(8.dp))
+        Spacer(modifier = Modifier.width(7.dp))
         Column {
             Text(
                 text = title,
-                style = MaterialTheme.typography.titleMedium,
-                color = TextPrimary
+                color = TextPrimary,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
             Text(
                 text = subtitle,

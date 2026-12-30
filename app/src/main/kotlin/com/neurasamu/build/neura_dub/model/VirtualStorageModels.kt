@@ -43,7 +43,8 @@ data class VirtualStorageItem(
     val addedAtMs: Long = 0L,
     val isInternalCopy: Boolean = false,
     val originClipNumber: Int = 0,
-    val timelineSlots: List<Int> = emptyList()
+    val timelineSlots: List<Int> = emptyList(),
+    val isAutoSyncedFromSession: Boolean = false
 ) {
     fun storageUri(): String = "storage://${folder.dirName()}/$name"
 
@@ -84,7 +85,7 @@ object VirtualStorageUriResolver {
                 val folderToken = remainder.substring(0, slashIdx).lowercase(Locale.US)
                 val fileToken = remainder.substring(slashIdx + 1).trim()
                 val targetFolder = when (folderToken) {
-                    "my", "my_folder", "my_clips", "clips", "media", "assets" -> VirtualFolder.MY
+                    "my", "my_folder", "my_clips", "clips", "media", "assets", "video", "videos", "photo", "photos", "image", "images" -> VirtualFolder.MY
                     "audio", "audio_folder", "music", "sfx", "sounds" -> VirtualFolder.AUDIO
                     "reference", "ref", "reference_folder", "refs" -> VirtualFolder.REFERENCE
                     else -> null

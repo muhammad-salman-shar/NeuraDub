@@ -251,20 +251,20 @@ fun AiProviderConfigPanel(
                 StyledDarkInput(
                     label = "API Base URL",
                     value = baseUrl,
-                    placeholder = "https://openrouter.ai/api/v1",
+                    placeholder = "https://openrouter.ai/api/v1 or http://127.0.0.1:8080/v1",
                     onValueChange = { baseUrl = it }
                 )
                 StyledDarkInput(
                     label = if (!active?.apiKeyMask.isNullOrBlank() && editingProfileId == active?.id) {
                         "API Key (Saved in Keystore: ${active?.apiKeyMask})"
                     } else {
-                        "API Key (Encrypted via Android Keystore)"
+                        "API Key (Optional for Local / SaMu Lab · Encrypted)"
                     },
                     value = apiKeyInput,
                     placeholder = if (!active?.apiKeyMask.isNullOrBlank() && editingProfileId == active?.id) {
                         "Leave blank to keep saved key, or paste new key"
                     } else {
-                        "Paste your real API key (sk-... / AIza...)"
+                        "Paste API key (sk-... / AIza...) or leave blank for local server"
                     },
                     isSecret = !showKey,
                     trailingLabel = if (showKey) "Hide" else "Show",
