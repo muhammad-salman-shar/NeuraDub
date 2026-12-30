@@ -100,7 +100,7 @@ class Build44MyClipsAndAudioStorageTests {
 
         val insp = AiProjectInspector.buildStatusJson(
             project = StudioProject(id = "p", title = "T", mode = ProjectMode.VIDEO, editState = res.updatedSnapshot),
-            playheadMs = 0L,
+            currentTimeMs = 0L,
             scopes = setOf("timeline", "storage"),
             virtualStorageItems = storage
         )

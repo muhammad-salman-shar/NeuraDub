@@ -1,6 +1,7 @@
 package com.neurasamu.build.neura_dub
 
-import com.neurasamu.build.neura_dub.media.ai.AiHttpResponse
+import com.neurasamu.build.neura_dub.media.ai.AiHttpPostTransport
+import com.neurasamu.build.neura_dub.media.ai.AiProviderClient
 import com.neurasamu.build.neura_dub.media.ai.McpAgentRunner
 import com.neurasamu.build.neura_dub.media.ai.McpToolRegistry
 import com.neurasamu.build.neura_dub.model.AiProviderType
@@ -45,7 +46,7 @@ class Build46DynamicMcpTests {
         var calls = 0
         val statuses = mutableListOf<String>()
         val res = McpAgentRunner.runAgentTurn(
-            providerType = AiProviderType.OPENAI,
+            providerType = AiProviderType.OPENAI_COMPATIBLE,
             baseUrl = "https://api.openai.com/v1",
             apiKey = "sk-test",
             modelId = "gpt-4o",
@@ -53,14 +54,14 @@ class Build46DynamicMcpTests {
             workspaceHint = "Active Project: Test",
             priorHistory = emptyList(),
             userMessage = "Match the reference beat drop",
-            transport = { _, _, _ ->
+            transport = AiHttpPostTransport { _, _, _ ->
                 calls++
                 val body = when (calls) {
                     1 -> """{"choices":[{"message":{"content":"","tool_calls":[{"id":"c1","type":"function","function":{"name":"report_edit_plan","arguments":"{\"complexity\":\"Hard\",\"steps_json\":\"[\\\"Cut on beat\\\",\\\"Add 3D zoom\\\"]\",\"active_step\":1}"}}]}}]}"""
                     2 -> """{"choices":[{"message":{"content":"","tool_calls":[{"id":"c2","type":"function","function":{"name":"apply_edit_patch","arguments":"{\"step_title\":\"Cut on beat\",\"patch_json\":\"{\\\"schema_version\\\":4,\\\"mode\\\":\\\"merge\\\"}\"}"}}]}}]}"""
                     else -> """{"choices":[{"message":{"content":"All custom steps completed."}}]}"""
                 }
-                AiHttpResponse(200, body, emptyMap(), 10L)
+                AiProviderClient.HttpRawResponse(statusCode = 200, body = body, headers = emptyMap(), latencyMs = 10L)
             },
             onStatusUpdate = { _, st -> statuses += st },
             toolExecutor = { tc ->
