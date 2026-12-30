@@ -285,7 +285,7 @@ object StudioExportEngine {
             canvasRatio = project.resolvedCanvasAspectRatio(),
             targetHeight = settings.resolutionHeight.coerceIn(480, 2160)
         )
-        val targetFps = settings.fps.coerceIn(24, 60)
+        val targetFps = settings.fps.coerceIn(24, 120)
 
         val primaryVideoUri = project.effectiveVideoClips().firstOrNull { !it.uriString.isNullOrBlank() }?.uriString
             ?: project.mediaUri

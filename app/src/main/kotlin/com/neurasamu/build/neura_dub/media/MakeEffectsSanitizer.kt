@@ -1391,7 +1391,7 @@ object MakeEffectsSanitizer {
                     val startIdx = (bObj.intAny("start_clip_index", "startClipIndex", "from_clip_index") ?: 0).coerceIn(0, 128)
                     val endIdx = (bObj.intAny("end_clip_index", "endClipIndex", "to_clip_index") ?: -1).coerceIn(-1, 128)
                     val resH = (bObj.intAny("resolution_height", "resolutionHeight", "height", "resolution") ?: 1080).coerceIn(480, 2160)
-                    val fps = (bObj.intAny("fps", "frame_rate", "frameRate") ?: 60).coerceIn(24, 60)
+                    val fps = (bObj.intAny("fps", "frame_rate", "frameRate") ?: 120).coerceIn(24, 120)
                     val clearFx = bObj.boolAny("clear_applied_fx", "clearAppliedFx", "clear_fx") ?: true
                     val keepAudio = bObj.boolAny("preserve_audio_tracks", "preserveAudioTracks", "keep_audio") ?: true
                     val saveGal = bObj.boolAny("save_to_gallery", "saveToGallery") ?: false
@@ -2233,6 +2233,32 @@ object MakeEffectsSanitizer {
                     value = clamped,
                     easingOut = curve
                 )
+            }
+
+            val explicitProp = o.strAny("property", "prop", "channel", "param")?.let { normalizeToken(it) }
+            val explicitVal = o.floatAny("value", "val", "v")
+            if (!explicitProp.isNullOrBlank() && explicitVal != null) {
+                val mappedProp = when (explicitProp) {
+                    "pos_x", "posx", "x" -> if (AnimatableProperty.POS_X in allowedProps) AnimatableProperty.POS_X else AnimatableProperty.MASK_POS_X
+                    "pos_y", "posy", "y" -> if (AnimatableProperty.POS_Y in allowedProps) AnimatableProperty.POS_Y else AnimatableProperty.MASK_POS_Y
+                    "scale", "scale_x", "scalex", "zoom", "width_frac", "widthfrac" -> AnimatableProperty.SCALE_X
+                    "rotation", "rotation_deg", "rotationdeg", "angle" -> if (AnimatableProperty.ROTATION in allowedProps) AnimatableProperty.ROTATION else AnimatableProperty.MASK_ROTATION
+                    "opacity", "alpha" -> AnimatableProperty.OPACITY
+                    "letter_spacing", "letterspacing", "tracking", "text_tracking" -> AnimatableProperty.TEXT_TRACKING
+                    "mask_pos_x", "mask_x", "maskposx" -> AnimatableProperty.MASK_POS_X
+                    "mask_pos_y", "mask_y", "maskposy" -> AnimatableProperty.MASK_POS_Y
+                    "mask_width", "width", "w", "size" -> AnimatableProperty.MASK_WIDTH
+                    "mask_height", "height", "h" -> AnimatableProperty.MASK_HEIGHT
+                    "mask_rotation", "mask_angle" -> AnimatableProperty.MASK_ROTATION
+                    "mask_feather", "feather", "softness" -> AnimatableProperty.MASK_FEATHER
+                    "blur", "blur_radius", "blurradius" -> AnimatableProperty.BLUR_RADIUS
+                    "fx_intensity", "intensity", "strength", "amount" -> AnimatableProperty.FX_INTENSITY
+                    else -> null
+                }
+                if (mappedProp != null) {
+                    val isPct = mappedProp == AnimatableProperty.OPACITY || mappedProp == AnimatableProperty.MASK_FEATHER
+                    addIfPresent(mappedProp, explicitVal, percentNormalize = isPct)
+                }
             }
 
             addIfPresent(AnimatableProperty.POS_X, o.floatAny("x", "pos_x", "posX"))

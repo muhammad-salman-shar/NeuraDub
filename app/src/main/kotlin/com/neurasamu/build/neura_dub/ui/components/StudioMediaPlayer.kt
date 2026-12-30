@@ -508,7 +508,7 @@ fun StudioVideoSurfacePlayer(
                 val nextGlobal = if (masterAudioEngine.isPlaying()) {
                     masterAudioEngine.currentClockTimeMs().coerceIn(clipStartGlobalMs, clipEndGlobal)
                 } else {
-                    val dtMs = if (lastNs > 0L) ((nowNs - lastNs) / 1_000_000L).coerceIn(1L, 64L) else 16L
+                    val dtMs = if (lastNs > 0L) ((nowNs - lastNs) / 1_000_000L).coerceIn(1L, 64L) else 8L
                     (getCurrentGlobalTimeMs() + dtMs).coerceIn(clipStartGlobalMs, clipEndGlobal)
                 }
                 lastNs = nowNs
@@ -740,7 +740,7 @@ fun StudioVideoSurfacePlayer(
                         EffectsMotionEngine.evaluateSpeedCurveMultiplier(planNow, audioClockGlobalMs)
                     } else 1.0f
                     val rawDesiredSpeed = (latestClipSpeed * curveMul).coerceIn(SpeedCurvePlaybackHelper.MIN_SPEED, SpeedCurvePlaybackHelper.MAX_SPEED)
-                    val dtClockForSmooth = if (prevAudioClockMs >= 0L) (audioClockGlobalMs - prevAudioClockMs).coerceIn(1L, 120L) else 16L
+                    val dtClockForSmooth = if (prevAudioClockMs >= 0L) (audioClockGlobalMs - prevAudioClockMs).coerceIn(1L, 120L) else 8L
                     val desiredSpeed = if (hasSpeedCurve) {
                         smoothedCurveSpeed = SpeedCurvePlaybackHelper.smoothTransitionSpeed(
                             currentSpeed = smoothedCurveSpeed,
@@ -770,7 +770,7 @@ fun StudioVideoSurfacePlayer(
                     }
 
                     val clipVisEndGlobalMs = latestClipStartMs + latestActiveClip.visibleDurationMs()
-                    if (expectedLocalMs >= latestTrimEndMs - 20 || audioClockGlobalMs >= clipVisEndGlobalMs - 16L) {
+                    if (expectedLocalMs >= latestTrimEndMs - 12 || audioClockGlobalMs >= clipVisEndGlobalMs - 8L) {
                         if (latestSafeIndex < latestClips.lastIndex) {
                             latestOnAdvance(latestSafeIndex + 1)
                         } else {

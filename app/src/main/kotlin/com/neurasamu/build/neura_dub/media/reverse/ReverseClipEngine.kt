@@ -169,7 +169,7 @@ object ReverseClipEngine {
 
             val avgStepUs = ((targetPts.last() - targetPts.first()).coerceAtLeast(100_000L) / (totalFrames - 1).coerceAtLeast(1))
                 .coerceIn(12_000L, 66_666L)
-            val estFps = (1_000_000L / avgStepUs).toInt().coerceIn(24, 60)
+            val estFps = (1_000_000L / avgStepUs).toInt().coerceIn(24, 120)
 
             // Build memory-safe chunks (max 16 frames per chunk, processed last -> first)
             val chunks = ArrayList<Pair<Long, Long>>()

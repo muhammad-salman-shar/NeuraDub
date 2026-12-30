@@ -47,7 +47,7 @@ object SmoothSlowMoBakeEngine {
 
     private const val MAX_LONG_EDGE = 960
     private const val TIMEOUT_US = 10_000L
-    private const val TARGET_FPS = 30
+    private const val TARGET_FPS = 120
 
     data class BakeResult(
         val outputPath: String,
@@ -58,6 +58,7 @@ object SmoothSlowMoBakeEngine {
     suspend fun bakeSmoothSlowMoMp4(
         context: Context,
         clip: VideoClipItem,
+        targetFps: Int = TARGET_FPS,
         onProgress: (Float) -> Unit = {}
     ): BakeResult? = withContext(Dispatchers.IO) {
         if (clip.isPhoto) return@withContext null
@@ -70,7 +71,8 @@ object SmoothSlowMoBakeEngine {
         val trimStart = clip.trimStartRatio.coerceIn(0f, 0.98f)
         val trimEnd = clip.trimEndRatio.coerceIn(trimStart + 0.01f, 1f)
         val spdKey = (speed * 100f).roundToInt()
-        val sig = "sm29_${src}_${trimStart}_${trimEnd}_${spdKey}".hashCode().toUInt().toString(16)
+        val reqFps = targetFps.coerceIn(30, 120)
+        val sig = "sm47_${src}_${trimStart}_${trimEnd}_${spdKey}_${reqFps}".hashCode().toUInt().toString(16)
         val outFile = File(outDir, "sm_${clip.id.take(10)}_$sig.mp4")
 
         val targetOutDurMs = clip.visibleDurationMs().coerceAtLeast(250L)
@@ -126,14 +128,31 @@ object SmoothSlowMoBakeEngine {
             val endUs = (totalSrcUs * trimEnd).toLong().coerceAtLeast(startUs + 100_000L)
             val spanUs = (endUs - startUs).coerceAtLeast(100_000L)
 
-            val outFmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, outW, outH).apply {
-                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                setInteger(MediaFormat.KEY_BIT_RATE, ((outW * outH * 4.5f).toInt()).coerceIn(2_000_000, 8_000_000))
-                setInteger(MediaFormat.KEY_FRAME_RATE, TARGET_FPS)
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            var chosenFps = reqFps
+            val fpsCandidates = listOf(reqFps, 60, 30).distinct().filter { it <= reqFps }
+            var configuredEncoder: MediaCodec? = null
+            for (fpsTry in fpsCandidates) {
+                val brScale = (fpsTry / 30f).coerceIn(1f, 4f)
+                val outFmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, outW, outH).apply {
+                    setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                    setInteger(MediaFormat.KEY_BIT_RATE, ((outW * outH * 4.5f * brScale).toInt()).coerceIn(3_000_000, 28_000_000))
+                    setInteger(MediaFormat.KEY_FRAME_RATE, fpsTry)
+                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                }
+                val candidate = try {
+                    MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).apply {
+                        configure(outFmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                    }
+                } catch (_: Throwable) {
+                    null
+                }
+                if (candidate != null) {
+                    chosenFps = fpsTry
+                    configuredEncoder = candidate
+                    break
+                }
             }
-            encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-            encoder.configure(outFmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            encoder = configuredEncoder ?: return@withContext null
             val encSurface = encoder.createInputSurface()
             encoder.start()
 
@@ -177,7 +196,7 @@ object SmoothSlowMoBakeEngine {
             val decInfo = MediaCodec.BufferInfo()
             val encInfo = MediaCodec.BufferInfo()
             val stMatrix = FloatArray(16)
-            val frameStepUs = 1_000_000L / TARGET_FPS
+            val frameStepUs = 1_000_000L / chosenFps
             val totalOutUs = (spanUs.toDouble() / speed.toDouble()).toLong().coerceAtLeast(frameStepUs)
             val totalOutFrames = ceil(totalOutUs.toDouble() / frameStepUs.toDouble()).toInt().coerceAtLeast(2)
 
@@ -224,7 +243,7 @@ object SmoothSlowMoBakeEngine {
             var nextEmitFrameIdx = 0
             var safetyCycles = 0
 
-            while (!outputDone && safetyCycles < 120_000) {
+            while (!outputDone && safetyCycles < 360_000) {
                 currentCoroutineContext().ensureActive()
                 safetyCycles++
                 if (!inputDone) {

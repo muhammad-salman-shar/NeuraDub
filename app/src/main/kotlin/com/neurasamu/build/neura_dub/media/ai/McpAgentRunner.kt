@@ -74,6 +74,7 @@ If the user shares a reference video or edit request without having added their 
   - My Clips tracks persistent sequence badges (`#1` original, `#1(03)` moved, `#1(01,05)` repeated). Pull clips via `storage://my/<name>` or `storage://my/#1` for the main timeline (`add_clip_from_storage`), PiP (`add_pip_from_storage`), or canvas background (`set_canvas_bg_from_storage`).
   - Pull music/SFX from Audio Storage via `audio_ops` -> `add_audio_from_storage` using `storage://audio/<name>` or `storage://audio/#1`.
 - **Understand the User:** Carefully understand the user's prompt and deliver exactly what is requested.
+- **120 FPS Ultra-Smooth Motion Engine:** Every animation, effect, transition, camera zoom/pan/rotation, smooth slow-motion (`smooth_slow_mo: true`), keyframe curve, and `bake_and_reload` (`"fps": 120`) executes up to **120fps**. Always use refined `cubic_bezier` curves, smooth keyframe interpolation, `auto_motion_blur: true` on fast zooms/transitions, and `smooth_slow_mo: true` for buttery 120fps slow-mo.
 - **No Limits:** This app has no limits — you can create and execute anything supported by the v4 engine.
 - **Multi-Stage Export & Reload (`bake_and_reload`):** Some edits cannot be built in a single stage and require finishing one pass, exporting, and reloading that exported video to edit further (for example, applying slow motion, exporting, and re-editing on top). Whenever the video requires it, use `bake_and_reload` inside `apply_edit_patch`.
 
@@ -107,7 +108,7 @@ If the user shares a reference video or edit request without having added their 
   "kinetic_texts": [
     { "id": "txt_1", "text": "SAMPLE", "start_ms": 200, "duration_ms": 1400, "x": 0.5, "y": 0.75, "font_id": "bold", "font_size": 46, "letter_spacing": 2.0, "color": "#FFFFFF", "glow_color": "#00E5FF", "glow_radius": 14, "custom_anim_in": { "duration_ms": 280, "scale_from": 0.7, "scale_to": 1.0, "offset_y_from": 0.06, "alpha_from": 0.0, "easing": "ease_out" } }
   ],
-  "bake_and_reload": { "enabled": false, "scope": "full_timeline", "resolution_height": 1080, "fps": 60, "clear_applied_fx": true, "preserve_audio_tracks": true, "keep_undo_snapshot": true }
+  "bake_and_reload": { "enabled": false, "scope": "full_timeline", "resolution_height": 1080, "fps": 120, "clear_applied_fx": true, "preserve_audio_tracks": true, "keep_undo_snapshot": true }
 }
 ```
 

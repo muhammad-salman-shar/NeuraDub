@@ -562,7 +562,7 @@ enum class ExportFormat(
 data class ExportSettings(
     val format: ExportFormat = ExportFormat.MP4_VIDEO,
     val resolutionHeight: Int = 1080,
-    val fps: Int = 60
+    val fps: Int = 120
 )
 
 data class ExportResult(

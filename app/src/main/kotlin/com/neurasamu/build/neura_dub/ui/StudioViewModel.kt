@@ -3643,7 +3643,7 @@ class StudioViewModel @Inject constructor(
                 while (_isPlaying.value && _activeProject.value != null) {
                     if (!_isPlaying.value) break
                     _currentTimeMs.value = masterAudioEngine.currentClockTimeMs()
-                    delay(16L)
+                    delay(8L) // 120fps playhead tick
                 }
             }
         }

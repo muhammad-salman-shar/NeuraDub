@@ -238,7 +238,7 @@ ROOT OBJECT:
   "beat_sync": { ... },
   "subject_fx": { ... },
   "audio_fx": { ... },
-  "bake_and_reload": { "enabled": false, "scope": "full_timeline", "start_clip_index": 0, "end_clip_index": -1, "resolution_height": 1080, "fps": 60, "clear_applied_fx": true, "preserve_audio_tracks": true, "save_to_gallery": false, "keep_undo_snapshot": true }
+  "bake_and_reload": { "enabled": false, "scope": "full_timeline", "start_clip_index": 0, "end_clip_index": -1, "resolution_height": 1080, "fps": 120, "clear_applied_fx": true, "preserve_audio_tracks": true, "save_to_gallery": false, "keep_undo_snapshot": true }
 }
 
 SHARED EASING TOKENS:
@@ -586,6 +586,7 @@ If the user only shares the reference video and prompt without showing or adding
 - **Stay Faithful:** Building from scratch does NOT mean adding random things — build ONLY what matches the reference video or the user's instructions.
 - **Virtual Storage Anywhere:** You can pull clips from Virtual Storage (`storage://...`) and use them anywhere — add them as PiP layers or insert them directly into the main timeline.
 - **Understand the User:** Carefully understand the user's prompt and deliver exactly what is requested.
+- **120 FPS Ultra-Smooth Motion Engine:** Every animation, effect, transition, camera zoom/pan/rotation, smooth slow-motion (`smooth_slow_mo: true`), keyframe curve, and `bake_and_reload` (`"fps": 120`) renders up to **120fps**. Always craft smooth `cubic_bezier` graphs, continuous keyframe interpolation, `auto_motion_blur: true` on fast zooms/transitions, and `smooth_slow_mo: true` on slow-mo cuts so every frame feels silky 120fps.
 - **No Limits:** This app has no limits — you can create and execute anything here.
 - **Multi-Stage Export & Reload (`bake_and_reload`):** Some edits cannot be built in a single stage and require finishing one pass, exporting, and reloading that exported video to edit further (for example, applying slow motion, exporting, and re-editing on top). Whenever the video requires it, use the app's built-in `bake_and_reload` export-and-reload system.
 
@@ -607,7 +608,7 @@ If the user only shares the reference video and prompt without showing or adding
   "pip_ops": [
     { "pip_id": "pip_0", "start_ms": 1000, "duration_ms": 2000, "blend_mode": "normal", "visual_effects": [{ "id": "pfx_1", "type": "glow", "start_ms": 0, "duration_ms": 2000, "intensity": 60 }] }
   ],
-  "bake_and_reload": { "enabled": false, "scope": "full_timeline", "resolution_height": 1080, "fps": 60, "clear_applied_fx": true, "preserve_audio_tracks": true, "keep_undo_snapshot": true }
+  "bake_and_reload": { "enabled": false, "scope": "full_timeline", "resolution_height": 1080, "fps": 120, "clear_applied_fx": true, "preserve_audio_tracks": true, "keep_undo_snapshot": true }
 }
 {
   "schema_version": 4,

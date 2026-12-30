@@ -833,7 +833,7 @@ object EffectsMotionEngine {
         // Camera-Linked Auto Velocity Motion Blur (opt-in via plan.autoMotionBlur)
         var spinBlur = 0f
         if (plan.autoMotionBlur && (plan.cameraKeyframes.size >= 2 || plan.comboAnimations.isNotEmpty())) {
-            val dtMs = 16L
+            val dtMs = 8L // 120fps temporal sampling
             val tPrev = (timeMs - dtMs).coerceAtLeast(0L)
             val tNext = timeMs + dtMs
             val spanSec = ((tNext - tPrev).coerceAtLeast(1L) / 1000f)
