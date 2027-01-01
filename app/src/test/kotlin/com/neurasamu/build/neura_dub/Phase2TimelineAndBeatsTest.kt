@@ -48,7 +48,7 @@ class Phase2TimelineAndBeatsTest {
             0L,
             setOf("effects")
         )
-        assertTrue(insp.contains(""transitions_count":1") || insp.contains(""transitions_count": 1"))
+        assertTrue("Expected transitions_count=1 in inspector: $insp", insp.contains("\"transitions_count\":1") || insp.contains("\"transitions_count\": 1"))
     }
 
     @Test
