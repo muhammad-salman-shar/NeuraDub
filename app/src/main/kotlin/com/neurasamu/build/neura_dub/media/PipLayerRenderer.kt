@@ -468,8 +468,7 @@ object PipLayerRenderer {
         if (pipClips.isEmpty() || stageW <= 2f || stageH <= 2f) return
         for (clip in pipClips) {
             if (clip.id in skipClipIds) continue
-            val endMs = clip.startTimeMs + clip.durationMs
-            if (globalTimeMs !in clip.startTimeMs..endMs) continue
+            if (!PipEffectsRuntime.isPipActiveAt(clip, globalTimeMs)) continue
             drawSinglePipClip(canvas, context, clip, globalTimeMs, stageW, stageH, preferCachedVideoOnly, forceNormalBlend = false)
         }
     }
@@ -589,13 +588,16 @@ object PipLayerRenderer {
                 scopedPlan.motionGraphics.isNotEmpty()
             )
         val applyCanvasBlend = !forceNormalBlend && GpuBlendModeEngine.isTrueBlend(clip.blendMode)
+        // Phase 3: Isolate group alpha/blend into a single offscreen layer whenever masks, scoped overlays,
+        // or borders coexist with partial opacity/blend — prevents opaque FX leakage and alpha double-fading!
+        val isolateGroupLayer = hasMask || (finalAlpha < 255 && (hasScopedOverlayFx || clip.borderWidthDp > 0.2f)) || (applyCanvasBlend && hasScopedOverlayFx)
         val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-            alpha = finalAlpha
+            alpha = if (isolateGroupLayer) 255 else finalAlpha
             val adjMatrix = PipEffectsRuntime.resolvePipColorMatrix(clip, globalTimeMs)
             val legacyMatrix = if (adjMatrix == null) buildPipFilterMatrix(clip.filterPresetId) else null
             val cf = adjMatrix ?: legacyMatrix
             if (cf != null) colorFilter = ColorMatrixColorFilter(cf)
-            if (applyCanvasBlend && !hasMask) {
+            if (applyCanvasBlend && !isolateGroupLayer) {
                 GpuBlendModeEngine.applyToPaint(this, clip.blendMode)
             }
         }
@@ -640,13 +642,39 @@ object PipLayerRenderer {
 
             val cornerPx = min(boxW, boxH) * clip.cornerRadius.coerceIn(0f, 0.5f)
 
-            if (hasMask) {
-                val layerPaint = if (applyCanvasBlend) {
-                    Paint(Paint.ANTI_ALIAS_FLAG).apply { GpuBlendModeEngine.applyToPaint(this, clip.blendMode) }
-                } else null
-                val layer = canvas.saveLayer(-halfW - 24f, -halfH - 24f, halfW + 24f, halfH + 24f, layerPaint)
+            fun drawBorderIfNeeded(borderAlpha: Int) {
+                if (clip.borderWidthDp > 0.2f && !hasMask) {
+                    val borderPx = (clip.borderWidthDp * (stageW / 360f)).coerceIn(1.5f, 24f)
+                    val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        style = Paint.Style.STROKE
+                        strokeWidth = borderPx
+                        color = clip.borderColorHex.toInt()
+                        alpha = borderAlpha
+                    }
+                    if (cornerPx > 1f) {
+                        canvas.drawRoundRect(dstRect, cornerPx, cornerPx, borderPaint)
+                    } else {
+                        canvas.drawRect(dstRect, borderPaint)
+                    }
+                }
+            }
+
+            if (isolateGroupLayer) {
+                val layerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    alpha = finalAlpha
+                    if (applyCanvasBlend) GpuBlendModeEngine.applyToPaint(this, clip.blendMode)
+                }
+                val layer = canvas.saveLayer(-halfW - 28f, -halfH - 28f, halfW + 28f, halfH + 28f, layerPaint)
                 try {
-                    drawPipContentAndFx()
+                    if (!hasMask && cornerPx > 1f) {
+                        val clipPath = Path().apply { addRoundRect(dstRect, cornerPx, cornerPx, Path.Direction.CW) }
+                        canvas.save()
+                        canvas.clipPath(clipPath)
+                        drawPipContentAndFx()
+                        canvas.restore()
+                    } else {
+                        drawPipContentAndFx()
+                    }
                     if (hasPlanMasks && scopedPlan != null) {
                         canvas.save()
                         canvas.translate(-halfW, -halfH)
@@ -664,6 +692,7 @@ object PipLayerRenderer {
                         }
                         canvas.drawPath(shapePath, maskPaint)
                     }
+                    drawBorderIfNeeded(255)
                 } finally {
                     canvas.restoreToCount(layer)
                 }
@@ -675,23 +704,10 @@ object PipLayerRenderer {
                 canvas.clipPath(clipPath)
                 drawPipContentAndFx()
                 canvas.restore()
+                drawBorderIfNeeded(finalAlpha)
             } else {
                 drawPipContentAndFx()
-            }
-
-            if (clip.borderWidthDp > 0.2f && !hasMask) {
-                val borderPx = (clip.borderWidthDp * (stageW / 360f)).coerceIn(1.5f, 24f)
-                val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    style = Paint.Style.STROKE
-                    strokeWidth = borderPx
-                    color = clip.borderColorHex.toInt()
-                    alpha = finalAlpha
-                }
-                if (cornerPx > 1f) {
-                    canvas.drawRoundRect(dstRect, cornerPx, cornerPx, borderPaint)
-                } else {
-                    canvas.drawRect(dstRect, borderPaint)
-                }
+                drawBorderIfNeeded(finalAlpha)
             }
         } finally {
             canvas.restore()

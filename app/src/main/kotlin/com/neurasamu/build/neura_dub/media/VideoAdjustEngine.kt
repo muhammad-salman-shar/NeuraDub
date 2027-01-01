@@ -364,16 +364,26 @@ object VideoAdjustEngine {
             return mix(mix(c00, c10, fg), mix(c01, c11, fg), fb);
         }
 
+        float3 unpremul(half4 c) {
+            float a = clamp(float(c.a), 0.0, 1.0);
+            return (a > 0.001) ? clamp(float3(c.rgb) / a, 0.0, 1.0) : float3(0.0);
+        }
+
         half4 main(float2 fragCoord) {
             half4 src = content.eval(fragCoord);
-            float3 rgb = float3(src.rgb);
+            float alpha = clamp(float(src.a), 0.0, 1.0);
+            if (alpha < 0.001) {
+                return half4(0.0);
+            }
+            float3 rgb = clamp(float3(src.rgb) / alpha, 0.0, 1.0);
 
             if (uSharpen > 0.005) {
+                float2 maxC = max(uResolution - float2(0.5), float2(0.0));
                 float3 blur = (
-                    float3(content.eval(fragCoord + float2(1.4, 0.0)).rgb) +
-                    float3(content.eval(fragCoord - float2(1.4, 0.0)).rgb) +
-                    float3(content.eval(fragCoord + float2(0.0, 1.4)).rgb) +
-                    float3(content.eval(fragCoord - float2(0.0, 1.4)).rgb)
+                    unpremul(content.eval(clamp(fragCoord + float2(1.4, 0.0), float2(0.0), maxC))) +
+                    unpremul(content.eval(clamp(fragCoord - float2(1.4, 0.0), float2(0.0), maxC))) +
+                    unpremul(content.eval(clamp(fragCoord + float2(0.0, 1.4), float2(0.0), maxC))) +
+                    unpremul(content.eval(clamp(fragCoord - float2(0.0, 1.4), float2(0.0), maxC)))
                 ) * 0.25;
                 rgb = clamp(rgb + (rgb - blur) * (uSharpen * 2.5), 0.0, 1.0);
             }
@@ -449,7 +459,7 @@ object VideoAdjustEngine {
                 rgb *= (1.0 - vig * uVignette * 0.90);
             }
 
-            return half4(half3(clamp(rgb, 0.0, 1.0)), src.a);
+            return half4(half3(clamp(rgb, 0.0, 1.0) * alpha), half(alpha));
         }
     """
 }

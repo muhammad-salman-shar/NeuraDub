@@ -30,6 +30,18 @@ data class MeasuredTextBounds(
     val rotationDeg: Float
 )
 
+data class NormalizedTextMetrics(
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float,
+    val widthFrac: Float,
+    val heightFrac: Float,
+    val estimatedLines: Int,
+    val strokeBleedPx: Float,
+    val slantBleedPx: Float
+)
+
 object TextClipRenderer {
 
     val FONT_OPTIONS: List<Pair<String, String>> = listOf(
@@ -141,6 +153,80 @@ object TextClipRenderer {
             .build()
     }
 
+    /**
+     * Phase 3: Pure-Kotlin precision text metrics estimator (JVM unit-testable, matches drawTextClipResolved geometry).
+     * Computes stroke halo, skewX overhang, multi-line wrapping count, and normalized [0..1] stage bounds.
+     */
+    fun computeStrokePx(clip: TextClipItem, stageMinDim: Float): Float {
+        if (clip.borderWidthDp <= 0.1f) return 0f
+        return (stageMinDim * (clip.borderWidthDp.coerceIn(0f, 12f) / 180f)) * clip.scale.coerceIn(0.4f, 2.5f)
+    }
+
+    fun computeSlantOverhangPx(clip: TextClipItem, textSizePx: Float): Float {
+        val sk = kotlin.math.abs(clip.skewX.coerceIn(-0.45f, 0.45f))
+        val italicExtra = if (clip.isItalic) 0.18f else 0f
+        return textSizePx * (sk + italicExtra) * 0.52f
+    }
+
+    fun estimateNormalizedBounds(
+        clip: TextClipItem,
+        stageWidth: Float,
+        stageHeight: Float
+    ): NormalizedTextMetrics {
+        val safeW = stageWidth.coerceAtLeast(100f)
+        val safeH = stageHeight.coerceAtLeast(100f)
+        val minDim = minOf(safeW, safeH)
+        val textSizePx = ((minDim * (clip.fontSizeSp.coerceIn(12f, 64f) / 360f)) * clip.scale.coerceIn(0.35f, 3.2f)).coerceAtLeast(10f)
+        val maxTextW = (safeW * clip.maxWidthRatio.coerceIn(0.30f, 0.95f)).coerceAtLeast(64f)
+        val rawText = (if (clip.isAllCaps) clip.text.uppercase() else clip.text).ifEmpty { "Text" }
+
+        val glyphAdvanceFactor = when (clip.fontId.lowercase()) {
+            "condensed" -> 0.46f
+            "wide" -> 0.74f
+            "mono", "slab" -> 0.62f
+            "display", "bold" -> 0.60f
+            else -> 0.56f
+        }
+        val letterExtra = clip.letterSpacing.coerceIn(-2f, 12f) * 0.04f * textSizePx
+        val avgCharPx = (textSizePx * glyphAdvanceFactor + letterExtra).coerceAtLeast(textSizePx * 0.25f)
+
+        var totalLines = 0
+        var maxLineW = 0f
+        for (para in rawText.split('\n')) {
+            val pLen = para.length.coerceAtLeast(1)
+            val paraW = pLen * avgCharPx
+            if (paraW <= maxTextW) {
+                totalLines += 1
+                maxLineW = max(maxLineW, paraW)
+            } else {
+                val wrapped = ceil((paraW / maxTextW).toDouble()).toInt().coerceAtLeast(1)
+                totalLines += wrapped
+                maxLineW = max(maxLineW, maxTextW)
+            }
+        }
+        val lines = totalLines.coerceAtLeast(1)
+        val strokePx = computeStrokePx(clip, minDim)
+        val slantPx = computeSlantOverhangPx(clip, textSizePx)
+        val padX = minDim * 0.028f * clip.scale.coerceIn(0.5f, 2.0f) + strokePx * 0.55f + slantPx
+        val padY = minDim * 0.016f * clip.scale.coerceIn(0.5f, 2.0f) + strokePx * 0.55f
+        val contentH = lines * textSizePx * clip.lineHeightMult.coerceIn(0.8f, 2.2f)
+        val boxW = maxLineW.coerceIn(32f, maxTextW) + padX * 2f
+        val boxH = contentH.coerceAtLeast(textSizePx) + padY * 2f
+        val wFrac = boxW / safeW
+        val hFrac = boxH / safeH
+        return NormalizedTextMetrics(
+            left = clip.posX - wFrac * 0.5f,
+            top = clip.posY - hFrac * 0.5f,
+            right = clip.posX + wFrac * 0.5f,
+            bottom = clip.posY + hFrac * 0.5f,
+            widthFrac = wFrac,
+            heightFrac = hFrac,
+            estimatedLines = lines,
+            strokeBleedPx = strokePx,
+            slantBleedPx = slantPx
+        )
+    }
+
     fun drawTextClip(
         canvas: Canvas,
         clip: TextClipItem,
@@ -185,11 +271,14 @@ object TextClipRenderer {
         for (i in 0 until fullLayout.lineCount) {
             maxLineW = max(maxLineW, fullLayout.getLineWidth(i))
         }
-        val tightW = ceil(maxLineW.toDouble()).toInt().coerceIn(32, maxTextW)
+        // Phase 3: +2px sub-pixel guard prevents accidental word-wrap reflow during typewriter/stroke/glow passes
+        val tightW = (ceil(maxLineW.toDouble()).toInt() + 2).coerceIn(32, maxTextW)
         val fillLayout = makeLayout(displayText, fillPaint, tightW, clip.alignment, clip.lineHeightMult)
 
-        val padX = minDim * 0.028f * clip.scale.coerceIn(0.5f, 2.0f)
-        val padY = minDim * 0.016f * clip.scale.coerceIn(0.5f, 2.0f)
+        val strokeBleedPx = computeStrokePx(clip, minDim)
+        val slantBleedPx = computeSlantOverhangPx(clip, fillPaint.textSize)
+        val padX = minDim * 0.028f * clip.scale.coerceIn(0.5f, 2.0f) + strokeBleedPx * 0.55f + slantBleedPx
+        val padY = minDim * 0.016f * clip.scale.coerceIn(0.5f, 2.0f) + strokeBleedPx * 0.55f
         val contentW = tightW.toFloat()
         val contentH = fullLayout.height.toFloat().coerceAtLeast(fillPaint.textSize)
         val boxW = contentW + padX * 2f
@@ -269,7 +358,7 @@ object TextClipRenderer {
             centerY = cy,
             boxWidth = boxW * eval.scale,
             boxHeight = boxH * eval.scale,
-            rotationDeg = clip.rotationDeg
+            rotationDeg = clip.rotationDeg + eval.rotationDeltaDeg
         )
     }
 

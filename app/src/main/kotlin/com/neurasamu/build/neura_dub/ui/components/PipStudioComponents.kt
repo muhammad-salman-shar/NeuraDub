@@ -966,7 +966,7 @@ private fun HardwareVideoPipLayer(
         val mp = playerHolder[0] ?: return@LaunchedEffect
         val c = latestClip
         val tMs = currentTimeMsState.value
-        val inWindow = tMs in c.startTimeMs..(c.startTimeMs + c.durationMs)
+        val inWindow = PipEffectsRuntime.isPipActiveAt(c, tMs)
         val targetSrcMs = PipEffectsRuntime.computePipSourceTimeMs(c, tMs)
         try {
             if (isPlaying && inWindow) {
@@ -1011,18 +1011,23 @@ private fun HardwareVideoPipLayer(
         var lastHardSeekWall = 0L
         var lastScrubSeekWall = 0L
         var lastAppliedPipSpeed = -1f
+        var wasInWindow = false
         var settleJob: kotlinx.coroutines.Job? = null
 
         try {
             currentTimeMsState.collect { tMs ->
                 val mp = playerHolder[0] ?: return@collect
                 val c = latestClip
-                val inWindow = tMs in c.startTimeMs..(c.startTimeMs + c.durationMs)
+                val inWindow = PipEffectsRuntime.isPipActiveAt(c, tMs)
                 if (!inWindow) {
+                    wasInWindow = false
+                    lastAppliedPipSpeed = -1f
                     settleJob?.cancel()
                     try { if (mp.isPlaying) mp.pause() } catch (_: Throwable) {}
                     return@collect
                 }
+                val justEnteredWindow = !wasInWindow
+                wasInWindow = true
 
                 val now = System.currentTimeMillis()
                 val targetSrcMs = PipEffectsRuntime.computePipSourceTimeMs(c, tMs)
@@ -1035,7 +1040,7 @@ private fun HardwareVideoPipLayer(
                         val signedDrift = actualPos - targetSrcMs
                         val absDrift = abs(signedDrift)
 
-                        if (absDrift > 280L && (now - lastHardSeekWall > 700L)) {
+                        if ((justEnteredWindow && absDrift > 45L) || (absDrift > 280L && (now - lastHardSeekWall > 700L))) {
                             lastHardSeekWall = now
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                                 mp.seekTo(targetSrcMs, MediaPlayer.SEEK_CLOSEST_SYNC)
@@ -1136,7 +1141,7 @@ private fun HardwareVideoPipLayer(
             }
             .graphicsLayer {
                 val tMs = liveTimeState.longValue
-                val inRange = tMs in latestClip.startTimeMs..(latestClip.startTimeMs + latestClip.durationMs)
+                val inRange = PipEffectsRuntime.isPipActiveAt(latestClip, tMs)
                 if (!inRange) {
                     alpha = 0f
                     return@graphicsLayer
@@ -1251,7 +1256,7 @@ private fun HardwareVideoPipLayer(
                                         } else {
                                             readyMp.seekTo(initSrc.toInt())
                                         }
-                                        if (latestIsPlaying && tNow in latestClip.startTimeMs..(latestClip.startTimeMs + latestClip.durationMs)) {
+                                        if (latestIsPlaying && PipEffectsRuntime.isPipActiveAt(latestClip, tNow)) {
                                             readyMp.start()
                                         }
                                     } catch (_: Throwable) {}

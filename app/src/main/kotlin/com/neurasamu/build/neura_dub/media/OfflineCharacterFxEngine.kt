@@ -13,6 +13,7 @@ import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
+import android.graphics.RadialGradient
 import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffColorFilter
@@ -556,6 +557,22 @@ object OfflineCharacterFxEngine {
      * Draws Subject FX (Neon Outline, Aura Glow, Clone Echo, Electric Rim, Spotlight Pop, Holo Scan)
      * strictly mapped to the detected offline character mask (works identically in Preview & Export!).
      */
+    /**
+     * Phase 3: Pure-Kotlin half-open [startMs, endMs) visibility + smooth fade-in/out envelope
+     * so back-to-back Subject FX clips never double-draw at splice boundaries or pop abruptly.
+     */
+    fun evaluateSubjectFxEnvelope(startMs: Long, durationMs: Long, globalTimeMs: Long): Float {
+        val safeDur = durationMs.coerceAtLeast(1L)
+        val endMs = startMs + safeDur
+        if (globalTimeMs < startMs || globalTimeMs >= endMs) return 0f
+        val fadeMs = minOf(120L, safeDur / 4L).coerceAtLeast(1L)
+        val elapsed = (globalTimeMs - startMs).coerceAtLeast(0L)
+        val remain = (endMs - globalTimeMs).coerceAtLeast(0L)
+        val fadeIn = (elapsed.toFloat() / fadeMs.toFloat()).coerceIn(0f, 1f)
+        val fadeOut = (remain.toFloat() / fadeMs.toFloat()).coerceIn(0f, 1f)
+        return minOf(fadeIn, fadeOut)
+    }
+
     fun drawSubjectFxOverlay(
         canvas: Canvas,
         fx: EffectsVisualItem,
@@ -563,15 +580,16 @@ object OfflineCharacterFxEngine {
         w: Float,
         h: Float
     ) {
-        val endMs = fx.startMs + fx.durationMs
-        if (globalTimeMs !in fx.startMs..endMs) return
+        val env = evaluateSubjectFxEnvelope(fx.startMs, fx.durationMs, globalTimeMs)
+        if (env <= 0.001f || w <= 2f || h <= 2f) return
 
         val elapsedMs = (globalTimeMs - fx.startMs).coerceAtLeast(0L)
         val tSec = globalTimeMs / 1000f
-        val amp = (fx.intensity / 100f).coerceIn(0.1f, 1.0f)
+        val amp = ((fx.intensity / 100f).coerceIn(0.1f, 1.0f) * env).coerceIn(0.01f, 1.0f)
         val speed = fx.speed.coerceIn(0.3f, 5f)
         val pulse = 0.72f + 0.28f * sin(tSec * 5.2f * speed)
-        val maskFrame = loadMaskFrameAt(fx.subjectMaskPath, elapsedMs)
+        val rawFrame = loadMaskFrameAt(fx.subjectMaskPath, elapsedMs)
+        val maskFrame = rawFrame?.takeIf { !it.alphaMask.isRecycled && !it.outlineMask.isRecycled }
         val dst = RectF(0f, 0f, w, h)
         val colorInt = if (fx.colorHex == 0xFFFFFFFFL || fx.colorHex == 0L) 0xFF00E5FF.toInt() else fx.colorHex.toInt()
         val r = Color.red(colorInt)
@@ -579,16 +597,22 @@ object OfflineCharacterFxEngine {
         val b = Color.blue(colorInt)
 
         if (maskFrame == null) {
-            // Instant stylish fallback halo while offline character mask initializes
+            // Instant stylish fallback while offline character mask initializes (keeps center subject illuminated!)
             val paint = Paint(Paint.ANTI_ALIAS_FLAG)
             if (fx.type == "subject_spotlight_pop") {
                 paint.style = Paint.Style.FILL
-                paint.color = Color.argb((120 * amp).roundToInt().coerceIn(20, 180), 0, 0, 0)
+                val maxDim = max(w, h) * 0.65f
+                paint.shader = RadialGradient(
+                    w * 0.5f, h * 0.46f, maxDim.coerceAtLeast(16f),
+                    intArrayOf(Color.TRANSPARENT, Color.argb((145 * amp).roundToInt().coerceIn(12, 190), 4, 6, 12)),
+                    floatArrayOf(0.28f, 1.0f),
+                    Shader.TileMode.CLAMP
+                )
                 canvas.drawRect(dst, paint)
             } else {
                 paint.style = Paint.Style.STROKE
                 paint.strokeWidth = max(4f, w * 0.01f) * amp
-                paint.color = Color.argb((185 * amp * pulse).roundToInt().coerceIn(40, 240), r, g, b)
+                paint.color = Color.argb((185 * amp * pulse).roundToInt().coerceIn(20, 240), r, g, b)
                 canvas.drawOval(w * 0.24f, h * 0.14f, w * 0.76f, h * 0.90f, paint)
             }
             return

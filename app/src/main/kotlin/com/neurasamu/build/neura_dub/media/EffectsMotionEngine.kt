@@ -775,7 +775,8 @@ object EffectsMotionEngine {
         var subjectGlow = if (sf.enabled) sf.subjectGlow else 0f
         var nc = sf.neonColorHex.toInt()
         for (sl in plan.subjectFxLayers) {
-            if (timeMs in sl.startMs..(sl.startMs + sl.durationMs)) {
+            val slEnd = sl.startMs + sl.durationMs.coerceAtLeast(1L)
+            if (timeMs >= sl.startMs && timeMs < slEnd) {
                 bgBlur = maxOf(bgBlur, sl.bgBlur)
                 darkSpotlight = maxOf(darkSpotlight, sl.darkSpotlight)
                 if (sl.neonOutline > neonOutline) {
@@ -1331,6 +1332,7 @@ object EffectsMotionEngine {
         }
 
         float2 foldTileCoord(float2 c, float2 res) {
+            float2 maxC = max(res - float2(0.5), float2(0.0));
             if (uMotionTile > 0.5) {
                 float2 u = c / res;
                 if (uMotionTileMirror > 0.5) {
@@ -1341,7 +1343,13 @@ object EffectsMotionEngine {
                 }
                 return clamp(u, float2(0.001), float2(0.999)) * res;
             }
-            return clamp(c, float2(0.0), res);
+            return clamp(c, float2(0.0), maxC);
+        }
+
+        float3 sampleRgb(float2 c, float2 res) {
+            half4 s = content.eval(foldTileCoord(c, res));
+            float a = clamp(float(s.a), 0.0, 1.0);
+            return (a > 0.001) ? clamp(float3(s.rgb) / a, 0.0, 1.0) : float3(0.0);
         }
 
         half4 main(float2 coord) {
@@ -1389,46 +1397,50 @@ object EffectsMotionEngine {
                 }
             }
 
-            float4 base = content.eval(foldTileCoord(sampleCoord, res));
-            float3 rgb = base.rgb;
+            float4 base = float4(content.eval(foldTileCoord(sampleCoord, res)));
+            float alpha = clamp(base.a, 0.0, 1.0);
+            if (alpha < 0.001) {
+                return half4(0.0);
+            }
+            float3 rgb = clamp(base.rgb / alpha, 0.0, 1.0);
 
-            // 5. Defocus / Gaussian Focus-Pull Blur (9-tap ring)
+            // 5. Defocus / Gaussian Focus-Pull Blur (9-tap ring, tile-aware)
             if (uDefocus > 0.005) {
                 float rad = uDefocus * min(res.x, res.y) * 0.018;
                 float3 acc = rgb * 0.20;
-                acc += content.eval(clamp(sampleCoord + float2(rad, 0.0), float2(0.0), res)).rgb * 0.10;
-                acc += content.eval(clamp(sampleCoord - float2(rad, 0.0), float2(0.0), res)).rgb * 0.10;
-                acc += content.eval(clamp(sampleCoord + float2(0.0, rad), float2(0.0), res)).rgb * 0.10;
-                acc += content.eval(clamp(sampleCoord - float2(0.0, rad), float2(0.0), res)).rgb * 0.10;
-                acc += content.eval(clamp(sampleCoord + float2(rad * 0.7, rad * 0.7), float2(0.0), res)).rgb * 0.10;
-                acc += content.eval(clamp(sampleCoord + float2(-rad * 0.7, rad * 0.7), float2(0.0), res)).rgb * 0.10;
-                acc += content.eval(clamp(sampleCoord + float2(rad * 0.7, -rad * 0.7), float2(0.0), res)).rgb * 0.10;
-                acc += content.eval(clamp(sampleCoord + float2(-rad * 0.7, -rad * 0.7), float2(0.0), res)).rgb * 0.10;
+                acc += sampleRgb(sampleCoord + float2(rad, 0.0), res) * 0.10;
+                acc += sampleRgb(sampleCoord - float2(rad, 0.0), res) * 0.10;
+                acc += sampleRgb(sampleCoord + float2(0.0, rad), res) * 0.10;
+                acc += sampleRgb(sampleCoord - float2(0.0, rad), res) * 0.10;
+                acc += sampleRgb(sampleCoord + float2(rad * 0.7, rad * 0.7), res) * 0.10;
+                acc += sampleRgb(sampleCoord + float2(-rad * 0.7, rad * 0.7), res) * 0.10;
+                acc += sampleRgb(sampleCoord + float2(rad * 0.7, -rad * 0.7), res) * 0.10;
+                acc += sampleRgb(sampleCoord + float2(-rad * 0.7, -rad * 0.7), res) * 0.10;
                 rgb = acc;
             }
 
-            // 6. Chromatic Aberration / RGB Split
+            // 6. Chromatic Aberration / RGB Split (tile-aware)
             if (uRgbSplit > 0.005 || uCrtBars > 0.05) {
                 float off = max(uRgbSplit, uCrtBars * 0.7) * res.x * 0.016 * clamp(uRgbOffset, 0.2, 3.0);
-                float rS = content.eval(clamp(sampleCoord + float2(off, 0.0), float2(0.0), res)).r;
-                float bS = content.eval(clamp(sampleCoord - float2(off, 0.0), float2(0.0), res)).b;
+                float rS = sampleRgb(sampleCoord + float2(off, 0.0), res).r;
+                float bS = sampleRgb(sampleCoord - float2(off, 0.0), res).b;
                 rgb = float3(rS, rgb.g, bS);
             }
 
-            // 7. Ghost / Double-Exposure Zoom Echo
+            // 7. Ghost / Double-Exposure Zoom Echo (tile-aware)
             if (uGhostEcho > 0.005) {
                 float2 ghostCoord = res * 0.5 + (sampleCoord - res * 0.5) * (1.0 - uGhostEcho * 0.16);
-                float3 ghostRgb = content.eval(clamp(ghostCoord, float2(0.0), res)).rgb;
+                float3 ghostRgb = sampleRgb(ghostCoord, res);
                 rgb = mix(rgb, max(rgb, ghostRgb), uGhostEcho * 0.62);
             }
 
-            // 8. Radial Zoom Blur
+            // 8. Radial Zoom Blur (tile-aware)
             if (uRadialBlur > 0.005) {
                 float2 dir = (sampleCoord - res * 0.5) * (uRadialBlur * 0.045);
                 float3 acc = rgb;
-                acc += content.eval(clamp(sampleCoord - dir, float2(0.0), res)).rgb;
-                acc += content.eval(clamp(sampleCoord - dir * 2.0, float2(0.0), res)).rgb;
-                acc += content.eval(clamp(sampleCoord + dir, float2(0.0), res)).rgb;
+                acc += sampleRgb(sampleCoord - dir, res);
+                acc += sampleRgb(sampleCoord - dir * 2.0, res);
+                acc += sampleRgb(sampleCoord + dir, res);
                 rgb = acc * 0.25;
             }
 
@@ -1436,10 +1448,10 @@ object EffectsMotionEngine {
             if (uMotionBlur > 0.005) {
                 float2 mDir = float2(cos(uMotionBlurAngle), sin(uMotionBlurAngle)) * (uMotionBlur * min(res.x, res.y) * 0.024);
                 float3 mAcc = rgb * 0.28;
-                mAcc += content.eval(foldTileCoord(sampleCoord + mDir, res)).rgb * 0.20;
-                mAcc += content.eval(foldTileCoord(sampleCoord - mDir, res)).rgb * 0.20;
-                mAcc += content.eval(foldTileCoord(sampleCoord + mDir * 2.0, res)).rgb * 0.16;
-                mAcc += content.eval(foldTileCoord(sampleCoord - mDir * 2.0, res)).rgb * 0.16;
+                mAcc += sampleRgb(sampleCoord + mDir, res) * 0.20;
+                mAcc += sampleRgb(sampleCoord - mDir, res) * 0.20;
+                mAcc += sampleRgb(sampleCoord + mDir * 2.0, res) * 0.16;
+                mAcc += sampleRgb(sampleCoord - mDir * 2.0, res) * 0.16;
                 rgb = mAcc;
             }
 
@@ -1454,10 +1466,10 @@ object EffectsMotionEngine {
                 float2 r3 = float2(rel.x * c2 - rel.y * s2, rel.x * s2 + rel.y * c2) + res * 0.5;
                 float2 r4 = float2(rel.x * c2 + rel.y * s2, -rel.x * s2 + rel.y * c2) + res * 0.5;
                 rgb = rgb * 0.28
-                    + content.eval(foldTileCoord(r3, res)).rgb * 0.20
-                    + content.eval(foldTileCoord(r4, res)).rgb * 0.20
-                    + content.eval(foldTileCoord(r1, res)).rgb * 0.16
-                    + content.eval(foldTileCoord(r2, res)).rgb * 0.16;
+                    + sampleRgb(r3, res) * 0.20
+                    + sampleRgb(r4, res) * 0.20
+                    + sampleRgb(r1, res) * 0.16
+                    + sampleRgb(r2, res) * 0.16;
             }
 
             // 9. Subject Focus Radial Background Blur
@@ -1467,10 +1479,10 @@ object EffectsMotionEngine {
                 if (mask > 0.01) {
                     float stepPx = 3.5 + mask * 8.0;
                     float3 blurCol = (
-                        content.eval(clamp(sampleCoord + float2(stepPx, 0.0), float2(0.0), res)).rgb +
-                        content.eval(clamp(sampleCoord - float2(stepPx, 0.0), float2(0.0), res)).rgb +
-                        content.eval(clamp(sampleCoord + float2(0.0, stepPx), float2(0.0), res)).rgb +
-                        content.eval(clamp(sampleCoord - float2(0.0, stepPx), float2(0.0), res)).rgb
+                        sampleRgb(sampleCoord + float2(stepPx, 0.0), res) +
+                        sampleRgb(sampleCoord - float2(stepPx, 0.0), res) +
+                        sampleRgb(sampleCoord + float2(0.0, stepPx), res) +
+                        sampleRgb(sampleCoord - float2(0.0, stepPx), res)
                     ) * 0.25;
                     rgb = mix(rgb, blurCol, clamp(mask, 0.0, 0.88));
                 }
@@ -1480,10 +1492,10 @@ object EffectsMotionEngine {
             if (uToonShade > 0.005) {
                 float levels = mix(10.0, 4.5, uToonShade);
                 float3 poster = floor(rgb * levels + 0.5) / levels;
-                float3 cL = content.eval(clamp(sampleCoord - float2(1.8, 0.0), float2(0.0), res)).rgb;
-                float3 cR = content.eval(clamp(sampleCoord + float2(1.8, 0.0), float2(0.0), res)).rgb;
-                float3 cU = content.eval(clamp(sampleCoord - float2(0.0, 1.8), float2(0.0), res)).rgb;
-                float3 cD = content.eval(clamp(sampleCoord + float2(0.0, 1.8), float2(0.0), res)).rgb;
+                float3 cL = sampleRgb(sampleCoord - float2(1.8, 0.0), res);
+                float3 cR = sampleRgb(sampleCoord + float2(1.8, 0.0), res);
+                float3 cU = sampleRgb(sampleCoord - float2(0.0, 1.8), res);
+                float3 cD = sampleRgb(sampleCoord + float2(0.0, 1.8), res);
                 float ink = smoothstep(0.18, 0.48, length(cR - cL) + length(cD - cU));
                 float3 toon = poster * (1.0 - ink * 0.78);
                 rgb = mix(rgb, toon, uToonShade);
@@ -1492,10 +1504,10 @@ object EffectsMotionEngine {
             // 11. Sharpen
             if (uSharpen > 0.005) {
                 float3 sBlur = (
-                    content.eval(clamp(sampleCoord + float2(1.2, 0.0), float2(0.0), res)).rgb +
-                    content.eval(clamp(sampleCoord - float2(1.2, 0.0), float2(0.0), res)).rgb +
-                    content.eval(clamp(sampleCoord + float2(0.0, 1.2), float2(0.0), res)).rgb +
-                    content.eval(clamp(sampleCoord - float2(0.0, 1.2), float2(0.0), res)).rgb
+                    sampleRgb(sampleCoord + float2(1.2, 0.0), res) +
+                    sampleRgb(sampleCoord - float2(1.2, 0.0), res) +
+                    sampleRgb(sampleCoord + float2(0.0, 1.2), res) +
+                    sampleRgb(sampleCoord - float2(0.0, 1.2), res)
                 ) * 0.25;
                 rgb = clamp(rgb + (rgb - sBlur) * (uSharpen * 2.2), 0.0, 1.0);
             }
@@ -1506,16 +1518,16 @@ object EffectsMotionEngine {
                 float r1 = 4.0 + gAmt * 4.0;
                 float r2 = 9.0 + gAmt * 9.0;
                 float3 ring1 = (
-                    content.eval(clamp(sampleCoord + float2(r1, 0.0), float2(0.0), res)).rgb +
-                    content.eval(clamp(sampleCoord - float2(r1, 0.0), float2(0.0), res)).rgb +
-                    content.eval(clamp(sampleCoord + float2(0.0, r1), float2(0.0), res)).rgb +
-                    content.eval(clamp(sampleCoord - float2(0.0, r1), float2(0.0), res)).rgb
+                    sampleRgb(sampleCoord + float2(r1, 0.0), res) +
+                    sampleRgb(sampleCoord - float2(r1, 0.0), res) +
+                    sampleRgb(sampleCoord + float2(0.0, r1), res) +
+                    sampleRgb(sampleCoord - float2(0.0, r1), res)
                 ) * 0.25;
                 float3 ring2 = (
-                    content.eval(clamp(sampleCoord + float2(r2, r2 * 0.7), float2(0.0), res)).rgb +
-                    content.eval(clamp(sampleCoord - float2(r2, r2 * 0.7), float2(0.0), res)).rgb +
-                    content.eval(clamp(sampleCoord + float2(-r2 * 0.7, r2), float2(0.0), res)).rgb +
-                    content.eval(clamp(sampleCoord + float2(r2 * 0.7, -r2), float2(0.0), res)).rgb
+                    sampleRgb(sampleCoord + float2(r2, r2 * 0.7), res) +
+                    sampleRgb(sampleCoord - float2(r2, r2 * 0.7), res) +
+                    sampleRgb(sampleCoord + float2(-r2 * 0.7, r2), res) +
+                    sampleRgb(sampleCoord + float2(r2 * 0.7, -r2), res)
                 ) * 0.25;
                 float3 gBlur = ring1 * 0.60 + ring2 * 0.40;
                 float luma = dot(gBlur, float3(0.299, 0.587, 0.114));
@@ -1526,10 +1538,10 @@ object EffectsMotionEngine {
 
             // 13. Sobel Neon Subject Outline Glow
             if (uNeonOutline > 0.005) {
-                float3 cL = content.eval(clamp(sampleCoord - float2(2.0, 0.0), float2(0.0), res)).rgb;
-                float3 cR = content.eval(clamp(sampleCoord + float2(2.0, 0.0), float2(0.0), res)).rgb;
-                float3 cU = content.eval(clamp(sampleCoord - float2(0.0, 2.0), float2(0.0), res)).rgb;
-                float3 cD = content.eval(clamp(sampleCoord + float2(0.0, 2.0), float2(0.0), res)).rgb;
+                float3 cL = sampleRgb(sampleCoord - float2(2.0, 0.0), res);
+                float3 cR = sampleRgb(sampleCoord + float2(2.0, 0.0), res);
+                float3 cU = sampleRgb(sampleCoord - float2(0.0, 2.0), res);
+                float3 cD = sampleRgb(sampleCoord + float2(0.0, 2.0), res);
                 float edge = length(cR - cL) + length(cD - cU);
                 float subjMask = 1.0 - smoothstep(0.45, 1.05, centerDist);
                 float neon = smoothstep(0.22, 0.72, edge) * uNeonOutline * (0.45 + 0.55 * subjMask);
@@ -1598,7 +1610,7 @@ object EffectsMotionEngine {
                 rgb = clamp(rgb + float3(n), 0.0, 1.0);
             }
 
-            return half4(half3(clamp(rgb, 0.0, 1.0)), half(base.a));
+            return half4(half3(clamp(rgb, 0.0, 1.0) * alpha), half(alpha));
         }
     """
 }

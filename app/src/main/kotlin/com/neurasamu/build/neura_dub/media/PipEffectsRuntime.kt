@@ -18,8 +18,18 @@ object PipEffectsRuntime {
      * Computes source media timestamp (ms) for a PiP clip at [globalTimeMs],
      * supporting constant speed (0.1x..4.0x), scoped Speed Curves (speedRamps), and isReversed.
      */
+    /**
+     * Phase 3: Half-open [startTimeMs, startTimeMs + durationMs) active window check so
+     * back-to-back PiPs on the same lane never overlap for 1 frame at the splice boundary.
+     */
+    fun isPipActiveAt(clip: PipClipItem, globalTimeMs: Long): Boolean {
+        val safeDur = clip.durationMs.coerceAtLeast(1L)
+        return globalTimeMs >= clip.startTimeMs && globalTimeMs < (clip.startTimeMs + safeDur)
+    }
+
     fun computePipSourceTimeMs(clip: PipClipItem, globalTimeMs: Long): Long {
-        val elapsedMs = (globalTimeMs - clip.startTimeMs).coerceAtLeast(0L)
+        val maxElapsed = clip.durationMs.coerceAtLeast(0L)
+        val elapsedMs = (globalTimeMs - clip.startTimeMs).coerceIn(0L, maxElapsed)
         val baseSpeed = clip.speed.coerceIn(0.1f, 4.0f)
         val ramps = clip.effectsPlan?.speedRamps.orEmpty()
         val integratedMs = if (ramps.size >= 2 && elapsedMs > 0L) {
