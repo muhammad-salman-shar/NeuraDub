@@ -422,14 +422,14 @@ object MakeEffectsSanitizer {
                 keepPitch = o.boolAny("keep_pitch", "keepPitch", "preserve_pitch") ?: true,
                 hasSmoothSlowMo = o.boolAny("smooth_slow_mo", "smoothSlowMo", "optical_flow") != null,
                 smoothSlowMo = o.boolAny("smooth_slow_mo", "smoothSlowMo", "optical_flow") ?: false,
-                stabilizeLevel = when (normalizeToken(o.strAny("level", "stabilize_level", "strength", "mode") ?: "")) {,
-                style = normalizeToken(o.strAny("style", "mode", "cutout_mode", "cutoutMode") ?: "")
+                stabilizeLevel = when (normalizeToken(o.strAny("level", "stabilize_level", "strength", "mode") ?: "")) {
                     "off", "none", "original", "disable", "disabled" -> "off"
                     "low", "mild", "light", "minimal" -> "low"
                     "standard", "medium", "normal", "balanced" -> "standard"
                     "most_stable", "high", "max", "ultra", "cinematic", "strong" -> "most_stable"
                     else -> if (resolvedOp == "set_clip_stabilize") "standard" else ""
-                }
+                },
+                style = normalizeToken(o.strAny("style", "mode", "cutout_mode", "cutoutMode") ?: "")
             )
         }
 
