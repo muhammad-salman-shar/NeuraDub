@@ -64,7 +64,85 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.tanh
 
+data class PipExportAudioTrim(
+    val trimStartRatio: Float,
+    val trimEndRatio: Float,
+    val effSpeed: Float
+)
+
 object StudioExportEngine {
+
+    /**
+     * Phase 4: Pure-Kotlin 1:1 PiP export audio trim & speed resolver.
+     * Supports 0.1x..4.0x slow-mo/speed, speed-curve integrated span, and exact reversed source windows.
+     */
+    fun computePipExportAudioTrim(clip: PipClipItem): PipExportAudioTrim {
+        val srcDur = clip.sourceDurationMs.coerceAtLeast(500L)
+        val baseSpeed = clip.speed.coerceIn(0.1f, 4.0f)
+        val safeDurMs = clip.durationMs.coerceAtLeast(100L)
+        val ramps = clip.effectsPlan?.speedRamps.orEmpty()
+        val trimSpanMs = if (ramps.size >= 2) {
+            val fwdClip = clip.copy(isReversed = false)
+            val startFwd = PipEffectsRuntime.computePipSourceTimeMs(fwdClip, clip.startTimeMs)
+            val endFwd = PipEffectsRuntime.computePipSourceTimeMs(fwdClip, clip.startTimeMs + safeDurMs)
+            (endFwd - startFwd).coerceAtLeast(100L)
+        } else {
+            (safeDurMs.toDouble() * baseSpeed.toDouble()).toLong().coerceAtLeast(100L)
+        }
+        val effSpeed = if (ramps.size >= 2) {
+            (trimSpanMs.toDouble() / safeDurMs.toDouble()).toFloat().coerceIn(0.1f, 4.0f)
+        } else {
+            baseSpeed
+        }
+        val rawStartMs = clip.trimStartMs.coerceIn(0L, (srcDur - 50L).coerceAtLeast(0L))
+        val rawEndMs = (rawStartMs + trimSpanMs).coerceIn(rawStartMs + 50L, srcDur)
+        return if (clip.isReversed) {
+            val revStartMs = (srcDur - rawEndMs).coerceIn(0L, (srcDur - 50L).coerceAtLeast(0L))
+            val revEndMs = (srcDur - rawStartMs).coerceIn(revStartMs + 50L, srcDur)
+            val rStart = (revStartMs.toFloat() / srcDur.toFloat()).coerceIn(0f, 0.98f)
+            val rEnd = (revEndMs.toFloat() / srcDur.toFloat()).coerceIn(rStart + 0.005f, 1f)
+            PipExportAudioTrim(rStart, rEnd, effSpeed)
+        } else {
+            val rStart = (rawStartMs.toFloat() / srcDur.toFloat()).coerceIn(0f, 0.98f)
+            val rEnd = (rawEndMs.toFloat() / srcDur.toFloat()).coerceIn(rStart + 0.005f, 1f)
+            PipExportAudioTrim(rStart, rEnd, effSpeed)
+        }
+    }
+
+    /**
+     * Phase 4: Shared export overlay cache key using half-open PiP windows, accurate source clock,
+     * and scoped PiP effectsPlan invalidation.
+     */
+    fun buildOverlayCacheSignature(state: EditSnapshot, hasEffectsPlan: Boolean, globalTimeMs: Long): String {
+        if (hasEffectsPlan) return "fx_$globalTimeMs"
+        val sb = StringBuilder(64)
+        for (tc in state.textClips) {
+            val endMs = tc.endMs()
+            if (globalTimeMs >= tc.startMs && globalTimeMs < endMs.coerceAtLeast(tc.startMs + 1L)) {
+                sb.append('T').append(tc.id)
+                val isAnim = (tc.animIn != "none" && globalTimeMs - tc.startMs <= tc.animInDurationMs + 50L) ||
+                    (tc.animOut != "none" && endMs - globalTimeMs <= tc.animOutDurationMs + 50L) ||
+                    tc.keyframeChannels.isNotEmpty()
+                if (isAnim) sb.append('@').append(globalTimeMs)
+            }
+        }
+        for (pc in state.pipClips) {
+            if (PipEffectsRuntime.isPipActiveAt(pc, globalTimeMs)) {
+                val endMs = pc.startTimeMs + pc.durationMs
+                sb.append('P').append(pc.id)
+                if (!pc.isPhoto || !pc.cutoutPath.isNullOrBlank()) {
+                    val srcBucket = PipEffectsRuntime.computePipSourceTimeMs(pc, globalTimeMs) / 33L
+                    sb.append('#').append(srcBucket)
+                }
+                val isAnim = (pc.animationIn != "none" && globalTimeMs - pc.startTimeMs <= 460L) ||
+                    (pc.animationOut != "none" && endMs - globalTimeMs <= 460L) ||
+                    pc.keyframeChannels.isNotEmpty() ||
+                    pc.effectsPlan != null
+                if (isAnim) sb.append('@').append(globalTimeMs)
+            }
+        }
+        return sb.toString()
+    }
 
     // Master Export Audio Format: 48,000 Hz Stereo (2 channels)
     private const val MASTER_SAMPLE_RATE = 48000
@@ -467,22 +545,20 @@ object StudioExportEngine {
             onSubProgress(0.55f + 0.30f * ((idx + 1).toFloat() / max(1, state.audioClips.size)))
         }
 
-        // Mix audio from video PIP clips into final MP4 export (1:1 with preview!)
+        // Mix audio from video PIP clips into final MP4 export (1:1 with preview: 0.1x..4x, reverse, speed curves!)
         for (pClip in state.pipClips) {
             if (pClip.isPhoto || pClip.uriString.isBlank() || pClip.volume <= 0.001f) continue
             val srcDur = pClip.sourceDurationMs.coerceAtLeast(500L)
-            val pipSpeed = pClip.speed.coerceIn(0.25f, 4.0f)
-            val trimStartRatio = (pClip.trimStartMs.toFloat() / srcDur.toFloat()).coerceIn(0f, 0.98f)
-            val trimSpanMs = (pClip.durationMs * pipSpeed).toLong().coerceAtLeast(100L)
-            val trimEndRatio = ((pClip.trimStartMs + trimSpanMs).toFloat() / srcDur.toFloat()).coerceIn(trimStartRatio + 0.005f, 1f)
+            val pipTrim = computePipExportAudioTrim(pClip)
             val syntheticPipVideo = VideoClipItem(
                 id = "pip_audio_${pClip.id}",
                 uriString = pClip.uriString,
                 label = pClip.label,
                 durationMs = srcDur,
-                trimStartRatio = trimStartRatio,
-                trimEndRatio = trimEndRatio,
-                speed = pipSpeed,
+                trimStartRatio = pipTrim.trimStartRatio,
+                trimEndRatio = pipTrim.trimEndRatio,
+                speed = pipTrim.effSpeed,
+                isReversed = pClip.isReversed,
                 volume = pClip.volume.coerceIn(0f, 2f)
             )
             val pipAudio = StudioDspEngine.getOrRenderVideoClipAudio48kStereo(
@@ -1956,36 +2032,8 @@ object StudioExportEngine {
             return map.getOrPut(name) { GLES20.glGetUniformLocation(prog, name) }
         }
 
-        private fun computeOverlaySignature(globalTimeMs: Long): String {
-            if (hasEffectsPlan) return "fx_$globalTimeMs"
-            val sb = StringBuilder(64)
-            for (tc in state.textClips) {
-                val endMs = tc.endMs()
-                if (globalTimeMs in tc.startMs..endMs) {
-                    sb.append('T').append(tc.id)
-                    val isAnim = (tc.animIn != "none" && globalTimeMs - tc.startMs <= tc.animInDurationMs + 50L) ||
-                        (tc.animOut != "none" && endMs - globalTimeMs <= tc.animOutDurationMs + 50L) ||
-                        tc.keyframeChannels.isNotEmpty()
-                    if (isAnim) sb.append('@').append(globalTimeMs)
-                }
-            }
-            for (pc in state.pipClips) {
-                val endMs = pc.startTimeMs + pc.durationMs
-                if (globalTimeMs in pc.startTimeMs..endMs) {
-                    sb.append('P').append(pc.id)
-                    if (!pc.isPhoto || !pc.cutoutPath.isNullOrBlank()) {
-                        val elapsed = (globalTimeMs - pc.startTimeMs).coerceAtLeast(0L)
-                        val srcBucket = (pc.trimStartMs + (elapsed * pc.speed.coerceIn(0.25f, 4f)).toLong()) / 33L
-                        sb.append('#').append(srcBucket)
-                    }
-                    val isAnim = (pc.animationIn != "none" && globalTimeMs - pc.startTimeMs <= 460L) ||
-                        (pc.animationOut != "none" && endMs - globalTimeMs <= 460L) ||
-                        pc.keyframeChannels.isNotEmpty()
-                    if (isAnim) sb.append('@').append(globalTimeMs)
-                }
-            }
-            return sb.toString()
-        }
+        private fun computeOverlaySignature(globalTimeMs: Long): String =
+            buildOverlayCacheSignature(state, hasEffectsPlan, globalTimeMs)
 
         init {
             val flipX = if (state.flipHorizontal) -1f else 1f
@@ -2249,6 +2297,13 @@ object StudioExportEngine {
                     return clamp(fract(p), vec2(0.001), vec2(0.999));
                 }
 
+                vec2 sampleUvClamped(vec2 p) {
+                    if (uMtEnabled > 0.5) {
+                        return foldTileUv(p);
+                    }
+                    return clamp(p, vec2(0.001), vec2(0.999));
+                }
+
                 float hash12(vec2 p) {
                     vec3 p3 = fract(vec3(p.xyx) * 0.1031);
                     p3 += dot(p3, p3.yzx + 33.33);
@@ -2381,7 +2436,7 @@ object StudioExportEngine {
 
                     if (uGhostEcho > 0.005) {
                         vec2 gUv = vec2(0.5, 0.5) + (uv - vec2(0.5, 0.5)) * (1.0 - uGhostEcho * 0.16);
-                        vec3 gRgb = texture2D(sTex, clamp(gUv, vec2(0.0), vec2(1.0))).rgb;
+                        vec3 gRgb = texture2D(sTex, sampleUvClamped(gUv)).rgb;
                         rgb = mix(rgb, max(rgb, gRgb), uGhostEcho * 0.62);
                     }
 
@@ -2407,19 +2462,19 @@ object StudioExportEngine {
                     if (uRadialBlur > 0.005) {
                         vec2 dir = (uv - vec2(0.5, 0.5)) * (uRadialBlur * 0.045);
                         vec3 acc = rgb;
-                        acc += texture2D(sTex, clamp(uv - dir, vec2(0.0), vec2(1.0))).rgb;
-                        acc += texture2D(sTex, clamp(uv - dir * 2.0, vec2(0.0), vec2(1.0))).rgb;
-                        acc += texture2D(sTex, clamp(uv + dir, vec2(0.0), vec2(1.0))).rgb;
+                        acc += texture2D(sTex, sampleUvClamped(uv - dir)).rgb;
+                        acc += texture2D(sTex, sampleUvClamped(uv - dir * 2.0)).rgb;
+                        acc += texture2D(sTex, sampleUvClamped(uv + dir)).rgb;
                         rgb = acc * 0.25;
                     }
 
                     if (uMotionBlur > 0.005) {
                         vec2 mDir = vec2(cos(uMotionBlurAngle), sin(uMotionBlurAngle)) * (uMotionBlur * 0.022);
                         vec3 mAcc = rgb * 0.28;
-                        mAcc += texture2D(sTex, clamp(uv + mDir, vec2(0.001), vec2(0.999))).rgb * 0.20;
-                        mAcc += texture2D(sTex, clamp(uv - mDir, vec2(0.001), vec2(0.999))).rgb * 0.20;
-                        mAcc += texture2D(sTex, clamp(uv + mDir * 2.0, vec2(0.001), vec2(0.999))).rgb * 0.16;
-                        mAcc += texture2D(sTex, clamp(uv - mDir * 2.0, vec2(0.001), vec2(0.999))).rgb * 0.16;
+                        mAcc += texture2D(sTex, sampleUvClamped(uv + mDir)).rgb * 0.20;
+                        mAcc += texture2D(sTex, sampleUvClamped(uv - mDir)).rgb * 0.20;
+                        mAcc += texture2D(sTex, sampleUvClamped(uv + mDir * 2.0)).rgb * 0.16;
+                        mAcc += texture2D(sTex, sampleUvClamped(uv - mDir * 2.0)).rgb * 0.16;
                         rgb = mAcc;
                     }
 
@@ -2433,10 +2488,10 @@ object StudioExportEngine {
                         vec2 r3 = vec2(rel.x * c2 - rel.y * s2, rel.x * s2 + rel.y * c2) + vec2(0.5, 0.5);
                         vec2 r4 = vec2(rel.x * c2 + rel.y * s2, -rel.x * s2 + rel.y * c2) + vec2(0.5, 0.5);
                         rgb = rgb * 0.28
-                            + texture2D(sTex, clamp(r3, vec2(0.001), vec2(0.999))).rgb * 0.20
-                            + texture2D(sTex, clamp(r4, vec2(0.001), vec2(0.999))).rgb * 0.20
-                            + texture2D(sTex, clamp(r1, vec2(0.001), vec2(0.999))).rgb * 0.16
-                            + texture2D(sTex, clamp(r2, vec2(0.001), vec2(0.999))).rgb * 0.16;
+                            + texture2D(sTex, sampleUvClamped(r3)).rgb * 0.20
+                            + texture2D(sTex, sampleUvClamped(r4)).rgb * 0.20
+                            + texture2D(sTex, sampleUvClamped(r1)).rgb * 0.16
+                            + texture2D(sTex, sampleUvClamped(r2)).rgb * 0.16;
                     }
 
                     float centerDist = distance(vQuadUv, vec2(0.5, 0.46)) * 1.4142;
@@ -2873,8 +2928,8 @@ object StudioExportEngine {
                         canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), gp)
                     }
                     "image" -> {
-                        val bgBmp = SubjectCutoutEngine.loadBackgroundBitmap(null, state.canvasBgImageUri)
-                        if (bgBmp != null) {
+                        val bgBmp = SubjectCutoutEngine.loadBackgroundBitmap(context, state.canvasBgImageUri)
+                        if (bgBmp != null && !bgBmp.isRecycled) {
                             val bgScale = maxOf(w.toFloat() / bgBmp.width.coerceAtLeast(1), h.toFloat() / bgBmp.height.coerceAtLeast(1))
                             val dw = bgBmp.width * bgScale
                             val dh = bgBmp.height * bgScale
@@ -2891,8 +2946,8 @@ object StudioExportEngine {
                     activeCleanCutout.cachedCutoutPath,
                     (globalTimeMs - activeCleanCutout.startMs).coerceAtLeast(0L)
                 )
-                if (cutBmp != null) {
-                    val adj = VideoAdjustEngine.resolve(state)
+                if (cutBmp != null && !cutBmp.isRecycled) {
+                    val adj = VideoAdjustEngine.resolveAtTime(state, globalTimeMs)
                     val cutPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
                         if (!adj.isNeutral()) {
                             colorFilter = android.graphics.ColorMatrixColorFilter(VideoAdjustEngine.buildFallbackColorMatrix(adj))
@@ -3249,8 +3304,8 @@ object StudioExportEngine {
                         }
                         bgCvs.drawRect(0f, 0f, bgBmp.width.toFloat(), bgBmp.height.toFloat(), gp)
                     } else {
-                        val imgBmp = SubjectCutoutEngine.loadBackgroundBitmap(null, state.canvasBgImageUri)
-                        if (imgBmp != null) {
+                        val imgBmp = SubjectCutoutEngine.loadBackgroundBitmap(context, state.canvasBgImageUri)
+                        if (imgBmp != null && !imgBmp.isRecycled) {
                             val sc = maxOf(bgBmp.width.toFloat() / imgBmp.width.coerceAtLeast(1), bgBmp.height.toFloat() / imgBmp.height.coerceAtLeast(1))
                             val dw = imgBmp.width * sc
                             val dh = imgBmp.height * sc
@@ -3361,8 +3416,7 @@ object StudioExportEngine {
 
                 // Pass 3: PiP clips in exact Z-order (True GPU Blend shader for non-normal modes, SRC_OVER for normal)
                 for (pc in state.pipClips) {
-                    val endMs = pc.startTimeMs + pc.durationMs
-                    if (globalTimeMs !in pc.startTimeMs..endMs) continue
+                    if (!PipEffectsRuntime.isPipActiveAt(pc, globalTimeMs)) continue
                     cvs.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
                     val drew = PipLayerRenderer.drawSinglePipClip(
                         canvas = cvs,
