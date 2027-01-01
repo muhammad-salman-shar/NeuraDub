@@ -671,9 +671,9 @@ object AiProjectInspector {
                 if (beatsOut.isNotEmpty()) {
                     put("audio_beats", buildJsonObject {
                         put("source", if (state.audioClips.isNotEmpty()) "audio_track" else "video_embedded")
-                        put("beats_ms", buildJsonArray { beatsOut.take(90).forEach { add(JsonPrimitive(it)) } })
+                        put("beats_ms", buildJsonArray { beatsOut.take(240).forEach { add(JsonPrimitive(it)) } })
                         if (strongBeatsMs.isNotEmpty()) {
-                            put("strong_beats_ms", buildJsonArray { strongBeatsMs.take(32).forEach { add(JsonPrimitive(it)) } })
+                            put("strong_beats_ms", buildJsonArray { strongBeatsMs.take(120).forEach { add(JsonPrimitive(it)) } })
                         }
                     })
                 }
@@ -753,6 +753,6 @@ object AiProjectInspector {
         return prettyJson.encodeToString(JsonObject.serializer(), root)
     }
 
-    private fun round2(v: Float): Double = kotlin.math.round(v.toDouble() * 100.0) / 100.0
+    private fun round2(v: Float): Double = kotlin.math.round(v.toDouble() * 10000.0) / 10000.0
     private fun round1(v: Float): Double = kotlin.math.round(v.toDouble() * 10.0) / 10.0
 }

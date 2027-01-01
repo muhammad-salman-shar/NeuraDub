@@ -691,10 +691,28 @@ class StudioViewModel @Inject constructor(
                         elapsedMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
                     )
                 } else {
+                    val scopeLower = scope.lowercase()
+                    val wantsBeats = scopeLower == "all" || scopeLower == "audio" || scopeLower == "beats"
+                    val hasAudioSrc = proj.editState.audioClips.any { !it.isMuted && it.volume > 0.02f } ||
+                        proj.effectiveVideoClips().any { !it.isPhoto }
+                    val effDurForBeats = maxOf(
+                        proj.effectiveVideoClips().sumOf { it.visibleDurationMs() },
+                        proj.editState.audioClips.maxOfOrNull { it.endMs() } ?: 0L,
+                        proj.durationMs,
+                        1000L
+                    )
+                    val freshBeats = if (wantsBeats && hasAudioSrc) {
+                        AudioBeatDetector.detectBeatsMs(appContext, proj, effDurForBeats, threshold = 0.56f, minGapMs = 280L)
+                    } else emptyList()
+                    val freshStrongBeats = if (wantsBeats && hasAudioSrc) {
+                        AudioBeatDetector.detectBeatsMs(appContext, proj, effDurForBeats, threshold = 0.74f, minGapMs = 680L)
+                    } else emptyList()
                     val statusJson = AiProjectInspector.buildStatusJson(
                         project = proj,
                         currentTimeMs = _currentTimeMs.value,
                         scopes = setOf(scope),
+                        detectedBeatsMs = freshBeats,
+                        strongBeatsMs = freshStrongBeats,
                         virtualStorageItems = virtualStorageRepository.items.value
                     )
                     McpToolExecutionResult(
@@ -974,8 +992,22 @@ class StudioViewModel @Inject constructor(
         }
         for (cut in spec.cutoutReveals) {
             val clip = videoClipsNow.getOrNull(cut.clipIndex) ?: videoClipsNow.firstOrNull() ?: continue
-            SubjectCutoutEngine.extractSubjectCutoutToCache(appContext, clip, cut.frameMs, "${current.id}_${cut.id}")
-                ?.let { cutoutPaths[cut.id] = it }
+            val isCleanStatic = cut.revealStyle == "clean_person" || cut.revealStyle == "clean_background"
+            val extracted = if (isCleanStatic) {
+                val mode = if (cut.revealStyle == "clean_background") "background" else "person"
+                SubjectCutoutEngine.extractCleanCutoutChunked(
+                    context = appContext,
+                    clip = clip,
+                    startMs = 0L,
+                    durationMs = cut.durationMs.coerceAtLeast(clip.visibleDurationMs()),
+                    mode = mode,
+                    cacheTag = "${current.id}_clean_${cut.id}_${System.currentTimeMillis()}",
+                    maxDim = if (clip.isPhoto) 1800 else 640
+                )
+            } else {
+                SubjectCutoutEngine.extractSubjectCutoutToCache(appContext, clip, cut.frameMs, "${current.id}_${cut.id}")
+            }
+            extracted?.let { cutoutPaths[cut.id] = it }
         }
 
         val oldSnap = current.editState
@@ -1028,6 +1060,8 @@ class StudioViewModel @Inject constructor(
             nextSnap = nextSnap.copy(videoClips = stabClips)
         }
 
+        nextSnap = applyPendingStaticCutouts(current.id, nextSnap, summary.pendingPipCutouts, summary.pendingClipCutouts)
+
         _undoStack.value = (_undoStack.value + oldSnap).takeLast(40)
         _redoStack.value = emptyList()
 
@@ -1040,8 +1074,9 @@ class StudioViewModel @Inject constructor(
             updatedAt = System.currentTimeMillis()
         )
         _activeProject.value = updatedProject
+        masterAudioEngine.remapVideoClipOffsets(updatedProject)
         scheduleDebouncedDraftSave(updatedProject)
-        scheduleAudioCacheRebuild(updatedProject)
+        scheduleAudioCacheRebuild(updatedProject, debounceMs = 0L)
 
         val warnNote = if (summary.warnings.isNotEmpty()) " (Warnings: ${summary.warnings.take(2).joinToString("; ")})" else ""
         return true to "Applied ${spec.name.ifBlank { "Edit Patch" }} · ${nextSnap.videoClips.size} clips · ${newDur}ms$warnNote"
@@ -1786,6 +1821,8 @@ class StudioViewModel @Inject constructor(
             updatedAt = System.currentTimeMillis()
         )
         _activeProject.value = updated
+        masterAudioEngine.remapVideoClipOffsets(updated)
+        scheduleAudioCacheRebuild(updated, debounceMs = 0L)
         syncProjectMediaWithVirtualStorage(updated)
         _activeClipIndex.value = toIndex.coerceIn(0, reordered.lastIndex)
         userScrubToTimeMs(targetStartMs)
@@ -1812,6 +1849,8 @@ class StudioViewModel @Inject constructor(
             updatedAt = System.currentTimeMillis()
         )
         _activeProject.value = updated
+        masterAudioEngine.remapVideoClipOffsets(updated)
+        scheduleAudioCacheRebuild(updated, debounceMs = 0L)
         syncProjectMediaWithVirtualStorage(updated)
         _activeClipIndex.value = targetIdx
         userScrubToTimeMs(targetStartMs)
@@ -1827,12 +1866,8 @@ class StudioViewModel @Inject constructor(
         val playheadMs = _currentTimeMs.value.coerceIn(0L, videoEndMs)
         val rawDurMs = item.durationMs.coerceAtLeast(500L)
 
-        val trimEndRatio = if (current.mode == ProjectMode.VIDEO && playheadMs + rawDurMs > videoEndMs) {
-            val allowedMs = (videoEndMs - playheadMs).coerceAtLeast(100L)
-            (allowedMs.toFloat() / rawDurMs.toFloat()).coerceIn(0.01f, 1.0f)
-        } else {
-            1.0f
-        }
+        // Phase 2 Fix: Preserve full audio length when attaching to short/new timelines (no silent 2000ms clamp)
+        val trimEndRatio = 1.0f
         val effectiveDurMs = (rawDurMs * trimEndRatio).toLong().coerceAtLeast(100L)
         val usedLanes = current.editState.audioClips.map { it.laneIndex }.distinct()
         val freeLane = findFirstFreeAudioLane(current.editState.audioClips, playheadMs, effectiveDurMs)
@@ -2271,23 +2306,30 @@ class StudioViewModel @Inject constructor(
         if (wasPlaying) {
             _isPlaying.value = false
         }
-        val current = _activeProject.value
-        val totalDur = current?.effectiveTotalDurationMs() ?: Long.MAX_VALUE
-        // Freeze on the exact displayed playhead ms (eliminates 0.03s-0.05s forward jump on Pause!)
-        val exactStoppedMs = _currentTimeMs.value.coerceIn(0L, totalDur)
         audioOnlyClockJob?.cancel()
         audioOnlyClockJob = null
-        masterAudioEngine.pause()
+        val current = _activeProject.value
+        val totalDur = current?.effectiveTotalDurationMs() ?: Long.MAX_VALUE
+        // Phase 1 Fix: Capture the exact audible DAC timestamp at the instant AudioTrack stops
+        val dacStoppedMs = if (wasPlaying && masterAudioEngine.isPlaying()) {
+            masterAudioEngine.pauseAndReturnExactMs()
+        } else {
+            masterAudioEngine.pause()
+            _currentTimeMs.value
+        }
+        val exactStoppedMs = dacStoppedMs.coerceIn(0L, totalDur)
         masterAudioEngine.syncPositionMs(exactStoppedMs)
         _currentTimeMs.value = exactStoppedMs
         if (current != null) {
             val clips = current.effectiveVideoClips()
-            val (clipIdx, targetClip, localMs) = resolveGlobalTimeMsToClip(clips, exactStoppedMs)
-            if (_activeClipIndex.value != clipIdx) {
-                _activeClipIndex.value = clipIdx
-            }
-            if (!targetClip.isPhoto) {
-                playbackController.seekLocalMsCoalesced(localMs, forceImmediate = true)
+            if (clips.isNotEmpty()) {
+                val (clipIdx, targetClip, localMs) = resolveGlobalTimeMsToClip(clips, exactStoppedMs)
+                if (_activeClipIndex.value != clipIdx) {
+                    _activeClipIndex.value = clipIdx
+                }
+                if (!targetClip.isPhoto) {
+                    playbackController.pauseImmediateAndSeekExact(localMs)
+                }
             }
         }
     }
@@ -3716,6 +3758,16 @@ class StudioViewModel @Inject constructor(
         }
 
         val startPlayMs = _currentTimeMs.value.coerceIn(0L, totalDur)
+        val playClips = current.effectiveVideoClips()
+        if (playClips.isNotEmpty()) {
+            val (clipIdx, targetClip, localMs) = resolveGlobalTimeMsToClip(playClips, startPlayMs)
+            if (_activeClipIndex.value != clipIdx) {
+                _activeClipIndex.value = clipIdx
+            }
+            if (!targetClip.isPhoto) {
+                playbackController.seekLocalMsCoalesced(localMs, forceImmediate = true)
+            }
+        }
         masterAudioEngine.syncPositionMs(startPlayMs)
         masterAudioEngine.startFrom(startPlayMs, viewModelScope) {
             onMediaPlaybackCompleted()
@@ -4271,12 +4323,26 @@ class StudioViewModel @Inject constructor(
                 )
                 for (cut in spec.cutoutReveals) {
                     val clip = videoClipsNow.getOrNull(cut.clipIndex) ?: videoClipsNow.first()
-                    val path = SubjectCutoutEngine.extractSubjectCutoutToCache(
-                        context = appContext,
-                        clip = clip,
-                        frameMs = cut.frameMs,
-                        cacheTag = "${current.id}_${cut.id}"
-                    )
+                    val isCleanStatic = cut.revealStyle == "clean_person" || cut.revealStyle == "clean_background"
+                    val path = if (isCleanStatic) {
+                        val mode = if (cut.revealStyle == "clean_background") "background" else "person"
+                        SubjectCutoutEngine.extractCleanCutoutChunked(
+                            context = appContext,
+                            clip = clip,
+                            startMs = 0L,
+                            durationMs = cut.durationMs.coerceAtLeast(clip.visibleDurationMs()),
+                            mode = mode,
+                            cacheTag = "${current.id}_clean_${cut.id}_${System.currentTimeMillis()}",
+                            maxDim = if (clip.isPhoto) 1800 else 640
+                        )
+                    } else {
+                        SubjectCutoutEngine.extractSubjectCutoutToCache(
+                            context = appContext,
+                            clip = clip,
+                            frameMs = cut.frameMs,
+                            cacheTag = "${current.id}_${cut.id}"
+                        )
+                    }
                     if (path != null) cutoutPaths[cut.id] = path
                 }
             }
@@ -4369,7 +4435,12 @@ class StudioViewModel @Inject constructor(
                     if (clip.id in idSet) add(idx)
                 }
             }
-            var finalSnapAfterReverse = summary.updatedSnapshot
+            var finalSnapAfterReverse = applyPendingStaticCutouts(
+                projectId = latestProject.id,
+                snapshot = summary.updatedSnapshot,
+                pendingPipCutouts = summary.pendingPipCutouts,
+                pendingClipCutouts = summary.pendingClipCutouts
+            )
             if (reverseIndices.isNotEmpty() && finalSnapAfterReverse.videoClips.isNotEmpty()) {
                 val mutableClips = finalSnapAfterReverse.videoClips.toMutableList()
                 for (rIdx in reverseIndices) {
@@ -4841,6 +4912,97 @@ class StudioViewModel @Inject constructor(
      * Applies every 10s chunk immediately (10s -> 20s -> 30s -> 100%) while running in viewModelScope
      * and displaying live percentage in the Undo/Redo transport pill.
      */
+    /**
+     * Phase 1 Fix: Executes explicit static AI cutouts for PiPs (`pip_ops.has_cutout: true`)
+     * and main timeline clips (`timeline_ops.op = "enable_cutout"`) without triggering animations.
+     */
+    private suspend fun applyPendingStaticCutouts(
+        projectId: String,
+        snapshot: EditSnapshot,
+        pendingPipCutouts: List<Pair<String, String>>,
+        pendingClipCutouts: List<Pair<Int, String>>
+    ): EditSnapshot {
+        if (pendingPipCutouts.isEmpty() && pendingClipCutouts.isEmpty()) return snapshot
+        var nextSnap = snapshot
+
+        if (pendingPipCutouts.isNotEmpty()) {
+            val updatedPips = nextSnap.pipClips.toMutableList()
+            for ((pipId, mode) in pendingPipCutouts) {
+                val pIdx = updatedPips.indexOfFirst { it.id == pipId }
+                if (pIdx < 0) continue
+                val pip = updatedPips[pIdx]
+                if (pip.uriString.isBlank()) continue
+                val synthClip = VideoClipItem(
+                    id = pip.id,
+                    uriString = pip.uriString,
+                    label = pip.label,
+                    isPhoto = pip.isPhoto,
+                    durationMs = pip.sourceDurationMs.coerceAtLeast(pip.durationMs),
+                    speed = pip.speed
+                )
+                val outPath = SubjectCutoutEngine.extractCleanCutoutChunked(
+                    context = appContext,
+                    clip = synthClip,
+                    startMs = pip.trimStartMs,
+                    durationMs = pip.durationMs.coerceAtLeast(300L),
+                    mode = mode,
+                    cacheTag = "pip_${pip.id}_${System.currentTimeMillis()}",
+                    maxDim = if (pip.isPhoto) 1600 else 640
+                )
+                if (!outPath.isNullOrBlank()) {
+                    updatedPips[pIdx] = pip.copy(cutoutPath = outPath)
+                }
+            }
+            nextSnap = nextSnap.copy(pipClips = updatedPips)
+        }
+
+        if (pendingClipCutouts.isNotEmpty() && nextSnap.videoClips.isNotEmpty()) {
+            val clips = nextSnap.videoClips
+            val basePlan = nextSnap.activeEffectsPlan ?: CompiledEffectsPlan(name = "Cutout")
+            val nextCutouts = basePlan.cutoutReveals.toMutableList()
+            for ((cIdx, mode) in pendingClipCutouts) {
+                if (cIdx !in clips.indices) continue
+                val clip = clips[cIdx]
+                var clipStartMs = 0L
+                for (i in 0 until cIdx) clipStartMs += clips[i].visibleDurationMs()
+                val clipDurMs = clip.visibleDurationMs().coerceAtLeast(300L)
+                val outPath = SubjectCutoutEngine.extractCleanCutoutChunked(
+                    context = appContext,
+                    clip = clip,
+                    startMs = 0L,
+                    durationMs = clipDurMs,
+                    mode = mode,
+                    cacheTag = "${projectId}_static_clip_${cIdx}_${System.currentTimeMillis()}",
+                    maxDim = if (clip.isPhoto) 1800 else 640
+                )
+                if (!outPath.isNullOrBlank()) {
+                    val revealStyle = if (mode == "background") "clean_background" else "clean_person"
+                    val cutId = "static_cutout_clip_$cIdx"
+                    nextCutouts.removeAll {
+                        it.id == cutId || (it.clipIndex == cIdx && (it.revealStyle == "clean_person" || it.revealStyle == "clean_background"))
+                    }
+                    nextCutouts += EffectsCutoutRevealItem(
+                        id = cutId,
+                        startMs = clipStartMs,
+                        durationMs = clipDurMs,
+                        frameMs = 0L,
+                        clipIndex = cIdx,
+                        silhouetteDurationMs = 0L,
+                        revealStyle = revealStyle,
+                        startScale = 1f,
+                        endScale = 1f,
+                        offsetX = 0f,
+                        offsetY = 0f,
+                        cachedCutoutPath = outPath
+                    )
+                }
+            }
+            nextSnap = nextSnap.copy(activeEffectsPlan = basePlan.copy(cutoutReveals = nextCutouts))
+        }
+
+        return nextSnap
+    }
+
     fun startChunkedCutout(clipIndex: Int, mode: String, pipClipId: String? = null) {
         val proj = _activeProject.value ?: return
         cutoutJob?.cancel()

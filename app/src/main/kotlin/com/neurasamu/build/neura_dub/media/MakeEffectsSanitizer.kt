@@ -89,7 +89,7 @@ object MakeEffectsSanitizer {
         "set_crop", "reset_crop",
         "clear_combo_animations", "clear_visual_effects", "clear_overlay_layers", "clear_subject_fx",
         "clear_masks", "reset_mask",
-        "reset_clip_chroma_key", "clear_cutouts",
+        "reset_clip_chroma_key", "enable_cutout", "clear_cutouts",
         "set_background", "reset_background",
         "reset_filter", "clear_adjustment_layers",
         "clear_texts", "clear_speed_ramps", "set_clip_stabilize",
@@ -284,14 +284,33 @@ object MakeEffectsSanitizer {
 
         // 0B. Full-Control Timeline Operations (Zero-Touch Commander)
         val timelineOps = mutableListOf<EffectsTimelineOp>()
-        // Pre-parse reusable AI custom_transitions definitions (Build 14B)
+        // Pre-parse reusable AI custom_transitions definitions (Build 14B + Phase 2 direct placement)
         val definedCustomTransitions = LinkedHashMap<String, CustomClipTransitionSpec>()
-        root.arrAny("custom_transitions", "customTransitions")?.forEach { el ->
-            val o = el as? JsonObject ?: return@forEach
+        val directCustomTransitions = mutableListOf<EffectsTransitionItem>()
+        root.arrAny("custom_transitions", "customTransitions")?.forEachIndexed { cIdx, el ->
+            val o = el as? JsonObject ?: return@forEachIndexed
             val spec = CustomTransitionEngine.parseFromJsonObject(o)
             definedCustomTransitions[spec.id] = spec
             definedCustomTransitions["custom:${spec.id}"] = spec
             definedCustomTransitions[spec.name.trim().lowercase()] = spec
+            val hasDirectTiming = o.timeMsAny("at_ms", "timestamp_ms", "time_ms", "start_ms", "atMs", secKeys = arrayOf("at_sec", "time_sec")) != null ||
+                o.intAny("clip_index", "clipIndex") != null
+            if (hasDirectTiming) {
+                val atMs = (o.timeMsAny("at_ms", "timestamp_ms", "time_ms", "start_ms", "atMs", secKeys = arrayOf("at_sec", "time_sec")) ?: 0L).coerceIn(0L, 3_600_000L)
+                val durMs = (o.timeMsAny("duration_ms", "durationMs", "dur_ms", secKeys = arrayOf("duration_sec")) ?: spec.durationMs).coerceIn(100L, 2000L)
+                val rawInt = o.floatAny("intensity", "strength") ?: spec.intensity
+                val normInt = if (rawInt > 1.5f) (rawInt / 100f).coerceIn(0.1f, 1f) else rawInt.coerceIn(0.1f, 1f)
+                val trId = o.strAny("id")?.take(48)?.ifBlank { null } ?: spec.id.ifBlank { "ctr_$cIdx" }
+                directCustomTransitions += EffectsTransitionItem(
+                    id = trId,
+                    type = "custom:${spec.id}",
+                    atMs = atMs,
+                    durationMs = durMs,
+                    intensity = normInt,
+                    clipIndex = (o.intAny("clip_index", "clipIndex") ?: -1).coerceIn(-1, 64),
+                    customJson = CustomTransitionEngine.encodeSpec(spec)
+                )
+            }
         }
 
         root.arrAny("timeline_ops", "timelineOps", "clip_ops", "clipOps")?.forEach { el ->
@@ -403,7 +422,8 @@ object MakeEffectsSanitizer {
                 keepPitch = o.boolAny("keep_pitch", "keepPitch", "preserve_pitch") ?: true,
                 hasSmoothSlowMo = o.boolAny("smooth_slow_mo", "smoothSlowMo", "optical_flow") != null,
                 smoothSlowMo = o.boolAny("smooth_slow_mo", "smoothSlowMo", "optical_flow") ?: false,
-                stabilizeLevel = when (normalizeToken(o.strAny("level", "stabilize_level", "strength", "mode") ?: "")) {
+                stabilizeLevel = when (normalizeToken(o.strAny("level", "stabilize_level", "strength", "mode") ?: "")) {,
+                style = normalizeToken(o.strAny("style", "mode", "cutout_mode", "cutoutMode") ?: "")
                     "off", "none", "original", "disable", "disabled" -> "off"
                     "low", "mild", "light", "minimal" -> "low"
                     "standard", "medium", "normal", "balanced" -> "standard"
@@ -537,9 +557,11 @@ object MakeEffectsSanitizer {
             if (rawType != origType) warnings += "Auto-mapped animation '$origType' -> '$rawType'."
             val rawPhase = normalizeToken(o.strAny("phase", "mode") ?: "combo")
             val phase = if (rawPhase in setOf("in", "out", "combo", "custom")) rawPhase else "combo"
-            val startMs = (o.timeMsAny("start_ms", "time_ms", "startMs", secKeys = arrayOf("start_sec", "time_sec")) ?: 0L).coerceIn(0L, 3_600_000L)
+            val rawStartOpt = o.timeMsAny("start_ms", "time_ms", "startMs", secKeys = arrayOf("start_sec", "time_sec"))
+            val startMs = (rawStartOpt ?: 0L).coerceIn(0L, 3_600_000L)
             val endOpt = o.timeMsAny("end_ms", "endMs", secKeys = arrayOf("end_sec"))
-            val durMs = (o.timeMsAny("duration_ms", "durationMs", secKeys = arrayOf("duration_sec")) ?: if (endOpt != null) (endOpt - startMs) else 500L)
+            val rawDurOpt = o.timeMsAny("duration_ms", "durationMs", "dur_ms", secKeys = arrayOf("duration_sec"))
+            val durMs = (rawDurOpt ?: if (endOpt != null) (endOpt - startMs) else 500L)
                 .coerceIn(120L, 5000L)
             val rawInt = o.floatAny("intensity", "strength") ?: 65f
             val normInt = if (rawInt <= 1.5f) (rawInt * 100f).coerceIn(5f, 100f) else rawInt.coerceIn(5f, 100f)
@@ -564,6 +586,8 @@ object MakeEffectsSanitizer {
                 phase = phase,
                 startMs = startMs,
                 durationMs = durMs,
+                hasExplicitStartMs = rawStartOpt != null,
+                hasExplicitDurationMs = rawDurOpt != null || endOpt != null,
                 intensity = normInt,
                 clipIndex = (o.intAny("clip_index", "clipIndex") ?: -1).coerceIn(-1, 64),
                 laneIndex = cbLane,
@@ -726,6 +750,17 @@ object MakeEffectsSanitizer {
                 customJson = customSpec?.let { CustomTransitionEngine.encodeSpec(it) } ?: ""
             )
         }
+        // Phase 2 Fix: Materialize standalone custom_transitions entries that carry at_ms/clip_index
+        if (directCustomTransitions.isNotEmpty()) {
+            val existingIds = transitions.map { it.id }.toSet()
+            val existingTypes = transitions.map { it.type }.toSet()
+            val usedInTimelineOps = timelineOps.map { it.transitionType }.toSet()
+            for (dct in directCustomTransitions) {
+                if (dct.id !in existingIds && dct.type !in existingTypes && dct.type !in usedInTimelineOps) {
+                    transitions += dct
+                }
+            }
+        }
 
         // 5. Color Grade & Filters (100% Atomic UI Parity: Preset + Strength + Adjust + 8-Channel HSL + 5-Point Curves + 3D LUT + Reset)
         val colorGrade = parseColorGrade(root)
@@ -844,7 +879,18 @@ object MakeEffectsSanitizer {
                 clipIndex = cIdx,
                 silhouetteDurationMs = silMs,
                 silhouetteColorHex = parseColorHex(o.strAny("silhouette_color")) ?: 0xFF08080A,
-                revealStyle = normalizeToken(o.strAny("reveal_style", "reveal") ?: "stretch_blur"),
+                revealStyle = run {
+                    val isStaticFlag = (o.boolAny("static", "is_static", "static_cutout", "clean") == true) ||
+                        (o.boolAny("animated", "animate") == false)
+                    val rawStyle = normalizeToken(o.strAny("reveal_style", "reveal", "cutout_mode", "mode") ?: "")
+                    when {
+                        rawStyle in setOf("clean_background", "background", "bg_only", "static_background") -> "clean_background"
+                        rawStyle in setOf("clean_person", "static", "clean", "transparent", "person", "subject", "none", "static_person") -> "clean_person"
+                        isStaticFlag -> "clean_person"
+                        rawStyle.isNotEmpty() -> rawStyle
+                        else -> "stretch_blur"
+                    }
+                },
                 startScale = (o.floatAny("start_scale", "scale_from", "scale") ?: 0.92f).coerceIn(0.2f, 3.0f),
                 endScale = (o.floatAny("end_scale", "scale_to") ?: (o.floatAny("start_scale", "scale_from", "scale") ?: 1.28f)).coerceIn(0.2f, 3.5f),
                 offsetX = fromX,
@@ -1014,9 +1060,11 @@ object MakeEffectsSanitizer {
         val adjustmentLayers = autoRoutedAdjustments.toMutableList()
         root.arrAny("adjustment_layers", "adjustmentLayers", "color_layers", "colorLayers")?.forEach { el ->
             val o = el as? JsonObject ?: return@forEach
-            val st = (o.longAny("start_ms", "startMs", "time_ms") ?: 0L).coerceIn(0L, 3_600_000L)
+            val rawAdjStart = o.longAny("start_ms", "startMs", "time_ms")
+            val st = (rawAdjStart ?: 0L).coerceIn(0L, 3_600_000L)
             val endOpt = o.longAny("end_ms", "endMs")
-            val rawAdjDur = o.longAny("duration_ms", "durationMs", "dur_ms") ?: if (endOpt != null) (endOpt - st) else 2_000L
+            val rawAdjDurOpt = o.longAny("duration_ms", "durationMs", "dur_ms")
+            val rawAdjDur = rawAdjDurOpt ?: if (endOpt != null) (endOpt - st) else 2_000L
             val dur = rawAdjDur.coerceIn(16L, 600_000L)
             val selRaw = normalizeToken(o.strAny("selective_color", "selective_color_mode", "selectiveColorMode", "look") ?: "none")
             val selMode = if (selRaw in VALID_SELECTIVE_MODES) selRaw else "none"
@@ -1027,6 +1075,8 @@ object MakeEffectsSanitizer {
                 startMs = st,
                 durationMs = dur,
                 clipIndex = (o.intAny("clip_index", "clipIndex") ?: -1).coerceIn(-1, 64),
+                hasExplicitStartMs = rawAdjStart != null,
+                hasExplicitDurationMs = rawAdjDurOpt != null || endOpt != null,
                 opacity = (o.floatAny("opacity", "strength", "intensity") ?: 1f).coerceIn(0f, 1f),
                 selectiveColorMode = selMode,
                 exposure = (o.floatAny("exposure") ?: 0f).coerceIn(-1f, 1f),
@@ -1047,7 +1097,7 @@ object MakeEffectsSanitizer {
                 shadowColorHex = parseColorHex(o.strAny("shadow_color", "shadowColor", "shadow_tint", "shadows_color")) ?: 0x00000000,
                 highlightColorHex = parseColorHex(o.strAny("highlight_color", "highlightColor", "highlight_tint", "highlights_color")) ?: 0x00000000,
                 splitToneStrength = (o.floatAny("split_tone_strength", "splitToneStrength", "split_tone", "toning_strength") ?: if (o.strAny("shadow_color", "shadowColor", "highlight_color", "highlightColor") != null) 0.75f else 0f).coerceIn(0f, 1f),
-                label = (o.strAny("label", "name", "title") ?: "Adjust").take(28),
+                label = (o.strAny("label", "name", "title") ?: "Adjust").take(96),
                 filterPresetId = normalizeToken(o.strAny("filter_preset", "filterPreset", "preset") ?: "original").ifBlank { "original" },
                 filterStrength = (o.floatAny("filter_strength", "filterStrength") ?: 1f).coerceIn(0f, 1f),
                 hslHue = o.arrAny("hsl_hue", "hslHue")?.let { arr -> List(8) { i -> ((arr.getOrNull(i) as? JsonPrimitive)?.content?.toFloatOrNull() ?: 0f).coerceIn(-1f, 1f) } } ?: List(8) { 0f },
@@ -1910,7 +1960,13 @@ object MakeEffectsSanitizer {
             val pCkShd = (pCkObj?.floatAny("shadow", "shadow_tolerance") ?: o.floatAny("chroma_shadow"))?.let { if (it > 1.5f) (it / 100f).coerceIn(0f, 1f) else it.coerceIn(0f, 1f) }
             val pCkSpl = (pCkObj?.floatAny("spill", "despill") ?: o.floatAny("chroma_spill"))?.let { if (it > 1.5f) (it / 100f).coerceIn(0f, 1f) else it.coerceIn(0f, 1f) }
             val pResetCk = (pCkObj?.boolAny("reset") == true) || (o.boolAny("reset_chroma_key", "reset_chroma") == true)
-            val pClearCutout = o.boolAny("clear_cutout", "remove_cutout", "clearCutout") == true
+            val pCutoutBool = o.boolAny("has_cutout", "enable_cutout", "cutout", "remove_background", "ai_cutout", "static_cutout", "enableCutout", "hasCutout")
+            val pCutoutStr = o.strAny("cutout_mode", "cutoutMode", "cutout_type", "cutout")?.let { normalizeToken(it) }.orEmpty()
+            val pCutoutOffByStr = pCutoutStr in setOf("none", "off", "false", "clear", "disable", "disabled")
+            val pCutoutOnByStr = pCutoutStr in setOf("person", "subject", "clean_person", "static", "clean", "auto", "on", "true", "background", "clean_background", "bg")
+            val pClearCutout = (o.boolAny("clear_cutout", "remove_cutout", "clearCutout") == true) || (pCutoutBool == false) || pCutoutOffByStr
+            val pEnableCutout = !pClearCutout && ((pCutoutBool == true) || pCutoutOnByStr)
+            val pCutoutMode = if (pCutoutStr in setOf("background", "clean_background", "bg")) "background" else "person"
             val pCutoutPath = o.strAny("cutout_path", "cutoutPath")
 
             // PiP Background
@@ -1991,7 +2047,7 @@ object MakeEffectsSanitizer {
                 normPMaskShape != null || pMaskFeather != null || pMaskX != null || pMaskY != null ||
                 pMaskRot != null || pMaskSpace != null || pResetMask || pClearMaskLayers || pMaskLayers.isNotEmpty() ||
                 pCkEn != null || pCkCol != null || pCkStr != null || pCkFth != null || pCkShd != null ||
-                pCkSpl != null || pResetCk || pClearCutout || pCutoutPath != null ||
+                pCkSpl != null || pResetCk || pClearCutout || pEnableCutout || pCutoutPath != null ||
                 pBgCol != null || pClearBg || pFilterPreset != null || pClearAdj || pAdjLayers.isNotEmpty() ||
                 pPosX != null || pPosY != null || pWidthFrac != null || pOpacity != null ||
                 pCornerRad != null || pBorderW != null || pBorderCol != null ||
@@ -2067,6 +2123,8 @@ object MakeEffectsSanitizer {
                     chromaSpill = pCkSpl ?: 0.55f,
                     resetChromaKey = pResetCk,
                     clearCutout = pClearCutout,
+                    enableCutout = pEnableCutout,
+                    cutoutMode = pCutoutMode,
                     hasCutoutPath = pCutoutPath != null,
                     cutoutPath = pCutoutPath,
                     hasBgColor = pBgCol != null,
@@ -2355,6 +2413,7 @@ object MakeEffectsSanitizer {
             raw in setOf("clear_mask", "remove_masks", "delete_all_masks", "remove_mask") -> "clear_masks"
             raw in setOf("mask_reset") -> "reset_mask"
             raw in setOf("reset_chroma_key", "reset_chroma", "clear_chroma_key", "remove_chroma_key") -> "reset_clip_chroma_key"
+            raw in setOf("enable_cutout", "static_cutout", "apply_cutout", "cutout_clip", "remove_background", "remove_bg_cutout", "ai_cutout") -> "enable_cutout"
             raw in setOf("clear_cutout", "remove_cutout", "remove_cutouts", "delete_cutouts") -> "clear_cutouts"
             raw in setOf("set_bg", "add_bg", "set_canvas_bg", "background") -> "set_background"
             raw in setOf("reset_bg", "clear_bg", "clear_background", "remove_bg", "remove_background") -> "reset_background"

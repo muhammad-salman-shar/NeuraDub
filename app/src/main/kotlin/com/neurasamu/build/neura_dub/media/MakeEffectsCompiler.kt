@@ -42,7 +42,9 @@ data class EffectsCompileSummary(
     val appliedCanvasOps: Boolean = false,
     val effectiveTotalDurationMs: Long = 1000L,
     val warnings: List<String> = emptyList(),
-    val pendingReverseClipIds: List<String> = emptyList()
+    val pendingReverseClipIds: List<String> = emptyList(),
+    val pendingPipCutouts: List<Pair<String, String>> = emptyList(),
+    val pendingClipCutouts: List<Pair<Int, String>> = emptyList()
 )
 
 object MakeEffectsCompiler {
@@ -62,6 +64,8 @@ object MakeEffectsCompiler {
         var next = current
         val compilerWarnings = mutableListOf<String>()
         val pendingReverseIds = LinkedHashSet<String>()
+        val pendingPipCutouts = mutableListOf<Pair<String, String>>()
+        val pendingClipCutouts = mutableListOf<Pair<Int, String>>()
 
         // ------------------------------------------------------------------
         // MODULE 0A: Canvas Operations (Aspect Ratio, Background Fill, Fit/Fill/Crop)
@@ -221,7 +225,7 @@ object MakeEffectsCompiler {
                         val hasCustomClipFraming = abs(clip.canvasZoom - 1.0f) > 0.005f ||
                             abs(clip.canvasPanX) > 0.005f || abs(clip.canvasPanY) > 0.005f ||
                             abs(clip.canvasRotationDeg) > 0.05f || clip.flipX || clip.flipY
-                        val protectPerClipFraming = isMergeOrPatch && co.clipIndex < 0 && !co.applyAll && !co.resetFraming && hasCustomClipFraming
+                        val protectPerClipFraming = !spec.resetTimeline && co.clipIndex < 0 && !co.applyAll && !co.resetFraming && hasCustomClipFraming
                         var c = clip
                         if (co.resetFraming) {
                             c = c.copy(
@@ -258,8 +262,12 @@ object MakeEffectsCompiler {
                         if (co.hasPanY) c = c.copy(canvasPanY = co.panY.coerceIn(-1.5f, 1.5f))
                         if (co.hasRotation && co.clipIndex >= 0) c = c.copy(canvasRotationDeg = co.rotationDeg.toFloat())
                         if (co.hasFlipHorizontal) {
-                            // Global flip sets editState.flipHorizontal; clear per-clip flipX so XOR never cancels!
-                            c = c.copy(flipX = if (co.clipIndex >= 0) co.flipHorizontal else false)
+                            // Global flip=true sets editState.flipHorizontal; preserve per-clip flipX when global flip=false unless explicitly targeting clip/reset!
+                            if (co.clipIndex >= 0) {
+                                c = c.copy(flipX = co.flipHorizontal)
+                            } else if (co.flipHorizontal || co.resetFraming || spec.resetTimeline) {
+                                c = c.copy(flipX = false)
+                            }
                         }
                         if (co.hasFlipVertical) c = c.copy(flipY = co.flipVertical)
 
@@ -571,7 +579,8 @@ object MakeEffectsCompiler {
                                 durationMs = op.durationMs.coerceIn(100L, 600_000L),
                                 width = 1080,
                                 height = 1920,
-                                isPhoto = true
+                                isPhoto = true,
+                                canvasFitMode = next.canvasFitMode
                             )
                             val insertIdx = if (op.clipIndex in 0..clips.size) op.clipIndex else clips.size
                             clips.add(insertIdx, blankClip)
@@ -597,6 +606,7 @@ object MakeEffectsCompiler {
                                 width = if (item.width > 0) item.width else 1080,
                                 height = if (item.height > 0) item.height else 1920,
                                 isPhoto = isPhotoItem,
+                                canvasFitMode = next.canvasFitMode,
                                 originSlotNumber = item.originClipNumber
                             )
                             val insertIdx = if (op.clipIndex in 0..clips.size) op.clipIndex else clips.size
@@ -616,7 +626,8 @@ object MakeEffectsCompiler {
                                 durationMs = op.durationMs.coerceIn(100L, 600_000L),
                                 width = clips.firstOrNull()?.width?.coerceAtLeast(1) ?: 1080,
                                 height = clips.firstOrNull()?.height?.coerceAtLeast(1) ?: 1920,
-                                isPhoto = true
+                                isPhoto = true,
+                                canvasFitMode = next.canvasFitMode
                             )
                             val splitRes = splitVideoListAtTime(clips, op.atMs, pendingReverseIds)
                             if (splitRes != null) {
@@ -693,6 +704,15 @@ object MakeEffectsCompiler {
                             )
                         }
                         if (targets.isNotEmpty()) appliedTimelineOps++
+                    }
+                    "enable_cutout" -> {
+                        val cIdx = op.clipIndex.coerceIn(0, (clips.size - 1).coerceAtLeast(0))
+                        val mode = if (op.style.lowercase() in setOf("background", "clean_background", "bg")) "background" else "person"
+                        pendingClipCutouts += (cIdx to mode)
+                        appliedTimelineOps++
+                    }
+                    "clear_cutouts" -> {
+                        appliedTimelineOps++
                     }
                     "set_background" -> {
                         val normMode = when (op.bgMode) {
@@ -1139,7 +1159,7 @@ object MakeEffectsCompiler {
         var addedTexts = 0
         val wantsClearTexts = spec.timelineOps.any { it.op == "clear_texts" }
         val shouldTouchTexts = wantsClearTexts || spec.kineticTexts.isNotEmpty() ||
-            (!isMultiPass && next.textClips.any { it.id.startsWith("ai_txt_") }) ||
+            (!isMultiPass && next.textClips.any { it.isAiGenerated || it.id.startsWith("ai_txt_") }) ||
             delSet.any { d -> next.textClips.any { it.id == d || it.id == "ai_txt_$d" } }
         if (shouldTouchTexts) {
             val mergedTexts = when {
@@ -1147,7 +1167,7 @@ object MakeEffectsCompiler {
                 isMultiPass -> next.textClips.filterNot { tc ->
                     tc.id in delSet || tc.id.removePrefix("ai_txt_") in delSet
                 }.toMutableList()
-                else -> next.textClips.filterNot { it.id.startsWith("ai_txt_") }.toMutableList()
+                else -> next.textClips.filterNot { it.isAiGenerated || it.id.startsWith("ai_txt_") }.toMutableList()
             }
 
             // Resolve timestamps against TRUE post-op safeTotal, then sort chronologically for clean Lane-0 packing
@@ -1165,12 +1185,13 @@ object MakeEffectsCompiler {
             for ((idx, kt, span) in resolvedInputs) {
                 val (resolvedStart, dur) = span
                 val rawId = kt.id.trim()
-                val existingDirect = rawId.isNotBlank() && mergedTexts.any { it.id == rawId }
-                val stableId = if (existingDirect) rawId else "ai_txt_${rawId.ifBlank { "t_$idx" }}"
-                mergedTexts.removeAll { it.id == stableId }
+                // Phase 2 Fix: Preserve user/AI supplied text ID verbatim without mutating with 'ai_txt_' prefix
+                val stableId = rawId.ifBlank { "ai_txt_t_$idx" }
+                mergedTexts.removeAll { it.id == stableId || it.id == "ai_txt_$stableId" }
                 val lane = TextTimelineEngine.findFirstFreeLane(mergedTexts, resolvedStart, dur)
                 mergedTexts += TextClipItem(
                     id = stableId,
+                    isAiGenerated = true,
                     text = kt.text,
                     startMs = resolvedStart,
                     durationMs = dur,
@@ -1331,35 +1352,65 @@ object MakeEffectsCompiler {
             clipRanges += (accMs to vDur)
             accMs += vDur
         }
+        fun bindWindowToClip(
+            cStart: Long,
+            cDur: Long,
+            rawStartMs: Long,
+            rawDurMs: Long,
+            hasExplicitStart: Boolean,
+            hasExplicitDur: Boolean,
+            minDurMs: Long = 16L
+        ): Pair<Long, Long> {
+            val cEnd = cStart + cDur
+            val resolvedStart = if (hasExplicitStart) {
+                val candidate = if (rawStartMs in cStart until cEnd) rawStartMs
+                else if (rawStartMs in 0L until cDur) cStart + rawStartMs
+                else rawStartMs.coerceIn(cStart, (cEnd - minDurMs).coerceAtLeast(cStart))
+                candidate.coerceIn(cStart, (cEnd - minDurMs).coerceAtLeast(cStart))
+            } else {
+                cStart
+            }
+            val avail = (cEnd - resolvedStart).coerceAtLeast(minDurMs)
+            val resolvedDur = if (hasExplicitDur) {
+                rawDurMs.coerceIn(minDurMs, avail)
+            } else {
+                avail
+            }
+            return resolvedStart to resolvedDur
+        }
         val resolvedAdjLayers = spec.adjustmentLayers.map { layer ->
             if (layer.clipIndex in clipRanges.indices) {
                 val (cStart, cDur) = clipRanges[layer.clipIndex]
-                layer.copy(startMs = cStart, durationMs = cDur)
+                val (st, du) = bindWindowToClip(cStart, cDur, layer.startMs, layer.durationMs, layer.hasExplicitStartMs, layer.hasExplicitDurationMs, 16L)
+                layer.copy(startMs = st, durationMs = du)
             } else layer
         }
         val resolvedSubjectLayers = spec.subjectFxLayers.map { layer ->
             if (layer.clipIndex in clipRanges.indices) {
                 val (cStart, cDur) = clipRanges[layer.clipIndex]
-                layer.copy(startMs = cStart, durationMs = cDur)
+                val (st, du) = bindWindowToClip(cStart, cDur, layer.startMs, layer.durationMs, layer.hasExplicitStartMs, layer.hasExplicitDurationMs, 16L)
+                layer.copy(startMs = st, durationMs = du)
             } else layer
         }
         val resolvedOverlayLayers = spec.overlayLayers.map { layer ->
             if (layer.clipIndex in clipRanges.indices) {
                 val (cStart, cDur) = clipRanges[layer.clipIndex]
-                layer.copy(startMs = cStart, durationMs = cDur)
+                val (st, du) = bindWindowToClip(cStart, cDur, layer.startMs, layer.durationMs, layer.hasExplicitStartMs, layer.hasExplicitDurationMs, 16L)
+                layer.copy(startMs = st, durationMs = du)
             } else layer
         }
         val resolvedMaskLayers = spec.maskLayers.map { layer ->
             if (layer.clipIndex in clipRanges.indices) {
                 val (cStart, cDur) = clipRanges[layer.clipIndex]
-                layer.copy(startMs = cStart, durationMs = cDur)
+                val (st, du) = bindWindowToClip(cStart, cDur, layer.startMs, layer.durationMs, layer.hasExplicitStartMs, layer.hasExplicitDurationMs, 16L)
+                layer.copy(startMs = st, durationMs = du)
             } else layer
         }
         val boundCombos = expandedCombos.map { cb ->
             if (cb.clipIndex in clipRanges.indices) {
                 val (cStart, cDur) = clipRanges[cb.clipIndex]
-                val dur = cb.durationMs.coerceIn(120L, cDur.coerceAtLeast(120L))
-                cb.copy(startMs = cStart, durationMs = dur)
+                val (st, du) = bindWindowToClip(cStart, cDur, cb.startMs, cb.durationMs, cb.hasExplicitStartMs, cb.hasExplicitDurationMs || cb.durationMs != 500L, 120L)
+                cb.copy(startMs = st, durationMs = du)
             } else cb
         }
         val boundVisuals = expandedVisuals.map { fx ->
@@ -1579,7 +1630,9 @@ object MakeEffectsCompiler {
             appliedCanvasOps = appliedCanvasOps,
             effectiveTotalDurationMs = computeEffectiveDurationMs(next, safeTotal),
             warnings = compilerWarnings,
-            pendingReverseClipIds = pendingReverseIds.toList()
+            pendingReverseClipIds = pendingReverseIds.toList(),
+            pendingPipCutouts = pendingPipCutouts.distinctBy { it.first },
+            pendingClipCutouts = pendingClipCutouts.distinctBy { it.first }
         )
     }
 
@@ -1955,6 +2008,9 @@ object MakeEffectsCompiler {
                             repl ?: prev.uriString
                         } else prev.uriString
                     )
+                    if (pk.enableCutout && !pk.clearCutout && !pk.hasCutoutPath) {
+                        pendingPipCutouts += (updatedPips[targetIdx].id to pk.cutoutMode)
+                    }
                     if (pk.pipAction.isNotEmpty()) {
                         executePipAction(targetIdx, pk.pipAction, pk.actionAtMs)
                     }

@@ -2176,10 +2176,16 @@ fun EditorScreen(
             var liveStrongBeatsMs by remember(project.id, project.editState.audioClips.size) {
                 mutableStateOf<List<Long>>(emptyList())
             }
-            val totalForBeats = project.effectiveVideoClips().sumOf { it.visibleDurationMs() }
-                .coerceAtLeast(project.durationMs.coerceAtLeast(1000L))
+            val audioMaxEndForBeats = project.editState.audioClips.maxOfOrNull { it.endMs() } ?: 0L
+            val audioSigForBeats = project.editState.audioClips.joinToString(",") { "${it.id}:${it.endMs()}" }
+            val totalForBeats = maxOf(
+                project.effectiveVideoClips().sumOf { it.visibleDurationMs() },
+                audioMaxEndForBeats,
+                project.durationMs,
+                1000L
+            )
             val hasEmbeddedVideoAudio = project.effectiveVideoClips().any { !it.isPhoto }
-            LaunchedEffect(project.id, totalForBeats, project.editState.audioClips.size, hasEmbeddedVideoAudio) {
+            LaunchedEffect(project.id, totalForBeats, audioSigForBeats, hasEmbeddedVideoAudio) {
                 if (project.editState.audioClips.isNotEmpty() || hasEmbeddedVideoAudio) {
                     val bAll = com.neurasamu.build.neura_dub.audio.AudioBeatDetector.detectBeatsMs(
                         context = context,

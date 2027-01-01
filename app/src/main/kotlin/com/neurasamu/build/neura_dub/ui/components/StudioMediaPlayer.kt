@@ -247,6 +247,33 @@ class VideoPlaybackController {
      *   next seek ONLY after onSeekComplete. Idle 85ms timer or finger-up triggers ONE exact frame-snapped SEEK_CLOSEST.
      * - On discrete settle / pause (forceImmediate = true): queues ONE frame-snapped SEEK_CLOSEST (still non-overlapping!).
      */
+    /**
+     * Phase 1 Fix: Synchronously pauses MediaPlayer on the caller thread (no Compose frame delay)
+     * and issues a single exact-frame SEEK_CLOSEST so video & audio freeze on the exact same ms.
+     */
+    fun pauseImmediateAndSeekExact(targetLocalMs: Int) {
+        val mp = activePlayer ?: return
+        if (!prepared) return
+        val safeTarget = targetLocalMs.coerceAtLeast(0)
+        val now = android.os.SystemClock.uptimeMillis()
+
+        settleRunnable?.let { settleHandler.removeCallbacks(it) }
+        settleRunnable = null
+
+        try {
+            if (mp.isPlaying) mp.pause()
+        } catch (_: Exception) {
+        }
+
+        val cmd = synchronized(seekLock) {
+            seekMachine.reset()
+            seekMachine.enqueueExactSettle(safeTarget, activeClipFps, now)
+        }
+        if (cmd != null) {
+            issueSeekInternal(mp, cmd.targetLocalMs, exactFrame = true, nowMs = now)
+        }
+    }
+
     fun seekLocalMsCoalesced(targetLocalMs: Int, forceImmediate: Boolean = false) {
         val mp = activePlayer ?: return
         if (!prepared) return
@@ -660,9 +687,9 @@ fun StudioVideoSurfacePlayer(
                 .coerceIn(latestTrimStartMs, latestTrimEndMs)
             if (isPlaying) {
                 val curPos = try { mp.currentPosition } catch (_: Exception) { -1 }
-                if (abs(curPos - targetLocalMs) > 65) {
+                if (curPos < 0 || abs(curPos - targetLocalMs) > 28) {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        mp.seekTo(targetLocalMs.toLong(), MediaPlayer.SEEK_CLOSEST_SYNC)
+                        mp.seekTo(targetLocalMs.toLong(), MediaPlayer.SEEK_CLOSEST)
                     } else {
                         mp.seekTo(targetLocalMs)
                     }
@@ -686,8 +713,8 @@ fun StudioVideoSurfacePlayer(
                 if (mp.isPlaying) mp.pause()
                 // Exact-frame settle on Pause so Preview Frame === Timeline Playhead!
                 val pausedPos = try { mp.currentPosition } catch (_: Exception) { -1 }
-                if (pausedPos < 0 || abs(pausedPos - targetLocalMs) > 18) {
-                    playbackController.seekLocalMsCoalesced(targetLocalMs, forceImmediate = true)
+                if (pausedPos < 0 || abs(pausedPos - targetLocalMs) > 12) {
+                    playbackController.pauseImmediateAndSeekExact(targetLocalMs)
                 }
             }
         } catch (_: Exception) {

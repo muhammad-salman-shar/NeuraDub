@@ -76,6 +76,8 @@ data class EffectsComboAnim(
     val phase: String = "combo",
     val startMs: Long = 0L,
     val durationMs: Long = 500L,
+    val hasExplicitStartMs: Boolean = false,
+    val hasExplicitDurationMs: Boolean = false,
     val intensity: Float = 0.65f,
     val clipIndex: Int = -1,
     val laneIndex: Int = 0,
@@ -393,6 +395,8 @@ data class EffectsPipKeyframeSpec(
     val chromaSpill: Float = 0.55f,
     val resetChromaKey: Boolean = false,
     val clearCutout: Boolean = false,
+    val enableCutout: Boolean = false,
+    val cutoutMode: String = "person", // "person" | "background"
     val hasCutoutPath: Boolean = false,
     val cutoutPath: String? = null,
     // Tool #8 ADD BG (PiP)
@@ -462,6 +466,8 @@ data class EffectsAdjustmentLayer(
     val startMs: Long = 0L,
     val durationMs: Long = 2_000L,
     val clipIndex: Int = -1,
+    val hasExplicitStartMs: Boolean = false,
+    val hasExplicitDurationMs: Boolean = false,
     val laneIndex: Int = 0,
     val opacity: Float = 1.0f,
     val selectiveColorMode: String = "none",
@@ -504,6 +510,8 @@ data class EffectsSubjectFxLayer(
     val startMs: Long = 0L,
     val durationMs: Long = 2_000L,
     val clipIndex: Int = -1,
+    val hasExplicitStartMs: Boolean = false,
+    val hasExplicitDurationMs: Boolean = false,
     val bgBlur: Float = 0f,
     val darkSpotlight: Float = 0f,
     val neonOutline: Float = 0f,
@@ -519,6 +527,8 @@ data class EffectsOverlayLayer(
     val startMs: Long = 0L,
     val durationMs: Long = 2_000L,
     val clipIndex: Int = -1,
+    val hasExplicitStartMs: Boolean = false,
+    val hasExplicitDurationMs: Boolean = false,
     val opacity: Float = 0.75f,
     val fadeInMs: Long = 180L,
     val fadeOutMs: Long = 220L,
@@ -552,6 +562,8 @@ data class EffectsMaskLayer(
     val startMs: Long = 0L,
     val durationMs: Long = 2_000L,
     val clipIndex: Int = -1,
+    val hasExplicitStartMs: Boolean = false,
+    val hasExplicitDurationMs: Boolean = false,
     val x: Float = 0.5f,
     val y: Float = 0.5f,
     val width: Float = 0.65f,
@@ -653,7 +665,8 @@ data class EffectsTimelineOp(
     val keepPitch: Boolean = true,
     val hasSmoothSlowMo: Boolean = false,
     val smoothSlowMo: Boolean = false,
-    val stabilizeLevel: String = ""
+    val stabilizeLevel: String = "",
+    val style: String = ""
 )
 
 @Serializable

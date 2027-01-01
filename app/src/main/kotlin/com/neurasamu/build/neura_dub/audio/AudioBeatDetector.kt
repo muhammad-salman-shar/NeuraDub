@@ -31,7 +31,7 @@ object AudioBeatDetector {
         val primaryVideo = project.effectiveVideoClips().firstOrNull { !it.isPhoto }
 
         // ~35ms bin resolution across full source, capped safely for speed
-        val targetBins = ((safeTotal / 35L).toInt()).coerceIn(96, 1800)
+        val targetBins = ((safeTotal / 30L).toInt()).coerceIn(96, 3600)
         var peaks: List<Float> = emptyList()
         var offsetStartMs = 0L
         var spanMs = safeTotal
@@ -66,7 +66,7 @@ object AudioBeatDetector {
             }
         }
 
-        val maxBeatsCap = ((safeTotal / safeMinGap).toInt() + 8).coerceIn(32, 240)
+        val maxBeatsCap = ((safeTotal / safeMinGap).toInt() + 8).coerceIn(32, 480)
         val detected = if (peaks.size >= 16) {
             val primary = detectPeaksFromEnvelope(
                 peaks = peaks,
@@ -203,8 +203,8 @@ object AudioBeatDetector {
         val beats = detectBeatsMs(context, project, totalDurationMs, threshold = 0.56f, minGapMs = 280L)
         val heavyDrops = detectBeatsMs(context, project, totalDurationMs, threshold = 0.74f, minGapMs = 680L)
         if (beats.isEmpty()) return ""
-        val beatCsv = beats.take(64).joinToString(", ")
-        val dropCsv = heavyDrops.take(28).joinToString(", ")
+        val beatCsv = beats.take(180).joinToString(", ")
+        val dropCsv = heavyDrops.take(96).joinToString(", ")
         return buildString {
             append("Detected Audio Beats (ms): [")
             append(beatCsv)

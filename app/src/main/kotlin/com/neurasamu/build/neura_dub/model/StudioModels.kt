@@ -258,6 +258,7 @@ data class TextClipItem(
     val customAnimInJson: String = "",
     val customAnimOutJson: String = "",
     val customAnimName: String = "",
+    val isAiGenerated: Boolean = false,
     val keyframeChannels: Map<AnimatableProperty, KeyframeChannel> = emptyMap()
 ) {
     fun endMs(): Long = startMs + durationMs.coerceAtLeast(300L)

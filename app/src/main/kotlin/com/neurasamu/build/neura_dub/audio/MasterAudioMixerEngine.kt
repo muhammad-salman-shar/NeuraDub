@@ -192,6 +192,43 @@ class MasterAudioMixerEngine(private val context: Context) {
         segmentsRef.set(built)
     }
 
+    /**
+     * Phase 1 Fix: Synchronously rebinds every embedded video audio segment's startFrame
+     * to match the new clip sequence immediately on reorder (eliminating stale audio on swapped clips).
+     */
+    fun remapVideoClipOffsets(project: StudioProject) {
+        snapshotRef.set(project.editState)
+        val currentSegments = segmentsRef.get()
+        if (currentSegments.isEmpty()) return
+
+        val newStartsByClipId = HashMap<String, Pair<Long, VideoClipItem>>()
+        var cursorMs = 0L
+        for (vClip in project.effectiveVideoClips()) {
+            if (!vClip.isAudioExtracted) {
+                val startFrame = ((cursorMs / 1000.0) * SAMPLE_RATE).toLong().coerceAtLeast(0L)
+                newStartsByClipId[vClip.id] = startFrame to vClip
+            }
+            cursorMs += vClip.visibleDurationMs()
+        }
+
+        val remapped = currentSegments.mapNotNull { seg ->
+            if (!seg.isVideoOriginal) {
+                seg
+            } else {
+                val entry = newStartsByClipId[seg.clipId] ?: return@mapNotNull null
+                seg.copy(
+                    startFrame = entry.first,
+                    volume = entry.second.volume.coerceIn(0f, 4f),
+                    isMuted = entry.second.isMuted
+                )
+            }
+        }
+        totalProjectFrames = ((project.effectiveTotalDurationMs() / 1000.0) * SAMPLE_RATE)
+            .toLong()
+            .coerceAtLeast(SAMPLE_RATE / 2L)
+        segmentsRef.set(remapped)
+    }
+
     fun startFrom(
         startTimeMs: Long,
         scope: CoroutineScope,
@@ -293,9 +330,18 @@ class MasterAudioMixerEngine(private val context: Context) {
     }
 
     fun pause() {
+        pauseAndReturnExactMs()
+    }
+
+    /**
+     * Phase 1 Fix: Captures the exact hardware DAC audible presentation millisecond BEFORE
+     * flushing AudioTrack, locks startOffsetFrame to that exact ms, and returns it for A/V lock.
+     */
+    fun pauseAndReturnExactMs(): Long {
         val exactMs = currentClockTimeMs()
         stopInternal()
         syncPositionMs(exactMs)
+        return exactMs
     }
 
     fun release() {

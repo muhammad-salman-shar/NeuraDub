@@ -352,16 +352,16 @@ class MakeEffectsUnitTest {
 
         // Timestamps beyond old 2s must NOT be crushed into 1700-2000ms
         val byId = out.textClips.associateBy { it.id }
-        assertEquals(30_000L, byId["ai_txt_c3"]!!.startMs)
-        assertEquals(58_000L, byId["ai_txt_c4"]!!.startMs)
-        assertEquals(0.78f, byId["ai_txt_c1"]!!.maxWidthRatio, 0.001f)
+        assertEquals(30_000L, byId["c3"]!!.startMs)
+        assertEquals(58_000L, byId["c4"]!!.startMs)
+        assertEquals(0.78f, byId["c1"]!!.maxWidthRatio, 0.001f)
 
         // Sequential non-overlapping captions pack horizontally on Lane 0; only true overlap gets Lane 1
-        assertEquals(0, byId["ai_txt_c1"]!!.laneIndex)
-        assertEquals(0, byId["ai_txt_c2"]!!.laneIndex)
-        assertEquals(0, byId["ai_txt_c3"]!!.laneIndex)
-        assertEquals(0, byId["ai_txt_c4"]!!.laneIndex)
-        assertEquals(1, byId["ai_txt_c5_overlap"]!!.laneIndex)
+        assertEquals(0, byId["c1"]!!.laneIndex)
+        assertEquals(0, byId["c2"]!!.laneIndex)
+        assertEquals(0, byId["c3"]!!.laneIndex)
+        assertEquals(0, byId["c4"]!!.laneIndex)
+        assertEquals(1, byId["c5_overlap"]!!.laneIndex)
 
         // SFX beyond 2s preserved & non-overlapping SFX share Lane 0 while overlap gets Lane 1
         val sfxById = out.audioClips.associateBy { it.id }

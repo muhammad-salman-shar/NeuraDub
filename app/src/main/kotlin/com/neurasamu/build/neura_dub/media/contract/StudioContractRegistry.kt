@@ -63,7 +63,7 @@ object StudioContractRegistry {
         "set_crop", "reset_crop",
         "clear_combo_animations", "clear_visual_effects", "clear_overlay_layers", "clear_subject_fx",
         "clear_masks", "reset_mask",
-        "reset_clip_chroma_key", "clear_cutouts",
+        "reset_clip_chroma_key", "enable_cutout", "clear_cutouts",
         "set_background", "reset_background",
         "reset_filter", "clear_adjustment_layers",
         "clear_texts", "clear_speed_ramps", "set_clip_stabilize",
