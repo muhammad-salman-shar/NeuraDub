@@ -1290,7 +1290,7 @@ object MakeEffectsCompiler {
         }
 
         // MODULE 7A-2: AI PIP Ops & Keyframes -> Full 100% Atomic Control onto PIP overlay clips
-        next = applyPipOpsToSnapshot(next, spec, delSet, safeTotal, storageItems, compilerWarnings)
+        next = applyPipOpsToSnapshot(next, spec, delSet, safeTotal, storageItems, compilerWarnings, pendingPipCutouts = pendingPipCutouts)
         // ------------------------------------------------------------------
         // MODULE 7B: Audio FX
         // ------------------------------------------------------------------
@@ -1748,7 +1748,8 @@ object MakeEffectsCompiler {
         delSet: Set<String>,
         safeTotal: Long,
         storageItems: List<VirtualStorageItem>,
-        compilerWarnings: MutableList<String> = mutableListOf()
+        compilerWarnings: MutableList<String> = mutableListOf(),
+        pendingPipCutouts: MutableList<Pair<String, String>> = mutableListOf()
     ): EditSnapshot {
         var next = initial
         val pipTimelineOps = spec.timelineOps.filter { it.op in setOf("split_pip", "copy_pip", "duplicate_pip", "delete_pip") }
