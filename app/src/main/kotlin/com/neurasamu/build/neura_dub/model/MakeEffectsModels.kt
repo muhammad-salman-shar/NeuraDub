@@ -329,6 +329,10 @@ data class EffectsKineticTextSpec(
     val customAnimInJson: String = "",
     val customAnimOutJson: String = "",
     val customAnimName: String = "",
+    val wrapEnabled: Boolean = false,
+    val rotateXDeg: Float = 0f,
+    val rotateYDeg: Float = 0f,
+    val cameraPerspective: Float = 12f,
     val keyframeChannels: Map<AnimatableProperty, KeyframeChannel> = emptyMap()
 )
 

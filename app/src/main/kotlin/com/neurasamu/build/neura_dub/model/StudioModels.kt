@@ -259,6 +259,11 @@ data class TextClipItem(
     val customAnimOutJson: String = "",
     val customAnimName: String = "",
     val isAiGenerated: Boolean = false,
+    // Free-overflow vs Wrap layout + 360-degree 3D Text Camera (Preview + Export + AI!)
+    val wrapEnabled: Boolean = false,
+    val rotateXDeg: Float = 0f,
+    val rotateYDeg: Float = 0f,
+    val cameraPerspective: Float = 12f,
     val keyframeChannels: Map<AnimatableProperty, KeyframeChannel> = emptyMap()
 ) {
     fun endMs(): Long = startMs + durationMs.coerceAtLeast(300L)

@@ -2905,7 +2905,7 @@ private fun StudioStagePreview(
                 )
             }
             if (isCameraToolActive) {
-                val camClip = state.videoClips.firstOrNull()
+                val camClip = state.videoClips.getOrNull(activeClipIndex) ?: state.videoClips.firstOrNull()
                 val camClipRatio = camClip?.nativeAspectRatio() ?: resolvedRatioFloat
                 CameraStageOverlay(
                     panX = camClip?.canvasPanX ?: 0f,
@@ -3897,7 +3897,20 @@ private fun VideoToolDetailPanel(
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         when (tool) {
             VideoTool.CANVAS -> {
-                val targetClip = activeVideoClip ?: state.videoClips.firstOrNull()
+                val liveCanvasMs = currentTimeMsState?.collectAsState()?.value ?: 0L
+                val targetClip = run {
+                    var cMs = 0L
+                    var found: VideoClipItem? = null
+                    for (vc in state.videoClips) {
+                        val eMs = cMs + vc.visibleDurationMs().coerceAtLeast(1L)
+                        if (liveCanvasMs < eMs) {
+                            found = vc
+                            break
+                        }
+                        cMs = eMs
+                    }
+                    found ?: activeVideoClip ?: state.videoClips.firstOrNull()
+                }
                 val targetClipId = targetClip?.id
                 val clipRatio = targetClip?.nativeAspectRatio() ?: (16f / 9f)
                 val canvasRatio = when (state.canvasPresetId) {
@@ -3931,7 +3944,10 @@ private fun VideoToolDetailPanel(
                     clipAspectRatio = clipRatio,
                     canvasAspectRatio = canvasRatio,
                     onSelectPreset = onSelectCanvasPreset,
-                    onSetZoom = onSetCanvasZoom,
+                    onSetZoom = { z ->
+                        val cz = z.coerceIn(0.5f, 3.0f)
+                        updateTargetClipFraming { it.copy(canvasZoom = cz) }
+                    },
                     onAlignStartOrTop = {
                         updateTargetClipFraming { c ->
                             val z = c.canvasZoom.coerceIn(0.5f, 3.0f)
@@ -4019,6 +4035,7 @@ private fun VideoToolDetailPanel(
                         )
                         onUpdateEdit { s -> ContextKeyframeRouter.toggleKeyframeAtPlayhead(s, tNow, ctx) }
                     },
+                    onCancel = onCancelToolDetail,
                     onConfirmDone = onCloseToolDetail
                 )
             }

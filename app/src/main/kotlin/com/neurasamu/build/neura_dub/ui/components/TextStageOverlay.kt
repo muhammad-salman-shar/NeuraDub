@@ -176,7 +176,7 @@ fun TextStageOverlay(
                                             prev.copy(
                                                 posX = rawPosX,
                                                 posY = rawPosY,
-                                                scale = (prev.scale * zoom).coerceIn(0.35f, 3.5f),
+                                                scale = (prev.scale * zoom).coerceIn(0.15f, 14.0f),
                                                 rotationDeg = (prev.rotationDeg + rot) % 360f
                                             )
                                         }
@@ -214,8 +214,9 @@ fun TextStageOverlay(
                 val padPx = with(density) { 10.dp.toPx() }
                 val handleSizeDp = 24.dp
                 val handleSizePx = with(density) { handleSizeDp.toPx() }
-                val boxW = (selBounds.boxWidth + padPx * 2f).coerceAtLeast(with(density) { 56.dp.toPx() })
-                val boxH = (selBounds.boxHeight + padPx * 2f).coerceAtLeast(with(density) { 36.dp.toPx() })
+                // Cap selection frame visually so corner handles stay reachable even on full-screen giant emojis!
+                val boxW = (selBounds.boxWidth + padPx * 2f).coerceIn(with(density) { 56.dp.toPx() }, stageW * 1.15f)
+                val boxH = (selBounds.boxHeight + padPx * 2f).coerceIn(with(density) { 36.dp.toPx() }, stageH * 1.15f)
                 val totalW = boxW + handleSizePx
                 val totalH = boxH + handleSizePx
                 val leftPx = (selBounds.centerX - totalW / 2f).roundToInt()
@@ -344,8 +345,8 @@ fun TextStageOverlay(
                                         curOffsetY += dragAmount.y
                                         val dist = hypot(curOffsetX, curOffsetY).coerceAtLeast(20f)
                                         val angle = atan2(curOffsetY, curOffsetX)
-                                        val scaleFactor = (dist / startDist).coerceIn(0.25f, 4.0f)
-                                        val nextScale = (startScale * scaleFactor).coerceIn(0.4f, 3.0f)
+                                        val scaleFactor = (dist / startDist).coerceIn(0.15f, 8.0f)
+                                        val nextScale = (startScale * scaleFactor).coerceIn(0.15f, 14.0f)
                                         val deltaDeg = ((angle - startAngle) * 180.0 / PI).toFloat()
                                         var nextRot = (startRot + deltaDeg) % 360f
                                         if (abs(nextRot) < 4f) nextRot = 0f

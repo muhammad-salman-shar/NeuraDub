@@ -1196,8 +1196,8 @@ object MakeEffectsCompiler {
                     startMs = resolvedStart,
                     durationMs = dur,
                     laneIndex = lane,
-                    posX = kt.posX.coerceIn(0.08f, 0.92f),
-                    posY = kt.posY.coerceIn(0.08f, 0.92f),
+                    posX = kt.posX.coerceIn(-1.5f, 2.5f),
+                    posY = kt.posY.coerceIn(-1.5f, 2.5f),
                     fontId = kt.fontId,
                     fontSizeSp = kt.fontSizeSp,
                     textColorHex = kt.textColorHex,
@@ -1236,9 +1236,13 @@ object MakeEffectsCompiler {
                     customAnimInJson = kt.customAnimInJson,
                     customAnimOutJson = kt.customAnimOutJson,
                     customAnimName = kt.customAnimName,
-                    scale = kt.scale.coerceIn(0.25f, 4.0f),
+                    scale = kt.scale.coerceIn(0.15f, 14.0f),
                     rotationDeg = kt.rotationDeg,
                     opacity = kt.opacity.coerceIn(0f, 1f),
+                    wrapEnabled = kt.wrapEnabled,
+                    rotateXDeg = kt.rotateXDeg.coerceIn(-360f, 360f),
+                    rotateYDeg = kt.rotateYDeg.coerceIn(-360f, 360f),
+                    cameraPerspective = kt.cameraPerspective.coerceIn(4f, 30f),
                     keyframeChannels = kt.keyframeChannels
                 )
                 addedTexts++

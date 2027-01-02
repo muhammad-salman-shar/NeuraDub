@@ -2694,10 +2694,23 @@ class StudioViewModel @Inject constructor(
         updateEdit { it.copy(videoClips = updatedClips) }
     }
 
+    private fun resolveClipIdAtPlayhead(clips: List<VideoClipItem>, timeMs: Long): String? {
+        if (clips.isEmpty()) return null
+        var cursorMs = 0L
+        for (c in clips) {
+            val endMs = cursorMs + c.visibleDurationMs().coerceAtLeast(1L)
+            if (timeMs < endMs) return c.id
+            cursorMs = endMs
+        }
+        return clips.lastOrNull()?.id
+    }
+
     private fun resolveCanvasTargetClipId(current: StudioProject): String? {
         val clips = current.effectiveVideoClips()
-        return _selectedVideoClipId.value
+        // Always target the clip currently visible under the playhead so editing Clip N never leaks to Clip 0
+        return resolveClipIdAtPlayhead(clips, _currentTimeMs.value)
             ?: clips.getOrNull(_activeClipIndex.value)?.id
+            ?: _selectedVideoClipId.value
             ?: clips.firstOrNull()?.id
     }
 
@@ -3360,22 +3373,35 @@ class StudioViewModel @Inject constructor(
             }
             val latest = _activeProject.value ?: return@launch
             val curClips = latest.effectiveVideoClips().toMutableList()
-            val shotClip = VideoClipItem(
+            var cursorMs = 0L
+            var inserted = false
+            var shotClip = VideoClipItem(
                 id = UUID.randomUUID().toString(),
                 uriString = Uri.fromFile(File(captured.filePath)).toString(),
                 label = "Screenshot",
                 durationMs = 2_000L,
                 width = captured.width,
                 height = captured.height,
-                isPhoto = true
+                isPhoto = true,
+                volume = 0f,
+                isMuted = true,
+                isAudioExtracted = true
             )
-            var cursorMs = 0L
-            var inserted = false
             for (i in curClips.indices) {
                 val c = curClips[i]
                 val vis = c.visibleDurationMs().coerceAtLeast(80L)
                 val endMs = cursorMs + vis
-                if (playheadMs >= cursorMs + 120L && playheadMs <= endMs - 120L) {
+                if (playheadMs >= cursorMs + 40L && playheadMs <= endMs - 40L) {
+                    // Inherit source clip framing so freeze-frame matches playhead pixel-for-pixel
+                    shotClip = shotClip.copy(
+                        canvasZoom = c.canvasZoom,
+                        canvasPanX = c.canvasPanX,
+                        canvasPanY = c.canvasPanY,
+                        canvasFitMode = c.canvasFitMode,
+                        canvasRotationDeg = c.canvasRotationDeg,
+                        flipHorizontal = c.flipHorizontal,
+                        flipVertical = c.flipVertical
+                    )
                     val frac = ((playheadMs - cursorMs).toDouble() / vis.toDouble()).coerceIn(0.001, 0.999)
                     val span = (c.trimEndRatio.toDouble() - c.trimStartRatio.toDouble()).coerceAtLeast(0.0005)
                     val splitR = (c.trimStartRatio.toDouble() + span * frac).toFloat()
@@ -3393,7 +3419,17 @@ class StudioViewModel @Inject constructor(
                     inserted = true
                     break
                 } else if (playheadMs <= endMs) {
-                    curClips.add((i + 1).coerceAtMost(curClips.size), shotClip)
+                    shotClip = shotClip.copy(
+                        canvasZoom = c.canvasZoom,
+                        canvasPanX = c.canvasPanX,
+                        canvasPanY = c.canvasPanY,
+                        canvasFitMode = c.canvasFitMode,
+                        canvasRotationDeg = c.canvasRotationDeg,
+                        flipHorizontal = c.flipHorizontal,
+                        flipVertical = c.flipVertical
+                    )
+                    val insertIdx = if (playheadMs <= cursorMs + 40L) i else (i + 1).coerceAtMost(curClips.size)
+                    curClips.add(insertIdx, shotClip)
                     inserted = true
                     break
                 }

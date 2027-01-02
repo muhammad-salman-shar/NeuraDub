@@ -86,9 +86,11 @@ enum class AnimatableProperty(
     // Transform
     POS_X("Pos X", 0.5f, -2.0f, 3.0f),
     POS_Y("Pos Y", 0.5f, -2.0f, 3.0f),
-    SCALE_X("Scale X", 1.0f, 0.05f, 8.0f),
-    SCALE_Y("Scale Y", 1.0f, 0.05f, 8.0f),
+    SCALE_X("Scale X", 1.0f, 0.05f, 16.0f),
+    SCALE_Y("Scale Y", 1.0f, 0.05f, 16.0f),
     ROTATION("Rotation", 0f, -1440f, 1440f),
+    ROTATE_X("3D Tilt X", 0f, -360f, 360f),
+    ROTATE_Y("3D Yaw Y", 0f, -360f, 360f),
     OPACITY("Opacity", 1.0f, 0f, 1f),
 
     // Masking

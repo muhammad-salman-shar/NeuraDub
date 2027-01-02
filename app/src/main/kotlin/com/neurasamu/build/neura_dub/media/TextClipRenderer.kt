@@ -3,7 +3,9 @@ package com.neurasamu.build.neura_dub.media
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Camera
 import android.graphics.Canvas
+import android.graphics.Matrix
 import android.graphics.Color
 import android.graphics.BlurMaskFilter
 import android.graphics.LinearGradient
@@ -91,7 +93,7 @@ object TextClipRenderer {
         alphaScale: Float,
         isStroke: Boolean
     ): TextPaint {
-        val basePx = (stageMinDim * (clip.fontSizeSp.coerceIn(12f, 64f) / 360f)) * clip.scale.coerceIn(0.35f, 3.2f)
+        val basePx = (stageMinDim * (clip.fontSizeSp.coerceIn(12f, 160f) / 360f)) * clip.scale.coerceIn(0.15f, 14.0f)
         val totalAlpha = (clip.opacity.coerceIn(0.05f, 1f) * alphaScale.coerceIn(0f, 1f))
         return TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             textSize = basePx.coerceAtLeast(10f)
@@ -108,7 +110,7 @@ object TextClipRenderer {
                 style = Paint.Style.STROKE
                 strokeJoin = Paint.Join.ROUND
                 strokeCap = Paint.Cap.ROUND
-                strokeWidth = (stageMinDim * (clip.borderWidthDp.coerceIn(0f, 12f) / 180f)) * clip.scale.coerceIn(0.4f, 2.5f)
+                strokeWidth = (stageMinDim * (clip.borderWidthDp.coerceIn(0f, 12f) / 180f)) * clip.scale.coerceIn(0.2f, 10.0f)
                 color = applyAlphaToArgb(clip.borderColorHex.toInt(), totalAlpha)
             } else {
                 style = Paint.Style.FILL
@@ -159,7 +161,7 @@ object TextClipRenderer {
      */
     fun computeStrokePx(clip: TextClipItem, stageMinDim: Float): Float {
         if (clip.borderWidthDp <= 0.1f) return 0f
-        return (stageMinDim * (clip.borderWidthDp.coerceIn(0f, 12f) / 180f)) * clip.scale.coerceIn(0.4f, 2.5f)
+        return (stageMinDim * (clip.borderWidthDp.coerceIn(0f, 12f) / 180f)) * clip.scale.coerceIn(0.2f, 10.0f)
     }
 
     fun computeSlantOverhangPx(clip: TextClipItem, textSizePx: Float): Float {
@@ -176,8 +178,8 @@ object TextClipRenderer {
         val safeW = stageWidth.coerceAtLeast(100f)
         val safeH = stageHeight.coerceAtLeast(100f)
         val minDim = minOf(safeW, safeH)
-        val textSizePx = ((minDim * (clip.fontSizeSp.coerceIn(12f, 64f) / 360f)) * clip.scale.coerceIn(0.35f, 3.2f)).coerceAtLeast(10f)
-        val maxTextW = (safeW * clip.maxWidthRatio.coerceIn(0.30f, 0.95f)).coerceAtLeast(64f)
+        val textSizePx = ((minDim * (clip.fontSizeSp.coerceIn(12f, 160f) / 360f)) * clip.scale.coerceIn(0.15f, 14.0f)).coerceAtLeast(10f)
+        val maxTextW = if (clip.wrapEnabled) (safeW * clip.maxWidthRatio.coerceIn(0.25f, 0.95f)).coerceAtLeast(64f) else 100_000f
         val rawText = (if (clip.isAllCaps) clip.text.uppercase() else clip.text).ifEmpty { "Text" }
 
         val glyphAdvanceFactor = when (clip.fontId.lowercase()) {
@@ -263,8 +265,14 @@ object TextClipRenderer {
         }
 
         val minDim = minOf(stageWidth, stageHeight).coerceAtLeast(100f)
-        val maxTextW = (stageWidth * clip.maxWidthRatio.coerceIn(0.30f, 0.95f)).roundToInt().coerceAtLeast(64)
         val fillPaint = buildTextPaint(clip, minDim, eval.alpha, isStroke = false)
+        // Free-overflow by default: NEVER break words mid-word when scaling giant text/emojis across canvas walls!
+        val maxTextW = if (clip.wrapEnabled) {
+            (stageWidth * clip.maxWidthRatio.coerceIn(0.25f, 0.95f)).roundToInt().coerceAtLeast(64)
+        } else {
+            val widestLine = fullText.split('\n').maxOfOrNull { line -> fillPaint.measureText(line) } ?: 64f
+            (ceil(widestLine.toDouble()).toInt() + 24).coerceAtLeast(64)
+        }
         val fullLayout = makeLayout(fullText, fillPaint, maxTextW, clip.alignment, clip.lineHeightMult)
 
         var maxLineW = 0f
@@ -290,7 +298,21 @@ object TextClipRenderer {
 
         canvas.save()
         canvas.translate(cx, cy)
-        canvas.rotate(clip.rotationDeg + eval.rotationDeltaDeg)
+        val totalRotZ = clip.rotationDeg + eval.rotationDeltaDeg
+        val rotX = clip.rotateXDeg.coerceIn(-360f, 360f)
+        val rotY = clip.rotateYDeg.coerceIn(-360f, 360f)
+        if (kotlin.math.abs(rotX) > 0.05f || kotlin.math.abs(rotY) > 0.05f) {
+            val cam = Camera()
+            cam.setLocation(0f, 0f, -clip.cameraPerspective.coerceIn(4f, 30f))
+            cam.rotateX(rotX)
+            cam.rotateY(rotY)
+            cam.rotateZ(-totalRotZ)
+            val mat = Matrix()
+            cam.getMatrix(mat)
+            canvas.concat(mat)
+        } else {
+            canvas.rotate(totalRotZ)
+        }
         canvas.scale(eval.scale, eval.scale)
 
         // 1. Optional Label Background Pill / Box

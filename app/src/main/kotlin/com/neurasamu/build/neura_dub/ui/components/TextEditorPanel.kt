@@ -316,6 +316,7 @@ fun TextStyleEditorSheet(
                 }
                 EditorIconTab(StudioIcons.FormatLines, "Format", activeTab == 3) { activeTab = 3 }
                 EditorIconTab(StudioIcons.AnimMotion, "Animation", activeTab == 4) { activeTab = 4 }
+                EditorIconTab(StudioIcons.CameraLens, "3D Cam", activeTab == 5) { activeTab = 5 }
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
@@ -633,19 +634,146 @@ fun TextStyleEditorSheet(
                             FormatTogglePill("AA", clip.isAllCaps) { onUpdateClip { it.copy(isAllCaps = !it.isAllCaps) } }
                         }
                     }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Layout", color = Color(0xFFB5B5C5), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        listOf("Free (Overflow)" to false, "Wrap Box" to true).forEach { (lbl, isWrap) ->
+                            val sel = clip.wrapEnabled == isWrap
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(if (sel) StudioCyan else Color(0xFF262632))
+                                    .clickable { onUpdateClip { it.copy(wrapEnabled = isWrap) } }
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = lbl,
+                                    color = if (sel) StudioBg else Color(0xFFD0D0DC),
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
                     CompactValueSlider(
                         label = "Size",
-                        value = clip.fontSizeSp.coerceIn(14f, 54f),
-                        range = 14f..54f,
+                        value = clip.fontSizeSp.coerceIn(14f, 140f),
+                        range = 14f..140f,
                         display = "${clip.fontSizeSp.roundToInt()}",
                         onChange = { v -> onUpdateClip { it.copy(fontSizeSp = v) } }
                     )
+                    if (clip.wrapEnabled) {
+                        CompactValueSlider(
+                            label = "Box W",
+                            value = (clip.maxWidthRatio * 100f).coerceIn(25f, 95f),
+                            range = 25f..95f,
+                            display = "${(clip.maxWidthRatio * 100f).roundToInt()}%",
+                            onChange = { v -> onUpdateClip { it.copy(maxWidthRatio = (v / 100f).coerceIn(0.25f, 0.95f)) } }
+                        )
+                    }
                     CompactValueSlider(
                         label = "Space",
                         value = clip.letterSpacing.coerceIn(0f, 8f),
                         range = 0f..8f,
                         display = String.format(Locale.US, "%.1f", clip.letterSpacing),
                         onChange = { v -> onUpdateClip { it.copy(letterSpacing = v) } }
+                    )
+                }
+            }
+
+            // TAB 5: 360° 3D Text Camera (Position X/Y, Giant Zoom, Rotation Z, 3D Pitch/Yaw, Depth)
+            5 -> {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 210.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "360° 3D Text Camera",
+                            color = StudioCyan,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(Color(0xFF262632))
+                                .clickable {
+                                    onUpdateClip {
+                                        it.copy(
+                                            posX = 0.5f,
+                                            posY = 0.5f,
+                                            scale = 1.0f,
+                                            rotationDeg = 0f,
+                                            rotateXDeg = 0f,
+                                            rotateYDeg = 0f,
+                                            cameraPerspective = 12f
+                                        )
+                                    }
+                                }
+                                .padding(horizontal = 9.dp, vertical = 4.dp)
+                        ) {
+                            Text("Reset 3D", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    CompactValueSlider(
+                        label = "Pos X",
+                        value = clip.posX.coerceIn(-1.0f, 2.0f),
+                        range = -1.0f..2.0f,
+                        display = "${((clip.posX - 0.5f) * 200f).roundToInt()}%",
+                        onChange = { v -> onUpdateClip { it.copy(posX = v) } }
+                    )
+                    CompactValueSlider(
+                        label = "Pos Y",
+                        value = clip.posY.coerceIn(-1.0f, 2.0f),
+                        range = -1.0f..2.0f,
+                        display = "${((clip.posY - 0.5f) * 200f).roundToInt()}%",
+                        onChange = { v -> onUpdateClip { it.copy(posY = v) } }
+                    )
+                    CompactValueSlider(
+                        label = "Zoom",
+                        value = clip.scale.coerceIn(0.2f, 12.0f),
+                        range = 0.2f..12.0f,
+                        display = "${(clip.scale * 100f).roundToInt()}%",
+                        onChange = { v -> onUpdateClip { it.copy(scale = v) } }
+                    )
+                    CompactValueSlider(
+                        label = "Rot Z",
+                        value = clip.rotationDeg.coerceIn(-360f, 360f),
+                        range = -360f..360f,
+                        display = "${clip.rotationDeg.roundToInt()}°",
+                        onChange = { v -> onUpdateClip { it.copy(rotationDeg = v) } }
+                    )
+                    CompactValueSlider(
+                        label = "3D X",
+                        value = clip.rotateXDeg.coerceIn(-180f, 180f),
+                        range = -180f..180f,
+                        display = "${clip.rotateXDeg.roundToInt()}°",
+                        onChange = { v -> onUpdateClip { it.copy(rotateXDeg = v) } }
+                    )
+                    CompactValueSlider(
+                        label = "3D Y",
+                        value = clip.rotateYDeg.coerceIn(-180f, 180f),
+                        range = -180f..180f,
+                        display = "${clip.rotateYDeg.roundToInt()}°",
+                        onChange = { v -> onUpdateClip { it.copy(rotateYDeg = v) } }
+                    )
+                    CompactValueSlider(
+                        label = "Depth",
+                        value = clip.cameraPerspective.coerceIn(4f, 26f),
+                        range = 4f..26f,
+                        display = "${clip.cameraPerspective.roundToInt()}",
+                        onChange = { v -> onUpdateClip { it.copy(cameraPerspective = v) } }
                     )
                 }
             }

@@ -109,6 +109,7 @@ fun CanvasToolPanel(
     keyframeCount: Int = 0,
     onToggleCameraKeyframe: () -> Unit = {},
     onOpenKeyframeStudio: () -> Unit = {},
+    onCancel: () -> Unit = {},
     onConfirmDone: () -> Unit
 ) {
     val isVerticalSlack = clipAspectRatio > canvasAspectRatio + 0.015f
@@ -130,20 +131,40 @@ fun CanvasToolPanel(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable {
-                        appliedAllFlash = true
-                        onApplyAllClips()
-                    }
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
-                contentAlignment = Alignment.Center
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                DoubleCheckIcon(
-                    tint = if (appliedAllFlash) Color(0xFF4ADE80) else Color.White,
-                    modifier = Modifier.size(22.dp)
-                )
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xFF23232A))
+                        .clickable(onClick = onCancel),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "✕",
+                        color = Color(0xFFD0D0DC),
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable {
+                            appliedAllFlash = true
+                            onApplyAllClips()
+                        }
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    DoubleCheckIcon(
+                        tint = if (appliedAllFlash) Color(0xFF4ADE80) else Color.White,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
             }
 
             Column(horizontalAlignment = Alignment.CenterHorizontally) {

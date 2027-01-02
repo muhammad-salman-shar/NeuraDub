@@ -484,6 +484,46 @@ object StudioExportEngine {
      * - Linearly resamples any source sample rate (44.1k, 48k, 22.05k) to 48kHz stereo
      * - Applies non-destructive clip trims, per-clip gains, smart auto-ducking & tanh limiter
      */
+    data class ExportVideoAudioPlacement(
+        val clipIndex: Int,
+        val clipId: String,
+        val startMs: Long,
+        val durationMs: Long,
+        val startFrame: Int,
+        val durationFrames: Int,
+        val hasBuiltInAudio: Boolean
+    )
+
+    /**
+     * Pure-Kotlin timeline audio placement solver for video/photo/screenshot clips.
+     * Guarantees silent gaps for Screenshot/Photo clips while keeping Part 1 and Part 2 audio locked to their exact timestamps.
+     */
+    fun computeExportVideoAudioPlacements(
+        clips: List<VideoClipItem>,
+        sampleRate: Int = MASTER_SAMPLE_RATE
+    ): List<ExportVideoAudioPlacement> {
+        val out = ArrayList<ExportVideoAudioPlacement>(clips.size)
+        var cursorMs = 0L
+        for (i in clips.indices) {
+            val c = clips[i]
+            val visMs = c.visibleDurationMs().coerceAtLeast(1L)
+            val startFrame = ((cursorMs / 1000.0) * sampleRate).toInt().coerceAtLeast(0)
+            val durFrames = ((visMs / 1000.0) * sampleRate).toInt().coerceAtLeast(1)
+            val hasAudio = !c.isPhoto && !c.isAudioExtracted && !c.isMuted && c.volume > 0.001f
+            out += ExportVideoAudioPlacement(
+                clipIndex = i,
+                clipId = c.id,
+                startMs = cursorMs,
+                durationMs = visMs,
+                startFrame = startFrame,
+                durationFrames = durFrames,
+                hasBuiltInAudio = hasAudio
+            )
+            cursorMs += visMs
+        }
+        return out
+    }
+
     private suspend fun buildMixedStereo48kPcm(
         context: Context,
         project: StudioProject,
@@ -493,40 +533,47 @@ object StudioExportEngine {
         val totalDurationSec = (project.effectiveTotalDurationMs() / 1000f).coerceIn(0.5f, 3600f)
         val targetFrames = (totalDurationSec * MASTER_SAMPLE_RATE).toInt().coerceAtLeast(MASTER_SAMPLE_RATE / 2)
 
-        // 1. Original video clips rendered through the EXACT SAME StudioDspEngine.buildClipGraph() & Cache as Preview
-        val baseSegments = mutableListOf<FloatArray>()
+        // 1. Original video clips placed at exact timeline cursorMs (1:1 with MasterAudioMixerEngine!).
+        // Photo & Screenshot clips occupy silent gap frames so Part 2 audio NEVER shifts onto Screenshot frames!
         val videoClips = project.effectiveVideoClips()
-        videoClips.forEachIndexed { idx, clip ->
-            if (!clip.isAudioExtracted) {
+        val activeRamps = state.activeEffectsPlan?.speedRamps.orEmpty()
+        val placements = computeExportVideoAudioPlacements(videoClips, MASTER_SAMPLE_RATE)
+        val totalTimelineVideoFrames = placements.maxOfOrNull { it.startFrame + it.durationFrames } ?: targetFrames
+        val baseStereoFloat = FloatArray(max(targetFrames, totalTimelineVideoFrames) * MASTER_CHANNELS)
+        var hasAnyBaseAudio = false
+
+        placements.forEachIndexed { idx, pl ->
+            val clip = videoClips[pl.clipIndex]
+            if (pl.hasBuiltInAudio) {
                 val segStereoFloat = StudioDspEngine.getOrRenderVideoClipAudio48kStereo(
                     context = context,
                     clip = clip,
-                    globalSpeed = state.playbackSpeed
+                    globalSpeed = state.playbackSpeed,
+                    speedRamps = activeRamps,
+                    clipStartGlobalMs = pl.startMs
                 )
                 if (segStereoFloat != null && segStereoFloat.isNotEmpty()) {
                     val clipGain = if (clip.isMuted) 0f else clip.volume.coerceIn(0f, 4f)
-                    val scaled = FloatArray(segStereoFloat.size) { i -> segStereoFloat[i] * clipGain }
-                    baseSegments.add(scaled)
+                    val segFrames = segStereoFloat.size / MASTER_CHANNELS
+                    val copyFrames = min(segFrames, pl.durationFrames)
+                    for (f in 0 until copyFrames) {
+                        val dstBase = (pl.startFrame + f) * MASTER_CHANNELS
+                        val srcBase = f * MASTER_CHANNELS
+                        if (dstBase + 1 < baseStereoFloat.size) {
+                            baseStereoFloat[dstBase] += segStereoFloat[srcBase] * clipGain
+                            baseStereoFloat[dstBase + 1] += segStereoFloat[srcBase + 1] * clipGain
+                        }
+                    }
+                    hasAnyBaseAudio = true
                 }
             }
-            onSubProgress(0.50f * ((idx + 1).toFloat() / max(1, videoClips.size)))
+            onSubProgress(0.50f * ((idx + 1).toFloat() / max(1, placements.size)))
         }
-
-        val baseStereoFloat: FloatArray? = if (baseSegments.isNotEmpty()) {
-            val combined = FloatArray(baseSegments.sumOf { it.size })
-            var cursor = 0
-            for (seg in baseSegments) {
-                System.arraycopy(seg, 0, combined, cursor, seg.size)
-                cursor += seg.size
-            }
-            combined
-        } else {
-            null
-        }
+        val finalBaseStereoFloat: FloatArray? = if (hasAnyBaseAudio) baseStereoFloat else null
         onSubProgress(0.55f)
 
         // 2. All Music & Recorded Dub clips rendered through the EXACT SAME StudioDspEngine.buildClipGraph() & Cache
-        var maxEndFrame = max(targetFrames, (baseStereoFloat?.size ?: 0) / MASTER_CHANNELS)
+        var maxEndFrame = max(targetFrames, (finalBaseStereoFloat?.size ?: 0) / MASTER_CHANNELS)
         val renderedClips = mutableListOf<Triple<Int, Float, FloatArray>>()
 
         state.audioClips.forEachIndexed { idx, ac ->
@@ -614,8 +661,8 @@ object StudioExportEngine {
             val dynamicDuck = speechActivity * duckStrength * 0.85f
             val bgGain = ((1f - baseSuppression) * (1f - dynamicDuck)).coerceIn(0.04f, 1f)
 
-            val bgL = if (baseStereoFloat != null && idxL < baseStereoFloat.size) baseStereoFloat[idxL] * bgGain else 0f
-            val bgR = if (baseStereoFloat != null && idxR < baseStereoFloat.size) baseStereoFloat[idxR] * bgGain else 0f
+            val bgL = if (finalBaseStereoFloat != null && idxL < finalBaseStereoFloat.size) finalBaseStereoFloat[idxL] * bgGain else 0f
+            val bgR = if (finalBaseStereoFloat != null && idxR < finalBaseStereoFloat.size) finalBaseStereoFloat[idxR] * bgGain else 0f
 
             var mixL = bgL + vL
             var mixR = bgR + vR
@@ -3045,10 +3092,10 @@ object StudioExportEngine {
             val cy = if (hasCrop) ((state.cropTop + state.cropBottom) * 0.5f) - 0.5f else 0f
             val effVidRatio = (safeVidRatio * (cw / ch)).coerceIn(0.1f, 4.0f)
 
-            val clipFitMode = clip?.canvasFitMode ?: state.canvasFitMode
-            val clipZoom = clip?.canvasZoom ?: state.canvasZoom
-            val clipPanX = clip?.canvasPanX ?: state.canvasPanX
-            val clipPanY = clip?.canvasPanY ?: state.canvasPanY
+            val clipFitMode = clip?.canvasFitMode ?: "fit"
+            val clipZoom = clip?.canvasZoom ?: 1.0f
+            val clipPanX = clip?.canvasPanX ?: 0f
+            val clipPanY = clip?.canvasPanY ?: 0f
             val clipRotDeg = clip?.canvasRotationDeg ?: 0f
 
             val isFitMode = clipFitMode == "fit"
