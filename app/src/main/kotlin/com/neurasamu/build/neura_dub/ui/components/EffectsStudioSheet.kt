@@ -107,6 +107,7 @@ private val FX_BLEND_MODES = listOf("screen", "add", "overlay", "soft_light", "m
 
 private const val EFFECT_AI_PROMPT = """You are creating a custom visual effect JSON for the SaMuDub Android Video Engine (schema_version 4).
 Return ONLY valid JSON. ALL visual_effects, overlay_layers, and subject_fx_layers in your JSON are automatically packed into ONE single movable compound effect clip!
+- 120FPS CAPCUT / ALIGHT MOTION PRO MANDATE: NEVER output basic or low-quality effects! Craft layered, ultra-smooth 120fps studio FX with custom curves, micro-bloom/glow, motion blur, mirror-tile safety, and rich SDF Body FX parameters (color, secondary_color, thickness, turbulence, clone_count, spread, glow_radius).
 - For full-video Scene FX use: bloom, shake, rotational_shake, rgb_split, glitch, crt_bars, flash, strobe, invert_flash, ghost_echo, motion_blur, radial_blur, defocus, vhs, toon_shade, ripple, embers, dust, rain, snow, halftone, starfield, red_light_leak.
 - For character-tracking Body / Subject FX (20fps offline SDF segmentation) use: subject_fire_aura, subject_neon_outline, subject_aura_glow, subject_clone_echo, subject_electric_rim, subject_bling_sparkle, subject_doodle_sketch, subject_cyber_plasma, subject_spotlight_pop, subject_holo_scan.
 - Full parametric Body FX controls (optional): "color" (primary hex), "secondary_color" (core/2nd clone hex), "intensity" (0..100), "speed" (0.25..4.0), "thickness" (0.3..2.8), "turbulence" (0..2.8), "clone_count" (1..6), "spread" (0.25..2.8), "glow_radius" (0..2.8), "angle_deg" (-180..180).

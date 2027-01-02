@@ -251,6 +251,7 @@ object CustomTransitionEngine {
 
     fun buildAiPromptTemplate(): String = """
 Create a custom NeuraDub Clip Transition JSON matching my transition idea below.
+- 120FPS CAPCUT / ALIGHT MOTION TRANSITION MANDATE: NEVER output stiff linear cuts or low-quality transitions! Craft fluid 120fps velocity-curved transitions with sculpted `cubic_bezier` easing (e.g. `[0.12, 0.96, 0.18, 1.0]`), directional `motion_blur`/`radial_blur`, subtle `rgb_split`/`bloom`/`light_leak`, and multi-axis zoom/pan/3D-tilt inertia.
 Rules:
 - Output ONLY one raw JSON object (no markdown fences or extra text).
 - Set "name" to a short, fitting title (2-4 words, max 28 chars) that matches the exact transition you design (NEVER copy a placeholder name).

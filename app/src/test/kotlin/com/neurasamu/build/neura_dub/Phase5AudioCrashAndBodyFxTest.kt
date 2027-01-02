@@ -1,6 +1,8 @@
 package com.neurasamu.build.neura_dub
 
 import com.neurasamu.build.neura_dub.media.MakeEffectsSanitizer
+import com.neurasamu.build.neura_dub.media.SanitizeResult
+import com.neurasamu.build.neura_dub.media.contract.StudioContractRegistry
 import com.neurasamu.build.neura_dub.media.OfflineCharacterFxEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -95,9 +97,9 @@ class Phase5AudioCrashAndBodyFxTest {
         }
         """.trimIndent()
 
-        val res = MakeEffectsSanitizer.sanitize(json)
-        assertTrue("Expected sanitized spec: ${res.error}", res.spec != null)
-        val vfx = res.spec!!.visualEffects
+        val rawRes = MakeEffectsSanitizer.parseAndSanitize(json)
+        assertTrue("Expected sanitized spec: $rawRes", rawRes is SanitizeResult.Success)
+        val vfx = (rawRes as SanitizeResult.Success).spec.visualEffects
         assertEquals(4, vfx.size)
 
         val fire = vfx[0]
@@ -116,5 +118,14 @@ class Phase5AudioCrashAndBodyFxTest {
 
         assertEquals("subject_bling_sparkle", vfx[2].type)
         assertEquals("subject_doodle_sketch", vfx[3].type)
+    }
+
+    @Test
+    fun aiPromptsEnforce120fpsAlightCapCutQuality() {
+        val contract = StudioContractRegistry.buildAutoContractAddendum()
+        assertTrue(contract.contains("120FPS CAPCUT / ALIGHT MOTION"))
+        assertTrue(contract.contains("smooth_slow_mo"))
+        assertTrue(contract.contains("auto_motion_blur"))
+        assertTrue(contract.contains("subject_fire_aura"))
     }
 }

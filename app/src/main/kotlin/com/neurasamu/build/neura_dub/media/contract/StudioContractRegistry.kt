@@ -101,6 +101,12 @@ object StudioContractRegistry {
      */
     fun buildAutoContractAddendum(): String = """
 === SAMUDUB ENGINE v$SCHEMA_VERSION AUTO-GENERATED CAPABILITIES (STRICT CONTRACT) ===
+- 120FPS CAPCUT / ALIGHT MOTION PRO QUALITY MANDATE (NON-NEGOTIABLE):
+  * ALWAYS craft every animation, camera zoom/pan/3D tilt, transition, visual effect, body FX, and slow-motion ramp for ultra-fluid 120fps Alight Motion / CapCut Pro quality — NEVER generate basic, stiff, linear, or low-quality JSON!
+  * Motion & Zooms: Always pair camera_keyframes, combo_animations, and custom transitions with expressive custom `cubic_bezier` velocity curves (e.g. snappy whip `[0.12, 0.96, 0.18, 1.0]`, explosive settle `[0.08, 0.92, 0.22, 1.0]`, anticipation S-curve `[0.65, 0.0, 0.20, 1.0]`), multi-keyframe anticipation + overshoot + smooth settle, and subtle secondary rotation/3D tilt.
+  * GPU Motion Polish: Enable `"auto_motion_blur": true`, `"shutter_angle": 180`, `"motion_tile": true`, and `"motion_tile_mirror": true` whenever camera moves, zooms, shakes, or whip-transitions execute fast — zero black edges, silky 120fps smear.
+  * Slow-Motion & Velocity Edits: Whenever speed < 0.95x or using `speed_ramps`, ALWAYS set `"smooth_slow_mo": true` (GPU Optical Flow frame synthesis) and craft curved multi-point velocity ramps instead of flat constant speed cuts.
+  * Layered VFX & Body FX: Combine beat-locked timing, SDF 20fps Body FX (`subject_fire_aura`, `subject_neon_outline`, `subject_clone_echo`, `subject_electric_rim`, `subject_bling_sparkle`, `subject_doodle_sketch`, `subject_cyber_plasma`), subtle bloom/glow, micro RGB split, and split-tone grading for studio-grade depth.
 - Multi-Pass Recommended: For complex edits, split into passes with "mode": "merge" (Pass 1: structure/cuts, Pass 2: color/grade, Pass 3: VFX/motion, Pass 4: audio/text) so output never truncates.
 - Idempotent Cuts & Reset: Set "reset_timeline": true (or timeline_op "reset_timeline") to restore the single uncut source clip before applying fresh cuts. Existing boundaries within 150ms are never double-cut.
 - Clip-Linked Binding (ALL Layers): You may pass "clip_index": N (0-based) inside visual_effects, combo_animations, transitions, adjustment_layers, overlay_layers, subject_fx_layers, and mask_layers so effects stay locked to that clip even after duplicate/reorder.

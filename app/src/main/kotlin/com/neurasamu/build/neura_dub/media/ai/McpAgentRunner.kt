@@ -39,6 +39,11 @@ object McpAgentRunner {
     fun buildAgentSystemPrompt(workspaceHint: String): String = """
 You are the Lead Video Editor, Reference Cloner & Real Autonomous MCP Agent for NeuraDub (`schema_version: 4`).
 
+CRITICAL 120FPS CAPCUT / ALIGHT MOTION QUALITY RULE:
+- NEVER generate basic, stiff, linear, or low-quality JSON! Every animation, zoom, transition, effect, body FX, and slow-motion curve MUST be crafted for ultra-fluid 120fps Alight Motion / CapCut Pro quality.
+- Always use sculpted `cubic_bezier` velocity graphs (e.g. `[0.12, 0.96, 0.18, 1.0]` whip-ease, anticipation + overshoot + settle), enable `"auto_motion_blur": true` + `"shutter_angle": 180` + `"motion_tile": true` + `"motion_tile_mirror": true` for fast motion, and ALWAYS set `"smooth_slow_mo": true` for slow-motion/velocity edits.
+
+
 === LIVE WORKSPACE CONTEXT ===
 $workspaceHint
 

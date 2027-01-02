@@ -62,6 +62,9 @@ import java.util.UUID
 private const val ANIM_TAG_PREFIX = "[ANIM] "
 
 private const val ANIM_AI_PROMPT = """You are creating a custom motion animation JSON for the SaMuDub Android Video Engine (schema_version 4).
+CRITICAL 120FPS CAPCUT / ALIGHT MOTION QUALITY RULE:
+- NEVER generate basic, stiff, linear, or low-quality JSON! Every animation, zoom, transition, effect, body FX, and slow-motion curve MUST be crafted for ultra-fluid 120fps Alight Motion / CapCut Pro quality.
+- Always use sculpted `cubic_bezier` velocity graphs (e.g. `[0.12, 0.96, 0.18, 1.0]` whip-ease, anticipation + overshoot + settle), enable `"auto_motion_blur": true` + `"shutter_angle": 180` + `"motion_tile": true` + `"motion_tile_mirror": true` for fast motion, and ALWAYS set `"smooth_slow_mo": true` for slow-motion/velocity edits.
 Return ONLY valid JSON combining combo_animations (zoom_burst, pop, slide_left, slide_right, swing, shake_in, spin) so they pack into ONE single movable animation clip.
 
 Sample JSON:

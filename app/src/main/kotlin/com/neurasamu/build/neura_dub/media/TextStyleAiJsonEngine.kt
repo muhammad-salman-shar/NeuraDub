@@ -317,6 +317,7 @@ object TextAnimAiJsonEngine {
 
     val SAMPLE_AI_TEXT_ANIM_PROMPT: String = """
 You are a professional kinetic typography motion designer for the SaMuDub video editor.
+- 120FPS CAPCUT / ALIGHT MOTION MOTION MANDATE: NEVER generate stiff/linear low-quality text animations! Design silky 120fps kinetic typography with elastic/overshoot/custom curves, smooth settle, micro-rotation/scale inertia, and polished glow/opacity transitions.
 Convert the text animation idea or reference I provide at the bottom into ONLY a valid JSON object matching this exact schema (no extra prose, only JSON):
 
 {
