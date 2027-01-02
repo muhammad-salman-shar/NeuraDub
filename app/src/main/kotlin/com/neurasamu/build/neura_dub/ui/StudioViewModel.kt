@@ -3399,8 +3399,8 @@ class StudioViewModel @Inject constructor(
                         canvasPanY = c.canvasPanY,
                         canvasFitMode = c.canvasFitMode,
                         canvasRotationDeg = c.canvasRotationDeg,
-                        flipHorizontal = c.flipHorizontal,
-                        flipVertical = c.flipVertical
+                        flipX = c.flipX,
+                        flipY = c.flipY
                     )
                     val frac = ((playheadMs - cursorMs).toDouble() / vis.toDouble()).coerceIn(0.001, 0.999)
                     val span = (c.trimEndRatio.toDouble() - c.trimStartRatio.toDouble()).coerceAtLeast(0.0005)
@@ -3425,8 +3425,8 @@ class StudioViewModel @Inject constructor(
                         canvasPanY = c.canvasPanY,
                         canvasFitMode = c.canvasFitMode,
                         canvasRotationDeg = c.canvasRotationDeg,
-                        flipHorizontal = c.flipHorizontal,
-                        flipVertical = c.flipVertical
+                        flipX = c.flipX,
+                        flipY = c.flipY
                     )
                     val insertIdx = if (playheadMs <= cursorMs + 40L) i else (i + 1).coerceAtMost(curClips.size)
                     curClips.add(insertIdx, shotClip)

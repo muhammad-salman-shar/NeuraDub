@@ -230,6 +230,8 @@ data class TimelineClip(
         AnimatableProperty.SCALE_X -> baseScaleX
         AnimatableProperty.SCALE_Y -> baseScaleY
         AnimatableProperty.ROTATION -> baseRotationDeg
+        AnimatableProperty.ROTATE_X -> 0f
+        AnimatableProperty.ROTATE_Y -> 0f
         AnimatableProperty.OPACITY -> baseOpacity
         AnimatableProperty.MASK_POS_X -> maskConfig.posX
         AnimatableProperty.MASK_POS_Y -> maskConfig.posY

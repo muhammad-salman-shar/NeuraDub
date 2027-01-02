@@ -608,6 +608,8 @@ object MultiTrackTimelineManager {
             AnimatableProperty.SCALE_X -> clip.copy(baseScaleX = value)
             AnimatableProperty.SCALE_Y -> clip.copy(baseScaleY = value)
             AnimatableProperty.ROTATION -> clip.copy(baseRotationDeg = value)
+            AnimatableProperty.ROTATE_X -> clip
+            AnimatableProperty.ROTATE_Y -> clip
             AnimatableProperty.OPACITY -> clip.copy(baseOpacity = value)
             AnimatableProperty.MASK_POS_X -> clip.copy(maskConfig = clip.maskConfig.copy(posX = value))
             AnimatableProperty.MASK_POS_Y -> clip.copy(maskConfig = clip.maskConfig.copy(posY = value))
