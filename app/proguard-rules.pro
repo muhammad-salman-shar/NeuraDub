@@ -12,3 +12,9 @@
     <init>(...);
 }
 -dontwarn androidx.compose.**
+
+# Keep ML Kit Segmentation & GMS native/reflection classes in minified Play Store AAB/APK
+-keep class com.google.mlkit.** { *; }
+-keep class com.google.android.gms.mlkit.** { *; }
+-dontwarn com.google.mlkit.**
+-dontwarn com.google.android.gms.**

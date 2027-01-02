@@ -36,8 +36,9 @@ object AiProjectInspector {
         "invert_flash", "ghost_echo", "stretch_reveal", "crt_bars", "toon_shade",
         "motion_blur", "radial_blur", "rgb_split", "glitch", "bloom", "lens_flare",
         "vhs", "ripple", "embers", "dust", "rain", "snow", "halftone", "starfield", "red_light_leak",
-        "subject_neon_outline", "subject_aura_glow", "subject_clone_echo",
-        "subject_electric_rim", "subject_spotlight_pop", "subject_holo_scan"
+        "subject_fire_aura", "subject_neon_outline", "subject_aura_glow", "subject_clone_echo",
+        "subject_electric_rim", "subject_bling_sparkle", "subject_doodle_sketch",
+        "subject_cyber_plasma", "subject_spotlight_pop", "subject_holo_scan"
     )
 
     private val SUPPORTED_MOTION_GRAPHICS = listOf(

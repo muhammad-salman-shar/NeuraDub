@@ -106,6 +106,14 @@ data class EffectsVisualItem(
     val displayName: String = "",
     val scope: String = "scene", // "scene" (full frame) | "subject" (offline character mask)
     val subjectMaskPath: String? = null,
+    // Next-Gen Parametric Body / Subject FX controls (100% AI JSON controllable!)
+    val secondaryColorHex: Long = 0L,
+    val thickness: Float = 1.0f,
+    val turbulence: Float = 1.0f,
+    val cloneCount: Int = 2,
+    val spread: Float = 1.0f,
+    val glowRadius: Float = 1.0f,
+    val placement: String = "outer",
     val compoundLayers: List<CompoundVisualSubLayer> = emptyList(),
     val compoundOverlays: List<EffectsOverlayLayer> = emptyList(),
     val compoundSubjectFx: List<EffectsSubjectFxLayer> = emptyList(),

@@ -85,11 +85,15 @@ private data class SubjectFxOption(
 )
 
 private val SUBJECT_FX_OPTIONS: List<SubjectFxOption> = listOf(
-    SubjectFxOption("subject_neon_outline", "Neon Outline", 0xFF00E5FFL, 78f),
-    SubjectFxOption("subject_aura_glow", "Aura Glow", 0xFFA855F7L, 75f),
-    SubjectFxOption("subject_clone_echo", "Clone Echo", 0xFFFF2E63L, 72f),
-    SubjectFxOption("subject_electric_rim", "Electric Rim", 0xFF38BDF8L, 80f),
-    SubjectFxOption("subject_spotlight_pop", "Spotlight Pop", 0xFFFFD54FL, 74f),
+    SubjectFxOption("subject_fire_aura", "Fire Aura", 0xFFFF6D00L, 86f),
+    SubjectFxOption("subject_neon_outline", "Neon Line", 0xFF00E5FFL, 80f),
+    SubjectFxOption("subject_clone_echo", "Color Clone", 0xFFFF2E63L, 76f),
+    SubjectFxOption("subject_electric_rim", "Current", 0xFF38BDF8L, 82f),
+    SubjectFxOption("subject_bling_sparkle", "Bling", 0xFFFFF59DL, 80f),
+    SubjectFxOption("subject_doodle_sketch", "Doodle", 0xFFFFFFFFL, 80f),
+    SubjectFxOption("subject_cyber_plasma", "Plasma Aura", 0xFFEC4899L, 82f),
+    SubjectFxOption("subject_aura_glow", "Energy Aura", 0xFFA855F7L, 78f),
+    SubjectFxOption("subject_spotlight_pop", "Spotlight", 0xFFFFD54FL, 76f),
     SubjectFxOption("subject_holo_scan", "Holo Scan", 0xFF22D3EEL, 76f)
 )
 
@@ -104,16 +108,17 @@ private val FX_BLEND_MODES = listOf("screen", "add", "overlay", "soft_light", "m
 private const val EFFECT_AI_PROMPT = """You are creating a custom visual effect JSON for the SaMuDub Android Video Engine (schema_version 4).
 Return ONLY valid JSON. ALL visual_effects, overlay_layers, and subject_fx_layers in your JSON are automatically packed into ONE single movable compound effect clip!
 - For full-video Scene FX use: bloom, shake, rotational_shake, rgb_split, glitch, crt_bars, flash, strobe, invert_flash, ghost_echo, motion_blur, radial_blur, defocus, vhs, toon_shade, ripple, embers, dust, rain, snow, halftone, starfield, red_light_leak.
-- For character-only Subject FX (offline segmentation) use: subject_neon_outline, subject_aura_glow, subject_clone_echo, subject_electric_rim, subject_spotlight_pop, subject_holo_scan.
+- For character-tracking Body / Subject FX (20fps offline SDF segmentation) use: subject_fire_aura, subject_neon_outline, subject_aura_glow, subject_clone_echo, subject_electric_rim, subject_bling_sparkle, subject_doodle_sketch, subject_cyber_plasma, subject_spotlight_pop, subject_holo_scan.
+- Full parametric Body FX controls (optional): "color" (primary hex), "secondary_color" (core/2nd clone hex), "intensity" (0..100), "speed" (0.25..4.0), "thickness" (0.3..2.8), "turbulence" (0..2.8), "clone_count" (1..6), "spread" (0.25..2.8), "glow_radius" (0..2.8), "angle_deg" (-180..180).
 
-Sample JSON (Single-Clip Compound Effect):
+Sample JSON (Custom AI Body Effect):
 {
   "schema_version": 4,
   "mode": "merge",
-  "name": "Cyber Aura Pulse",
+  "name": "Inferno Fire Aura",
   "visual_effects": [
-    { "id": "fx_1", "type": "subject_neon_outline", "start_ms": 0, "duration_ms": 1500, "intensity": 80, "color": "#00E5FF" },
-    { "id": "fx_2", "type": "bloom", "start_ms": 0, "duration_ms": 1500, "intensity": 55 }
+    { "id": "fx_1", "type": "subject_fire_aura", "start_ms": 0, "duration_ms": 2000, "intensity": 88, "speed": 1.3, "color": "#FF6D00", "secondary_color": "#FFF59D", "thickness": 1.35, "turbulence": 1.4, "glow_radius": 1.2 },
+    { "id": "fx_2", "type": "bloom", "start_ms": 0, "duration_ms": 2000, "intensity": 38 }
   ]
 }
 
@@ -468,10 +473,9 @@ fun ManualEffectsShaderSheet(
                                 customJson = """{
   "schema_version": 4,
   "mode": "merge",
-  "name": "Neon Character Aura",
+  "name": "Inferno Body Aura",
   "visual_effects": [
-    { "id": "sfx_1", "type": "subject_neon_outline", "start_ms": ${currentTimeMs.coerceAtLeast(0L)}, "duration_ms": 1500, "intensity": 82, "color": "#00E5FF" },
-    { "id": "sfx_2", "type": "subject_aura_glow", "start_ms": ${currentTimeMs.coerceAtLeast(0L)}, "duration_ms": 1500, "intensity": 65, "color": "#A855F7" }
+    { "id": "sfx_1", "type": "subject_fire_aura", "start_ms": ${currentTimeMs.coerceAtLeast(0L)}, "duration_ms": 2000, "intensity": 88, "speed": 1.25, "color": "#FF6D00", "secondary_color": "#FFF59D", "thickness": 1.3, "turbulence": 1.4, "glow_radius": 1.2 }
   ]
 }"""
                             }

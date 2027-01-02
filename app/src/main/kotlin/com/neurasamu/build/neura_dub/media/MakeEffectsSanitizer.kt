@@ -68,8 +68,9 @@ object MakeEffectsSanitizer {
         "defocus", "blur_in", "blur_out", "invert_flash", "solarize",
         "ghost_echo", "stretch_reveal", "crt_bars", "toon_shade", "cartoon",
         "halftone", "dot_grid", "starfield", "speed_lines", "red_light_leak",
-        "subject_neon_outline", "subject_aura_glow", "subject_clone_echo",
-        "subject_electric_rim", "subject_spotlight_pop", "subject_holo_scan"
+        "subject_fire_aura", "subject_neon_outline", "subject_aura_glow", "subject_clone_echo",
+        "subject_electric_rim", "subject_bling_sparkle", "subject_doodle_sketch",
+        "subject_cyber_plasma", "subject_spotlight_pop", "subject_holo_scan"
     )
 
     private val VALID_MODES = setOf("replace", "merge", "patch")
@@ -681,6 +682,14 @@ object MakeEffectsSanitizer {
                 rawType.startsWith("subject_") || rawScope == "subject" -> "subject"
                 else -> "scene"
             }
+            val secCol = parseColorHex(o.strAny("secondary_color", "secondaryColor", "color2", "core_color")) ?: 0L
+            val thickness = (o.floatAny("thickness", "line_width", "flame_size", "aura_size") ?: 1.0f).coerceIn(0.25f, 3.0f)
+            val turbulence = (o.floatAny("turbulence", "distortion", "chaos", "flicker") ?: 1.0f).coerceIn(0.0f, 3.0f)
+            val cloneCount = (o.intAny("clone_count", "cloneCount", "clones", "echo_count") ?: 2).coerceIn(1, 6)
+            val spread = (o.floatAny("spread", "distance", "clone_spread", "radius") ?: 1.0f).coerceIn(0.2f, 3.0f)
+            val glowRadius = (o.floatAny("glow_radius", "glowRadius", "glow", "halo") ?: 1.0f).coerceIn(0.0f, 3.0f)
+            val rawPlace = normalizeToken(o.strAny("placement", "layer_mode") ?: "outer")
+            val placement = if (rawPlace in setOf("outer", "inner", "both")) rawPlace else "outer"
             val fxLane = (o.intAny("lane_index", "laneIndex", "lane") ?: 0).coerceIn(0, 12)
             val fxLabel = o.strAny("display_name", "displayName", "label")?.take(48).orEmpty()
             visualFx += EffectsVisualItem(
@@ -701,6 +710,13 @@ object MakeEffectsSanitizer {
                 laneIndex = fxLane,
                 displayName = fxLabel,
                 scope = fxScope,
+                secondaryColorHex = secCol,
+                thickness = thickness,
+                turbulence = turbulence,
+                cloneCount = cloneCount,
+                spread = spread,
+                glowRadius = glowRadius,
+                placement = placement,
                 keyframeChannels = parseKeyframeChannels(
                     arr = o.arrAny("keyframes", "keyframe_channels", "kf"),
                     allowedProps = setOf(AnimatableProperty.FX_INTENSITY),
@@ -2487,10 +2503,14 @@ object MakeEffectsSanitizer {
             raw in setOf("dots", "manga_dots", "comic_dots") -> "halftone"
             raw in setOf("stars", "galaxy", "anime_lines") -> "starfield"
             raw in setOf("red_leak", "crimson_leak", "red_flash") -> "red_light_leak"
-            raw in setOf("neon_outline", "character_outline", "body_outline", "person_outline") -> "subject_neon_outline"
-            raw in setOf("aura", "character_aura", "body_glow", "energy_aura") -> "subject_aura_glow"
-            raw in setOf("clone", "body_clone", "character_clone", "subject_echo") -> "subject_clone_echo"
-            raw in setOf("electric_outline", "lightning_rim", "body_electric") -> "subject_electric_rim"
+            raw in setOf("fire_aura", "body_fire", "subject_fire", "flame_aura", "body_flame", "character_fire", "fire_outline") -> "subject_fire_aura"
+            raw in setOf("neon_outline", "character_outline", "body_outline", "person_outline", "body_line") -> "subject_neon_outline"
+            raw in setOf("aura", "character_aura", "body_glow", "energy_aura", "body_aura") -> "subject_aura_glow"
+            raw in setOf("clone", "body_clone", "character_clone", "subject_echo", "color_clone", "flash_clone", "clone_trail") -> "subject_clone_echo"
+            raw in setOf("electric_outline", "lightning_rim", "body_electric", "body_current", "electric_current", "subject_current") -> "subject_electric_rim"
+            raw in setOf("bling", "body_bling", "subject_bling", "body_sparkles", "character_sparkles", "contour_sparkles") -> "subject_bling_sparkle"
+            raw in setOf("doodle", "body_doodle", "subject_doodle", "sketch_outline", "comic_outline", "hand_drawn_outline") -> "subject_doodle_sketch"
+            raw in setOf("cyber_plasma", "body_plasma", "rgb_aura", "plasma_aura", "rainbow_aura", "subject_plasma") -> "subject_cyber_plasma"
             raw in setOf("spotlight_subject", "character_spotlight", "subject_focus") -> "subject_spotlight_pop"
             raw in setOf("hologram", "holo_body", "character_scan") -> "subject_holo_scan"
             "shake" in raw -> "shake"

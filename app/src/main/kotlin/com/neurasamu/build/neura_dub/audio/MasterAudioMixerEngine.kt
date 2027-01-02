@@ -58,6 +58,52 @@ class MasterAudioMixerEngine(private val context: Context) {
     private val snapshotRef = AtomicReference<EditSnapshot?>(null)
     private val autoFilterState = AudioAutomationProcessor.FilterState()
 
+    /**
+     * Single-owner lifecycle lease for Android AudioTrack.
+     * Prevents IllegalStateException ("Unable to retrieve AudioTrack pointer for write()")
+     * by ensuring stopInternal() only pauses/flushes while release() runs exclusively after
+     * the Dispatchers.IO write coroutine has exited.
+     */
+    private class AudioTrackLease(val track: AudioTrack) {
+        val stopRequested = AtomicBoolean(false)
+        private val released = AtomicBoolean(false)
+
+        fun isReleased(): Boolean = released.get()
+
+        fun requestStopAndFlush() {
+            stopRequested.set(true)
+            if (released.get()) return
+            try {
+                if (track.state == AudioTrack.STATE_INITIALIZED) {
+                    if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                        track.pause()
+                    }
+                    track.flush()
+                }
+            } catch (_: Throwable) {
+            }
+        }
+
+        fun releaseOnce() {
+            if (!released.compareAndSet(false, true)) return
+            try {
+                if (track.state == AudioTrack.STATE_INITIALIZED) {
+                    if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                        track.pause()
+                    }
+                    track.flush()
+                }
+            } catch (_: Throwable) {
+            }
+            try {
+                track.release()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private val activeLease = AtomicReference<AudioTrackLease?>(null)
+
     @Volatile
     private var audioTrack: AudioTrack? = null
 
@@ -269,55 +315,82 @@ class MasterAudioMixerEngine(private val context: Context) {
             return
         }
 
+        val lease = AudioTrackLease(track)
+        activeLease.set(lease)
         audioTrack = track
         startOffsetFrame = ((startTimeMs.coerceAtLeast(0L) / 1000.0) * SAMPLE_RATE).toLong()
         lastWrittenFrame = startOffsetFrame
         playbackBaseHeadFrames = 0L
         isPlayingFlag.set(true)
 
-        // Schedule with 50ms lookahead prefill before calling play()
-        val prefillFrames = ((LOOKAHEAD_MS / 1000.0) * SAMPLE_RATE).toInt().coerceAtLeast(CHUNK_FRAMES)
-        val prefillBuf = ShortArray(prefillFrames * CHANNELS)
-        mixFramesIntoShortBuffer(startOffsetFrame, prefillFrames, prefillBuf)
-        track.write(prefillBuf, 0, prefillBuf.size)
-        lastWrittenFrame = startOffsetFrame + prefillFrames
+        try {
+            // Schedule with 50ms lookahead prefill before calling play()
+            val prefillFrames = ((LOOKAHEAD_MS / 1000.0) * SAMPLE_RATE).toInt().coerceAtLeast(CHUNK_FRAMES)
+            val prefillBuf = ShortArray(prefillFrames * CHANNELS)
+            mixFramesIntoShortBuffer(startOffsetFrame, prefillFrames, prefillBuf)
+            if (lease.stopRequested.get() || lease.isReleased() || track.state != AudioTrack.STATE_INITIALIZED) {
+                throw IllegalStateException("AudioTrack stopped during prefill")
+            }
+            track.write(prefillBuf, 0, prefillBuf.size)
+            lastWrittenFrame = startOffsetFrame + prefillFrames
 
-        playbackStartNano = System.nanoTime()
-        track.play()
+            playbackStartNano = System.nanoTime()
+            track.play()
+        } catch (_: Throwable) {
+            isPlayingFlag.set(false)
+            activeLease.compareAndSet(lease, null)
+            if (audioTrack === track) audioTrack = null
+            lease.releaseOnce()
+            return
+        }
 
-        renderJob = scope.launch(Dispatchers.IO) {
+        val job = scope.launch(Dispatchers.IO) {
             val outShort = ShortArray(CHUNK_FRAMES * CHANNELS)
             var cursorFrame = lastWrittenFrame
-
-            while (isActive && isPlayingFlag.get()) {
-                if (cursorFrame >= totalProjectFrames) {
-                    // Wait until hardware playback head catches up to totalProjectFrames
-                    val playedFrames = currentPlayedFramesSafe(track)
-                    if (startOffsetFrame + playedFrames >= totalProjectFrames - 480) {
-                        isPlayingFlag.set(false)
-                        withContext(Dispatchers.Main) {
-                            onCompleted()
+            try {
+                while (isActive && isPlayingFlag.get() && !lease.stopRequested.get() && !lease.isReleased()) {
+                    if (cursorFrame >= totalProjectFrames) {
+                        // Wait until hardware playback head catches up to totalProjectFrames
+                        val playedFrames = currentPlayedFramesSafe(track)
+                        if (startOffsetFrame + playedFrames >= totalProjectFrames - 480) {
+                            isPlayingFlag.set(false)
+                            withContext(Dispatchers.Main) {
+                                onCompleted()
+                            }
+                            break
                         }
-                        break
+                        try {
+                            Thread.sleep(12L)
+                        } catch (_: InterruptedException) {
+                            break
+                        }
+                        continue
                     }
-                    try {
-                        Thread.sleep(12L)
-                    } catch (_: InterruptedException) {
-                        break
+
+                    val remaining = (totalProjectFrames - cursorFrame).coerceAtMost(CHUNK_FRAMES.toLong()).toInt()
+                    if (remaining <= 0) break
+
+                    mixFramesIntoShortBuffer(cursorFrame, remaining, outShort)
+                    if (!isActive || !isPlayingFlag.get() || lease.stopRequested.get() || lease.isReleased()) break
+                    val written = try {
+                        if (track.state != AudioTrack.STATE_INITIALIZED) -1
+                        else track.write(outShort, 0, remaining * CHANNELS)
+                    } catch (_: Throwable) {
+                        -1
                     }
-                    continue
+                    if (written < 0) break
+                    cursorFrame += remaining
+                    lastWrittenFrame = cursorFrame
                 }
-
-                val remaining = (totalProjectFrames - cursorFrame).coerceAtMost(CHUNK_FRAMES.toLong()).toInt()
-                if (remaining <= 0) break
-
-                mixFramesIntoShortBuffer(cursorFrame, remaining, outShort)
-                val written = track.write(outShort, 0, remaining * CHANNELS)
-                if (written < 0) break
-                cursorFrame += remaining
-                lastWrittenFrame = cursorFrame
+            } finally {
+                if (activeLease.compareAndSet(lease, null) && audioTrack === track) {
+                    audioTrack = null
+                }
+                lease.releaseOnce()
             }
         }
+        job.invokeOnCompletion { lease.releaseOnce() }
+        renderJob = job
     }
 
     fun isPlaying(): Boolean = isPlayingFlag.get()
@@ -357,16 +430,18 @@ class MasterAudioMixerEngine(private val context: Context) {
      * (compensates for Android HAL/AudioFlinger output latency so beat pauses land on the exact sample heard!).
      */
     fun currentClockTimeMs(): Long {
-        val track = audioTrack
+        val lease = activeLease.get()
+        val track = lease?.takeIf { !it.isReleased() && !it.stopRequested.get() }?.track
         if (!isPlayingFlag.get() || track == null) {
             return ((startOffsetFrame * 1000.0) / SAMPLE_RATE).toLong()
         }
         val nowNs = System.nanoTime()
         val hasHwTs = try {
-            track.getTimestamp(hwTimestamp) &&
+            track.state == AudioTrack.STATE_INITIALIZED &&
+                track.getTimestamp(hwTimestamp) &&
                 hwTimestamp.framePosition > 0L &&
                 (nowNs - hwTimestamp.nanoTime) in -20_000_000L..250_000_000L
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             false
         }
         val currentFrame = if (hasHwTs) {
@@ -389,30 +464,25 @@ class MasterAudioMixerEngine(private val context: Context) {
 
     private fun currentPlayedFramesSafe(track: AudioTrack): Long {
         return try {
-            track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
-        } catch (_: Exception) {
+            if (track.state != AudioTrack.STATE_INITIALIZED) 0L
+            else track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+        } catch (_: Throwable) {
             0L
         }
     }
 
     private fun stopInternal() {
         isPlayingFlag.set(false)
-        renderJob?.cancel()
+        val lease = activeLease.getAndSet(null)
+        val job = renderJob
         renderJob = null
-        val track = audioTrack
         audioTrack = null
-        if (track != null) {
-            try {
-                if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
-                    track.pause()
-                    track.flush()
-                }
-            } catch (_: Exception) {
-            }
-            try {
-                track.release()
-            } catch (_: Exception) {
-            }
+        // Pause & flush first so any blocking AudioTrack.write() unblocks immediately WITHOUT freeing native pointer.
+        lease?.requestStopAndFlush()
+        job?.cancel()
+        // If no active coroutine owns this lease anymore, release immediately; otherwise job.finally / invokeOnCompletion releases safely.
+        if (lease != null && (job == null || job.isCompleted)) {
+            lease.releaseOnce()
         }
     }
 

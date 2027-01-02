@@ -808,7 +808,8 @@ object EffectsMotionEngine {
                             bgBlur = maxOf(bgBlur, a * 0.45f)
                             darkSpotlight = maxOf(darkSpotlight, a * 0.55f)
                         }
-                        "subject_aura_glow" -> subjectGlow = maxOf(subjectGlow, a * 0.50f)
+                        "subject_aura_glow", "subject_fire_aura", "subject_cyber_plasma" -> subjectGlow = maxOf(subjectGlow, a * 0.42f)
+                        "subject_bling_sparkle" -> bloom = maxOf(bloom, a * 0.30f)
                         "subject_neon_outline", "subject_electric_rim" -> {
                             if (fx.subjectMaskPath.isNullOrBlank()) {
                                 neonOutline = maxOf(neonOutline, a * 0.42f)
@@ -1131,7 +1132,8 @@ object EffectsMotionEngine {
             // Draw any overlays & Subject FX embedded inside Single-Clip Compound visualEffects
             val embeddedOverlays = ArrayList<com.neurasamu.build.neura_dub.model.EffectsOverlayLayer>()
             for (fx in plan.visualEffects) {
-                if (globalTimeMs in fx.startMs..(fx.startMs + fx.durationMs)) {
+                val fxEnd = fx.startMs + fx.durationMs.coerceAtLeast(1L)
+                if (globalTimeMs >= fx.startMs && globalTimeMs < fxEnd) {
                     if (fx.scope == "subject" || OfflineCharacterFxEngine.isSubjectFxType(fx.type)) {
                         OfflineCharacterFxEngine.drawSubjectFxOverlay(canvas, fx, globalTimeMs, w, h)
                     }
