@@ -32,7 +32,7 @@ object StudioContractRegistry {
         "visual_effects", "visualeffects", "effects", "vfx",
         "transitions", "custom_transitions", "customtransitions",
         "color_grade", "colorgrade", "color", "adjust",
-        "adjustment_layers", "adjustmentlayers", "color_layers", "colorlayers",
+        "adjustment_layers (including custom .cube LUTs via `lut_path`/`lut_name`/`lut_strength` & AI LUT creation) + Mask Layers Timeline (`mask_layers` with `lane_index`, `start_ms`, `duration_ms`, and per-layer `keyframes`) — adjustment_layers", "adjustmentlayers", "color_layers", "colorlayers",
         "beat_sync", "beatsync",
         "subject_fx", "subjectfx",
         "subject_fx_layers", "subjectfxlayers",

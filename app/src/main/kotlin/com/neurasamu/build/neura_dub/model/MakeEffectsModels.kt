@@ -587,6 +587,7 @@ data class EffectsMaskLayer(
     val opacity: Float = 1.0f,
     val bgColorHex: Long = 0xFF000000,
     val maskSpace: String = "local",
+    val laneIndex: Int = 0,
     val keyframeChannels: Map<AnimatableProperty, KeyframeChannel> = emptyMap()
 )
 

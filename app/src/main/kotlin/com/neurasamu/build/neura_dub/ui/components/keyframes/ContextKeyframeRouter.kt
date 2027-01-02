@@ -107,6 +107,7 @@ object ContextKeyframeRouter {
         isTextToolMode: Boolean,
         selectedTextClipId: String?,
         isMaskToolMode: Boolean,
+        selectedMaskLayerId: String? = null,
         isPipToolMode: Boolean,
         selectedPipClipId: String?,
         isEffectToolMode: Boolean,
@@ -136,9 +137,12 @@ object ContextKeyframeRouter {
             )
         }
 
-        // 2. Mask Tool (active mask layer)
+        // 2. Mask Tool (selected mask layer or active mask at playhead)
         if (isMaskToolMode) {
-            val mask = snapshot.activeEffectsPlan?.maskLayers?.lastOrNull()
+            val masks = snapshot.activeEffectsPlan?.maskLayers.orEmpty()
+            val mask = masks.find { it.id == selectedMaskLayerId }
+                ?: masks.lastOrNull { timeMs in it.startMs..(it.startMs + it.durationMs) }
+                ?: masks.lastOrNull()
                 ?: return ContextKeyframeState(ActiveKeyframeContext.MASK, isEnabled = false)
             val localMs = (timeMs - mask.startMs).coerceIn(0L, mask.durationMs.coerceAtLeast(1L))
             val atHere = UniversalKeyframeEngine.hasKeyframeAt(mask.keyframeChannels, localMs, KF_SNAP_TOLERANCE_MS)
@@ -286,7 +290,7 @@ object ContextKeyframeRouter {
 
             ActiveKeyframeContext.MASK -> {
                 val plan = snapshot.activeEffectsPlan ?: return snapshot
-                val mask = plan.maskLayers.lastOrNull() ?: return snapshot
+                val mask = plan.maskLayers.find { it.id == targetId } ?: plan.maskLayers.lastOrNull() ?: return snapshot
                 val localMs = (timeMs - mask.startMs).coerceIn(0L, mask.durationMs.coerceAtLeast(1L))
                 val ev = UniversalKeyframeEngine.resolveMaskAt(mask, timeMs)
                 val res = UniversalKeyframeEngine.toggleKeyframeBundle(
@@ -303,7 +307,7 @@ object ContextKeyframeRouter {
                     ),
                     toleranceMs = KF_SNAP_TOLERANCE_MS
                 )
-                val updatedMasks = plan.maskLayers.dropLast(1) + mask.copy(keyframeChannels = res.channels)
+                val updatedMasks = plan.maskLayers.map { if (it.id == mask.id) mask.copy(keyframeChannels = res.channels) else it }
                 snapshot.copy(activeEffectsPlan = plan.copy(maskLayers = updatedMasks))
             }
 
@@ -410,13 +414,13 @@ object ContextKeyframeRouter {
 
             ActiveKeyframeContext.MASK -> {
                 val plan = snapshot.activeEffectsPlan ?: return snapshot
-                val last = plan.maskLayers.lastOrNull() ?: return snapshot
-                val updated = last.copy(
+                val targetMask = plan.maskLayers.find { it.id == targetId } ?: plan.maskLayers.lastOrNull() ?: return snapshot
+                val updated = targetMask.copy(
                     keyframeChannels = UniversalKeyframeEngine.applyEasingAtSegmentStart(
-                        last.keyframeChannels, ctxState.segmentStartLocalMs, curve
+                        targetMask.keyframeChannels, ctxState.segmentStartLocalMs, curve
                     )
                 )
-                snapshot.copy(activeEffectsPlan = plan.copy(maskLayers = plan.maskLayers.dropLast(1) + updated))
+                snapshot.copy(activeEffectsPlan = plan.copy(maskLayers = plan.maskLayers.map { if (it.id == targetMask.id) updated else it }))
             }
 
             ActiveKeyframeContext.PIP -> snapshot.copy(pipClips = snapshot.pipClips.map { pc ->
@@ -618,6 +622,7 @@ fun SmartTransportKeyframeControls(
     isTextToolMode: Boolean,
     selectedTextClipId: String?,
     isMaskToolMode: Boolean,
+    selectedMaskLayerId: String? = null,
     isPipToolMode: Boolean,
     selectedPipClipId: String?,
     isEffectToolMode: Boolean,
@@ -642,6 +647,7 @@ fun SmartTransportKeyframeControls(
                 isTextToolMode = isTextToolMode,
                 selectedTextClipId = selectedTextClipId,
                 isMaskToolMode = isMaskToolMode,
+            selectedMaskLayerId = selectedMaskLayerId,
                 isPipToolMode = isPipToolMode,
                 selectedPipClipId = selectedPipClipId,
                 isEffectToolMode = isEffectToolMode,
@@ -665,6 +671,7 @@ fun SmartTransportKeyframeControls(
                 isTextToolMode = isTextToolMode,
                 selectedTextClipId = selectedTextClipId,
                 isMaskToolMode = isMaskToolMode,
+            selectedMaskLayerId = selectedMaskLayerId,
                 isPipToolMode = isPipToolMode,
                 selectedPipClipId = selectedPipClipId,
                 isEffectToolMode = isEffectToolMode,

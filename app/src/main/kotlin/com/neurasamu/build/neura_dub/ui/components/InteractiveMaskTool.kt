@@ -389,21 +389,31 @@ fun InteractiveMaskStageOverlay(
 fun MaskToolBottomPanel(
     state: EditSnapshot,
     totalDurationMs: Long,
+    currentTimeMs: Long = 0L,
+    selectedMaskId: String? = null,
+    onSelectMask: (String?) -> Unit = {},
     onUpdateEdit: ((EditSnapshot) -> EditSnapshot) -> Unit,
     onCancel: () -> Unit,
     onConfirm: () -> Unit
 ) {
-    val activeMask = state.activeEffectsPlan?.maskLayers?.lastOrNull()
+    val allMasks = state.activeEffectsPlan?.maskLayers.orEmpty()
+    val activeMask = allMasks.find { it.id == selectedMaskId } ?: allMasks.lastOrNull()
     val selectedShape = activeMask?.shape ?: "none"
 
     fun upsertMask(transform: (EffectsMaskLayer) -> EffectsMaskLayer) {
         onUpdateEdit { snap ->
-            val plan = snap.activeEffectsPlan ?: CompiledEffectsPlan(schemaVersion = 3, name = "Mask Edit")
+            val plan = snap.activeEffectsPlan ?: CompiledEffectsPlan(schemaVersion = 4, name = "Mask Edit")
             val list = plan.maskLayers
-            val updated = if (list.isEmpty()) {
-                listOf(transform(EffectsMaskLayer(id = "mask_main", shape = "circle", startMs = 0L, durationMs = totalDurationMs.coerceAtLeast(1000L))))
+            val targetId = selectedMaskId ?: list.lastOrNull()?.id
+            val updated = if (list.isEmpty() || targetId == null || list.none { it.id == targetId }) {
+                val newId = "mask_${System.currentTimeMillis() % 100000L}"
+                val startAt = currentTimeMs.coerceIn(0L, (totalDurationMs - 500L).coerceAtLeast(0L))
+                val dur = (totalDurationMs - startAt).coerceIn(1_000L, totalDurationMs.coerceAtLeast(1_000L))
+                val created = transform(EffectsMaskLayer(id = newId, shape = "circle", startMs = startAt, durationMs = dur, laneIndex = list.size.coerceAtMost(7)))
+                onSelectMask(created.id)
+                list + created
             } else {
-                list.dropLast(1) + transform(list.last())
+                list.map { m -> if (m.id == targetId) transform(m) else m }
             }
             snap.copy(activeEffectsPlan = plan.copy(maskLayers = updated))
         }
@@ -449,6 +459,52 @@ fun MaskToolBottomPanel(
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold
                     )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xFF1E3A3A))
+                        .border(1.dp, StudioCyan.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
+                        .clickable {
+                            val newId = "mask_${System.currentTimeMillis() % 100000L}"
+                            val startAt = currentTimeMs.coerceIn(0L, (totalDurationMs - 500L).coerceAtLeast(0L))
+                            val dur = minOf(3_000L, (totalDurationMs - startAt).coerceAtLeast(500L))
+                            val nextLane = (allMasks.maxOfOrNull { it.laneIndex }?.plus(1) ?: 0).coerceIn(0, 7)
+                            onUpdateEdit { snap ->
+                                val plan = snap.activeEffectsPlan ?: CompiledEffectsPlan(schemaVersion = 4, name = "Mask Edit")
+                                val created = EffectsMaskLayer(
+                                    id = newId,
+                                    shape = "circle",
+                                    startMs = startAt,
+                                    durationMs = dur,
+                                    laneIndex = nextLane
+                                )
+                                snap.copy(activeEffectsPlan = plan.copy(maskLayers = plan.maskLayers + created))
+                            }
+                            onSelectMask(newId)
+                        }
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                ) {
+                    Text("+ Layer", color = StudioCyan, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                }
+                if (activeMask != null) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xFF3A1D24))
+                            .clickable {
+                                val delId = activeMask.id
+                                onUpdateEdit { snap ->
+                                    val plan = snap.activeEffectsPlan ?: return@onUpdateEdit snap
+                                    val rem = plan.maskLayers.filterNot { it.id == delId }
+                                    snap.copy(activeEffectsPlan = plan.copy(maskLayers = rem))
+                                }
+                                onSelectMask(allMasks.filterNot { it.id == delId }.lastOrNull()?.id)
+                            }
+                            .padding(horizontal = 7.dp, vertical = 6.dp)
+                    ) {
+                        Text("Del", color = Color(0xFFFF7A8A), fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
             }
 

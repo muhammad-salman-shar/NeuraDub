@@ -408,6 +408,7 @@ fun StudioVideoSurfacePlayer(
     isCropToolActive: Boolean = false,
     onUpdateCrop: (Float, Float, Float, Float) -> Unit = { _, _, _, _ -> },
     isMaskToolActive: Boolean = false,
+    selectedMaskLayerId: String? = null,
     onUpdateMask: ((EffectsMaskLayer) -> EffectsMaskLayer) -> Unit = {},
     currentTimeMsState: StateFlow<Long>? = null,
     playbackController: VideoPlaybackController,
@@ -1351,7 +1352,11 @@ fun StudioVideoSurfacePlayer(
         }
         if (isMaskToolActive) {
             val maskEvalMs = liveTimeState.longValue
-            val resolvedMask = editState.activeEffectsPlan?.maskLayers?.lastOrNull()?.let {
+            val allMasks = editState.activeEffectsPlan?.maskLayers.orEmpty()
+            val targetMask = allMasks.find { it.id == selectedMaskLayerId }
+                ?: allMasks.lastOrNull { maskEvalMs in it.startMs..(it.startMs + it.durationMs) }
+                ?: allMasks.lastOrNull()
+            val resolvedMask = targetMask?.let {
                 UniversalKeyframeEngine.resolveMaskAt(it, maskEvalMs)
             }
             InteractiveMaskStageOverlay(

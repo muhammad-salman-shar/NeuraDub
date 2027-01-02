@@ -315,4 +315,175 @@ object CubeLutEngine {
         }
         return bestIdx
     }
+
+    data class AiLutRecipe(
+        val name: String = "AI_Cinema_LUT",
+        val exposure: Float = 0f,           // -1.0 .. +1.0
+        val contrast: Float = 0.12f,        // -0.6 .. +0.8
+        val saturation: Float = 0.10f,      // -1.0 .. +1.0
+        val temperature: Float = 0f,        // -1.0 .. +1.0 (cool -> warm)
+        val tint: Float = 0f,               // -1.0 .. +1.0 (green -> magenta)
+        val fadeBlack: Float = 0.02f,       // 0.0 .. 0.25 (filmic matte black lift)
+        val shadowTintR: Float = 0f,        // -0.35 .. +0.35
+        val shadowTintG: Float = 0f,
+        val shadowTintB: Float = 0f,
+        val highlightTintR: Float = 0f,     // -0.35 .. +0.35
+        val highlightTintG: Float = 0f,
+        val highlightTintB: Float = 0f
+    )
+
+    /**
+     * Pure-Kotlin prompt-to-recipe synthesizer (instant offline fallback + baseline for AI LUT JSON).
+     */
+    fun synthesizeRecipeFromPrompt(prompt: String): AiLutRecipe {
+        val q = prompt.lowercase(java.util.Locale.US).trim()
+        val baseName = prompt.trim()
+            .replace(Regex("[^A-Za-z0-9 ]"), "")
+            .split(Regex("\s+"))
+            .filter { it.isNotBlank() }
+            .take(3)
+            .joinToString("_")
+            .ifBlank { "AI_Look_${System.currentTimeMillis() % 1000}" }
+            .take(28)
+
+        return when {
+            "teal" in q || "orange" in q || "blockbuster" in q || "hollywood" in q -> AiLutRecipe(
+                name = baseName, contrast = 0.24f, saturation = 0.16f, temperature = 0.10f,
+                fadeBlack = 0.03f, shadowTintR = -0.14f, shadowTintG = 0.04f, shadowTintB = 0.16f,
+                highlightTintR = 0.18f, highlightTintG = 0.06f, highlightTintB = -0.12f
+            )
+            "cyber" in q || "neon" in q || "magenta" in q || "night" in q -> AiLutRecipe(
+                name = baseName, exposure = -0.05f, contrast = 0.30f, saturation = 0.28f, tint = 0.22f,
+                shadowTintR = -0.12f, shadowTintG = 0.06f, shadowTintB = 0.22f,
+                highlightTintR = 0.20f, highlightTintG = -0.08f, highlightTintB = 0.18f
+            )
+            "kodak" in q || "vintage" in q || "retro" in q || "film" in q || "warm" in q || "golden" in q -> AiLutRecipe(
+                name = baseName, exposure = 0.04f, contrast = 0.14f, saturation = 0.08f, temperature = 0.28f,
+                fadeBlack = 0.07f, shadowTintR = 0.05f, shadowTintG = 0.03f, shadowTintB = -0.06f,
+                highlightTintR = 0.14f, highlightTintG = 0.08f, highlightTintB = -0.08f
+            )
+            "noir" in q || "b&w" in q || "bw" in q || "black" in q || "mono" in q -> AiLutRecipe(
+                name = baseName, contrast = 0.36f, saturation = -1.0f, fadeBlack = 0.04f
+            )
+            "anime" in q || "vibrant" in q || "pop" in q -> AiLutRecipe(
+                name = baseName, exposure = 0.06f, contrast = 0.22f, saturation = 0.38f,
+                shadowTintB = 0.08f, highlightTintR = 0.06f, highlightTintG = 0.04f
+            )
+            "moody" in q || "dark" in q || "drama" in q -> AiLutRecipe(
+                name = baseName, exposure = -0.12f, contrast = 0.28f, saturation = -0.18f,
+                fadeBlack = 0.05f, shadowTintR = -0.06f, shadowTintG = 0.02f, shadowTintB = 0.10f
+            )
+            "cold" in q || "ice" in q || "blue" in q || "winter" in q -> AiLutRecipe(
+                name = baseName, contrast = 0.16f, saturation = -0.05f, temperature = -0.32f,
+                shadowTintB = 0.16f, highlightTintB = 0.10f
+            )
+            else -> AiLutRecipe(
+                name = baseName, contrast = 0.18f, saturation = 0.14f, temperature = 0.08f,
+                fadeBlack = 0.03f, shadowTintB = 0.06f, highlightTintR = 0.08f
+            )
+        }
+    }
+
+    /**
+     * Pure-Kotlin 3D .cube LUT generator (JVM unit-testable, industry-standard Adobe/DaVinci .cube format).
+     */
+    fun buildCubeLutText(recipe: AiLutRecipe, size: Int = 17): String {
+        val n = size.coerceIn(9, 33)
+        val sb = StringBuilder(n * n * n * 24 + 128)
+        val safeTitle = recipe.name.replace(Regex("[^A-Za-z0-9_ -]"), "").ifBlank { "AI_LUT" }
+        sb.append("TITLE "").append(safeTitle).append(""
+")
+        sb.append("LUT_3D_SIZE ").append(n).append("
+")
+        sb.append("DOMAIN_MIN 0.0 0.0 0.0
+")
+        sb.append("DOMAIN_MAX 1.0 1.0 1.0
+")
+
+        val expMult = Math.pow(2.0, recipe.exposure.coerceIn(-1.2f, 1.2f).toDouble()).toFloat()
+        val con = recipe.contrast.coerceIn(-0.7f, 0.9f)
+        val sat = (1.0f + recipe.saturation.coerceIn(-1.0f, 1.2f)).coerceIn(0f, 2.2f)
+        val temp = recipe.temperature.coerceIn(-1f, 1f)
+        val tint = recipe.tint.coerceIn(-1f, 1f)
+        val fade = recipe.fadeBlack.coerceIn(0f, 0.25f)
+
+        val denom = (n - 1).toFloat()
+        for (bi in 0 until n) {
+            val b0 = bi / denom
+            for (gi in 0 until n) {
+                val g0 = gi / denom
+                for (ri in 0 until n) {
+                    val r0 = ri / denom
+                    // 1. Exposure
+                    var r = (r0 * expMult).coerceIn(0f, 1f)
+                    var g = (g0 * expMult).coerceIn(0f, 1f)
+                    var b = (b0 * expMult).coerceIn(0f, 1f)
+
+                    // 2. Temperature & Tint
+                    r = (r + temp * 0.14f + tint * 0.07f).coerceIn(0f, 1f)
+                    g = (g - tint * 0.08f).coerceIn(0f, 1f)
+                    b = (b - temp * 0.14f + tint * 0.07f).coerceIn(0f, 1f)
+
+                    // 3. Smooth Filmic S-Curve Contrast
+                    fun sCurve(v: Float): Float {
+                        val s = v * v * (3f - 2f * v)
+                        return (v + (s - v) * con).coerceIn(0f, 1f)
+                    }
+                    r = sCurve(r)
+                    g = sCurve(g)
+                    b = sCurve(b)
+
+                    // 4. Shadow / Highlight Split-Tone Color Wheels
+                    val luma = 0.2126f * r + 0.7152f * g + 0.0722f * b
+                    val shW = (1f - luma).coerceIn(0f, 1f).let { it * it }
+                    val hiW = luma.coerceIn(0f, 1f).let { it * it }
+                    r = (r + recipe.shadowTintR.coerceIn(-0.4f, 0.4f) * shW + recipe.highlightTintR.coerceIn(-0.4f, 0.4f) * hiW).coerceIn(0f, 1f)
+                    g = (g + recipe.shadowTintG.coerceIn(-0.4f, 0.4f) * shW + recipe.highlightTintG.coerceIn(-0.4f, 0.4f) * hiW).coerceIn(0f, 1f)
+                    b = (b + recipe.shadowTintB.coerceIn(-0.4f, 0.4f) * shW + recipe.highlightTintB.coerceIn(-0.4f, 0.4f) * hiW).coerceIn(0f, 1f)
+
+                    // 5. Saturation
+                    val l2 = 0.2126f * r + 0.7152f * g + 0.0722f * b
+                    r = (l2 + (r - l2) * sat).coerceIn(0f, 1f)
+                    g = (l2 + (g - l2) * sat).coerceIn(0f, 1f)
+                    b = (l2 + (b - l2) * sat).coerceIn(0f, 1f)
+
+                    // 6. Filmic Fade / Matte Black Lift
+                    r = (fade + r * (1f - fade)).coerceIn(0f, 1f)
+                    g = (fade + g * (1f - fade)).coerceIn(0f, 1f)
+                    b = (fade + b * (1f - fade)).coerceIn(0f, 1f)
+
+                    sb.append(String.format(java.util.Locale.US, "%.5f %.5f %.5f
+", r, g, b))
+                }
+            }
+        }
+        return sb.toString()
+    }
+
+    fun generateAndSaveCubeLut(
+        context: Context,
+        recipe: AiLutRecipe,
+        size: Int = 17
+    ): ImportedCubeLut? {
+        val rawName = recipe.name
+            .replace(Regex("[^A-Za-z0-9_ -]"), "")
+            .trim()
+            .ifBlank { "AI_LUT_${System.currentTimeMillis() % 10000}" }
+            .take(36)
+        val safeFile = rawName.replace(' ', '_') + ".cube"
+        val outFile = File(getLutDir(context), safeFile)
+        return try {
+            val cubeTxt = buildCubeLutText(recipe.copy(name = rawName), size)
+            outFile.writeText(cubeTxt, Charsets.UTF_8)
+            atlasCache.remove(outFile.absolutePath)
+            ImportedCubeLut(
+                name = rawName,
+                filePath = outFile.absolutePath,
+                size = size.coerceIn(9, 33)
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
 }

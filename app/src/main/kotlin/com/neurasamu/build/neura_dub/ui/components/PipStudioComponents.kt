@@ -232,7 +232,9 @@ fun InteractivePipStageOverlay(
         val hitR = with(density) { 26.dp.toPx() }
         val borderStroke = with(density) { 1.6.dp.toPx() }
 
-        val gestureMod = if (isPipToolMode || selectedPipId != null) {
+        // Timeline-Only Selection Lock: preview screen NEVER selects or switches PiP clips.
+        // Only the clip explicitly selected in the bottom timeline can be moved/scaled/rotated on screen!
+        val gestureMod = if (selectedPipId != null) {
             Modifier.pointerInput(stageW, stageH) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -241,9 +243,8 @@ fun InteractivePipStageOverlay(
                     val activeList = latestClips.filter {
                         tNow in it.startTimeMs..(it.startTimeMs + it.durationMs)
                     }
-                    if (activeList.isEmpty()) return@awaitEachGesture
-
-                    val rawSel = activeList.find { it.id == latestSelectedId } ?: activeList.last()
+                    val lockedId = latestSelectedId ?: return@awaitEachGesture
+                    val rawSel = activeList.find { it.id == lockedId } ?: return@awaitEachGesture
                     val sel = UniversalKeyframeEngine.resolvePipClipAt(rawSel, tNow)
                     val (bw, bh) = PipLayerRenderer.computePipBoxSizePx(sel, stageW, stageH)
                     val cx = sel.x * stageW
@@ -293,33 +294,9 @@ fun InteractivePipStageOverlay(
                         startWidthFrac = sel.widthFrac
                         startRot = sel.rotationDeg
                     } else {
-                        // Hit-test active PIP clips using KEYFRAME-RESOLVED coordinates!
-                        var hitClip: PipClipItem? = null
-                        for (rawCand in activeList.asReversed()) {
-                            val cand = UniversalKeyframeEngine.resolvePipClipAt(rawCand, tNow)
-                            val (cw, ch) = PipLayerRenderer.computePipBoxSizePx(cand, stageW, stageH)
-                            val ccx = cand.x * stageW
-                            val ccy = cand.y * stageH
-                            val cr = Math.toRadians((-cand.rotationDeg).toDouble())
-                            val dx = downPos.x - ccx
-                            val dy = downPos.y - ccy
-                            val lx = dx * cos(cr).toFloat() - dy * sin(cr).toFloat()
-                            val ly = dx * sin(cr).toFloat() + dy * cos(cr).toFloat()
-                            if (abs(lx) <= cw * 0.56f && abs(ly) <= ch * 0.56f) {
-                                hitClip = cand
-                                break
-                            }
-                        }
-                        if (hitClip != null) {
-                            targetClipId = hitClip.id
-                            latestOnSelect(hitClip.id)
-                            dragMode = PipDragMode.MOVE
-                        } else {
-                            // Anywhere-on-Preview Drag: if a PIP is selected/active, hold & drag ANYWHERE on stage to move/zoom it!
-                            targetClipId = sel.id
-                            latestOnSelect(sel.id)
-                            dragMode = PipDragMode.MOVE
-                        }
+                        // Strictly move ONLY the timeline-selected PiP clip; never switch to another PiP from stage touch!
+                        targetClipId = sel.id
+                        dragMode = PipDragMode.MOVE
                     }
 
                     if (dragMode == PipDragMode.NONE) return@awaitEachGesture
@@ -431,9 +408,8 @@ fun InteractivePipStageOverlay(
 
             // 3. InShot-style white border + 4 corner handles for selected PIP (computed in draw phase!)
             val drawTimeMs = liveTimeState.longValue
-            val selectedClip = if (isPipToolMode) {
-                (pipClips.find { it.id == selectedPipId && drawTimeMs in it.startTimeMs..(it.startTimeMs + it.durationMs) }
-                    ?: pipClips.lastOrNull { drawTimeMs in it.startTimeMs..(it.startTimeMs + it.durationMs) })
+            val selectedClip = if (isPipToolMode && selectedPipId != null) {
+                pipClips.find { it.id == selectedPipId && drawTimeMs in it.startTimeMs..(it.startTimeMs + it.durationMs) }
                     ?.let { UniversalKeyframeEngine.resolvePipClipAt(it, drawTimeMs) }
             } else null
             if (isPipToolMode && selectedClip != null) {

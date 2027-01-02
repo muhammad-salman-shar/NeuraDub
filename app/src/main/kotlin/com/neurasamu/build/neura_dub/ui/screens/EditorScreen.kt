@@ -433,6 +433,7 @@ fun EditorScreen(
     var pipEditOpenTrigger by remember { mutableStateOf(0) }
     val isTextToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.TEXT
     var selectedTextClipId by remember { mutableStateOf<String?>(null) }
+    var selectedMaskLayerId by remember { mutableStateOf<String?>(null) }
     var isTextStyleEditorOpen by remember { mutableStateOf(false) }
     var isTextCreateStyleOpen by remember { mutableStateOf(false) }
     var isTextCreateAnimOpen by remember { mutableStateOf(false) }
@@ -654,6 +655,7 @@ fun EditorScreen(
                     }
                 },
                 isMaskToolActive = isMaskToolMode && activePipSubToolTarget == null,
+                selectedMaskLayerId = selectedMaskLayerId,
                 activePipMaskTarget = if (isMaskToolMode) activePipSubToolTarget else null,
                 editingPipBadgeLabel = activePipSubToolTarget?.label,
                 isPipToolMode = isPipToolMode,
@@ -731,11 +733,11 @@ fun EditorScreen(
                     pipAwareOnUpdate { s ->
                         val plan = s.activeEffectsPlan ?: return@pipAwareOnUpdate s
                         if (plan.maskLayers.isEmpty()) return@pipAwareOnUpdate s
-                        val rawMask = plan.maskLayers.last()
+                        val rawMask = plan.maskLayers.find { it.id == selectedMaskLayerId } ?: plan.maskLayers.last()
                         val resolved = UniversalKeyframeEngine.resolveMaskAt(rawMask, tMs)
                         val after = transform(resolved)
                         val recorded = ContextKeyframeRouter.autoRecordMaskChange(rawMask, resolved, after, tMs)
-                        val updated = plan.maskLayers.dropLast(1) + recorded
+                        val updated = plan.maskLayers.map { if (it.id == rawMask.id) recorded else it }
                         s.copy(activeEffectsPlan = plan.copy(maskLayers = updated))
                     }
                 },
@@ -906,6 +908,7 @@ fun EditorScreen(
                     isTextToolMode = isTextToolMode,
                     selectedTextClipId = selectedTextClipId,
                     isMaskToolMode = isMaskToolMode,
+                selectedMaskLayerId = selectedMaskLayerId,
                     isPipToolMode = isPipToolMode,
                     selectedPipClipId = selectedPipClipId,
                     isEffectToolMode = isEffectToolMode,
@@ -933,6 +936,7 @@ fun EditorScreen(
                 isTextToolMode = isTextToolMode,
                 selectedTextClipId = selectedTextClipId,
                 isMaskToolMode = isMaskToolMode,
+                selectedMaskLayerId = selectedMaskLayerId,
                 isPipToolMode = isPipToolMode,
                 selectedPipClipId = selectedPipClipId,
                 isEffectToolMode = isEffectToolMode,
@@ -1108,12 +1112,22 @@ fun EditorScreen(
                     )
                 }
             } else if (isMaskToolMode) {
+                val liveMaskPanelMs by currentTimeMsState.collectAsState()
                 MaskToolBottomPanel(
                     state = pipAwareProject.editState,
                     totalDurationMs = totalProjectDurMs,
+                    currentTimeMs = liveMaskPanelMs,
+                    selectedMaskId = selectedMaskLayerId,
+                    onSelectMask = { id -> selectedMaskLayerId = id },
                     onUpdateEdit = pipAwareOnUpdate,
-                    onCancel = { finishPipSubToolOrMain(confirm = false) },
-                    onConfirm = { finishPipSubToolOrMain(confirm = true) }
+                    onCancel = {
+                        selectedMaskLayerId = null
+                        finishPipSubToolOrMain(confirm = false)
+                    },
+                    onConfirm = {
+                        selectedMaskLayerId = null
+                        finishPipSubToolOrMain(confirm = true)
+                    }
                 )
             } else if (isKeyframeToolMode) {
                 val liveKfMs by currentTimeMsState.collectAsState()
@@ -1976,7 +1990,14 @@ fun EditorScreen(
                         s.copy(activeEffectsPlan = plan.copy(visualEffects = updated))
                     }
                 },
+                onTrimEffectEnd = { id ->
+                    val fx = pipAwareProject.editState.activeEffectsPlan?.visualEffects?.find { it.id == id }
+                    if (fx != null && com.neurasamu.build.neura_dub.media.OfflineCharacterFxEngine.isSubjectFxType(fx.type)) {
+                        onStartSubjectMaskExtraction(fx.id, fx.startMs, fx.durationMs, activePipSubToolId)
+                    }
+                },
                 onMoveEffect = { id, reqStartMs, reqLane ->
+                    var movedBodyFx: Pair<Long, Long>? = null
                     pipAwareOnUpdate { s ->
                         val plan = s.activeEffectsPlan ?: return@pipAwareOnUpdate s
                         val moving = plan.visualEffects.find { it.id == id } ?: return@pipAwareOnUpdate s
@@ -1986,10 +2007,60 @@ fun EditorScreen(
                         if (StripLaneCollisionEngine.hasOverlap(spans, desiredLane, clamped, moving.durationMs, excludeId = id)) {
                             return@pipAwareOnUpdate s
                         }
+                        if (com.neurasamu.build.neura_dub.media.OfflineCharacterFxEngine.isSubjectFxType(moving.type)) {
+                            movedBodyFx = clamped to moving.durationMs
+                        }
                         val updated = plan.visualEffects.map { fx ->
                             if (fx.id == id) fx.copy(startMs = clamped, laneIndex = desiredLane) else fx
                         }
                         s.copy(activeEffectsPlan = plan.copy(visualEffects = updated))
+                    }
+                    movedBodyFx?.let { (ns, nd) ->
+                        onStartSubjectMaskExtraction(id, ns, nd, activePipSubToolId)
+                    }
+                },
+                showMaskLanes = isMaskToolMode,
+                selectedMaskId = selectedMaskLayerId,
+                onSelectMask = { id -> selectedMaskLayerId = id },
+                onLiveTrimMaskLeft = { id, deltaMs ->
+                    pipAwareOnUpdate { s ->
+                        val plan = s.activeEffectsPlan ?: return@pipAwareOnUpdate s
+                        val updated = plan.maskLayers.map { ml ->
+                            if (ml.id == id) {
+                                val oldEnd = ml.startMs + ml.durationMs
+                                val newStart = (ml.startMs + deltaMs).coerceIn(0L, (oldEnd - 250L).coerceAtLeast(0L))
+                                ml.copy(startMs = newStart, durationMs = (oldEnd - newStart).coerceAtLeast(250L))
+                            } else ml
+                        }
+                        s.copy(activeEffectsPlan = plan.copy(maskLayers = updated))
+                    }
+                },
+                onLiveTrimMaskRight = { id, deltaMs ->
+                    pipAwareOnUpdate { s ->
+                        val plan = s.activeEffectsPlan ?: return@pipAwareOnUpdate s
+                        val updated = plan.maskLayers.map { ml ->
+                            if (ml.id == id) {
+                                val maxDur = (totalProjectDurMs - ml.startMs).coerceAtLeast(250L)
+                                ml.copy(durationMs = (ml.durationMs + deltaMs).coerceIn(250L, maxDur))
+                            } else ml
+                        }
+                        s.copy(activeEffectsPlan = plan.copy(maskLayers = updated))
+                    }
+                },
+                onMoveMask = { id, reqStartMs, reqLane ->
+                    pipAwareOnUpdate { s ->
+                        val plan = s.activeEffectsPlan ?: return@pipAwareOnUpdate s
+                        val moving = plan.maskLayers.find { it.id == id } ?: return@pipAwareOnUpdate s
+                        val clamped = reqStartMs.coerceIn(0L, (totalProjectDurMs - moving.durationMs).coerceAtLeast(0L))
+                        val desiredLane = reqLane.coerceIn(0, StripLaneCollisionEngine.MAX_STRIP_LANES - 1)
+                        val spans = plan.maskLayers.map { StripLaneCollisionEngine.Span(it.id, it.startMs, it.durationMs, it.laneIndex) }
+                        if (StripLaneCollisionEngine.hasOverlap(spans, desiredLane, clamped, moving.durationMs, excludeId = id)) {
+                            return@pipAwareOnUpdate s
+                        }
+                        val updated = plan.maskLayers.map { ml ->
+                            if (ml.id == id) ml.copy(startMs = clamped, laneIndex = desiredLane) else ml
+                        }
+                        s.copy(activeEffectsPlan = plan.copy(maskLayers = updated))
                     }
                 },
                 showKeyframeLanes = isKeyframeToolMode,
@@ -2597,6 +2668,7 @@ private fun StudioStagePreview(
     activePipCropTarget: PipClipItem? = null,
     onUpdatePipCrop: (String, Float, Float, Float, Float) -> Unit = { _, _, _, _, _ -> },
     isMaskToolActive: Boolean = false,
+    selectedMaskLayerId: String? = null,
     activePipMaskTarget: PipClipItem? = null,
     editingPipBadgeLabel: String? = null,
     isPipToolMode: Boolean = false,
@@ -2691,6 +2763,7 @@ private fun StudioStagePreview(
                 isCropToolActive = isCropToolActive,
                 onUpdateCrop = onUpdateCrop,
                 isMaskToolActive = isMaskToolActive,
+                selectedMaskLayerId = selectedMaskLayerId,
                 onUpdateMask = onUpdateMask,
                 isPlaying = isPlaying,
                 isProxyReady = perfTelemetry.isProxyReady,
@@ -2847,7 +2920,7 @@ private fun StudioStagePreview(
             if (activePipMaskTarget != null) {
                 val liveMaskMs by currentTimeMsState.collectAsState()
                 val resolvedPip = UniversalKeyframeEngine.resolvePipClipAt(activePipMaskTarget, liveMaskMs)
-                val resolvedMask = activePipMaskTarget.effectsPlan?.maskLayers?.lastOrNull()?.let {
+                val resolvedMask = (activePipMaskTarget.effectsPlan?.maskLayers?.find { it.id == selectedMaskLayerId } ?: activePipMaskTarget.effectsPlan?.maskLayers?.lastOrNull())?.let {
                     UniversalKeyframeEngine.resolveMaskAt(it, liveMaskMs)
                 }
                 if (resolvedMask != null) {

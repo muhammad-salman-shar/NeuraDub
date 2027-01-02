@@ -728,6 +728,8 @@ fun ProColorAdjustBottomScreen(
     var selectedCurveChannel by remember { mutableIntStateOf(0) } // 0=RGB, 1=R, 2=G, 3=B
     var savedLuts by remember { mutableStateOf<List<ImportedCubeLut>>(emptyList()) }
     var lutStatusMsg by remember { mutableStateOf<String?>(null) }
+    var showCreateLutDialog by remember { mutableStateOf(false) }
+    var createLutPrompt by remember { mutableStateOf("") }
 
     LaunchedEffect(activeTab) {
         if (activeTab == 2) {
@@ -1052,6 +1054,21 @@ fun ProColorAdjustBottomScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    // ✦ Create LUT (AI / Procedural 17³ .cube generator)
+                    Column(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xFF2B2312))
+                            .border(1.dp, Color(0xFFFFD54F), RoundedCornerShape(8.dp))
+                            .clickable { showCreateLutDialog = true }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text("✦ Create", color = Color(0xFFFFD54F), fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                        Text("AI LUT", color = Color(0xFFFFECB3), fontSize = 9.sp)
+                    }
+
                     // + Import .cube button
                     Column(
                         modifier = Modifier
@@ -1087,7 +1104,7 @@ fun ProColorAdjustBottomScreen(
                         Text("Off", color = Color(0xFF8E8E8E), fontSize = 9.sp)
                     }
 
-                    // Imported .cube LUTs
+                    // Imported & AI-Created .cube LUTs
                     savedLuts.forEach { lut ->
                         val sel = layer.lutPath == lut.filePath
                         Column(
@@ -1125,6 +1142,104 @@ fun ProColorAdjustBottomScreen(
                                 color = if (sel) Color(0xFF5EEAD4) else Color(0xFF8E8E8E),
                                 fontSize = 9.sp
                             )
+                        }
+                    }
+                }
+
+                if (showCreateLutDialog) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFF1F1F28))
+                            .border(1.dp, Color(0xFFFFD54F).copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("✦ Create AI 3D LUT (.cube)", color = Color(0xFFFFD54F), fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
+                            Text(
+                                text = "✕",
+                                color = Color(0xFFB0B0BE),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.clickable { showCreateLutDialog = false }
+                            )
+                        }
+                        androidx.compose.foundation.text.BasicTextField(
+                            value = createLutPrompt,
+                            onValueChange = { createLutPrompt = it },
+                            textStyle = androidx.compose.ui.text.TextStyle(color = Color.White, fontSize = 12.sp),
+                            cursorBrush = androidx.compose.ui.graphics.SolidColor(Color(0xFFFFD54F)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0xFF14141A))
+                                .border(1.dp, Color(0xFF3A3A48), RoundedCornerShape(8.dp))
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            decorationBox = { inner ->
+                                if (createLutPrompt.isBlank()) {
+                                    Text("e.g. Teal Orange Cinema, Warm Kodak Film, Cyberpunk Neon...", color = Color(0xFF777786), fontSize = 11.sp)
+                                }
+                                inner()
+                            }
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf("Teal Orange", "Kodak Warm", "Cyberpunk Neon", "Moody Dark", "Anime Pop", "Noir B&W").forEach { chip ->
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(Color(0xFF2B2B36))
+                                        .clickable { createLutPrompt = chip }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                ) {
+                                    Text(chip, color = Color(0xFFE0E0EA), fontSize = 10.sp)
+                                }
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0xFFFFD54F))
+                                .clickable {
+                                    val promptText = createLutPrompt.trim().ifBlank { "Teal Orange Cinema" }
+                                    scope.launch {
+                                        lutStatusMsg = "Generating 17³ .cube LUT..."
+                                        val created = withContext(Dispatchers.IO) {
+                                            val recipe = CubeLutEngine.synthesizeRecipeFromPrompt(promptText)
+                                            CubeLutEngine.generateAndSaveCubeLut(context, recipe, size = 17)
+                                        }
+                                        if (created != null) {
+                                            savedLuts = withContext(Dispatchers.IO) { CubeLutEngine.listSavedLuts(context) }
+                                            onUpdateLayer { l ->
+                                                l.copy(
+                                                    lutPath = created.filePath,
+                                                    lutName = created.name,
+                                                    lutStrength = 1.0f
+                                                )
+                                            }
+                                            lutStatusMsg = "Created & Applied ${created.name} (17³ .cube)"
+                                            showCreateLutDialog = false
+                                            createLutPrompt = ""
+                                        } else {
+                                            lutStatusMsg = "Could not generate LUT"
+                                        }
+                                    }
+                                }
+                                .padding(vertical = 7.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("Generate & Apply .cube LUT", color = Color(0xFF141418), fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
                         }
                     }
                 }

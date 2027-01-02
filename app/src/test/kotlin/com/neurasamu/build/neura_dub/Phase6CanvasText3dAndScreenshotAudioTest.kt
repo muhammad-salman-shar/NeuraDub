@@ -106,8 +106,8 @@ class Phase6CanvasText3dAndScreenshotAudioTest {
               "perspective": 8,
               "wrap_enabled": false,
               "keyframes": [
-                { "property": "rotate_y", "time_ms": 0, "value": 0 },
-                { "property": "rotate_y", "time_ms": 3000, "value": 360 }
+                { "property": "rotate_y", "time_ms": 0, "value": 0, "easing": "linear" },
+                { "property": "rotate_y", "time_ms": 3000, "value": 360, "easing": "linear" }
               ]
             }
           ]
