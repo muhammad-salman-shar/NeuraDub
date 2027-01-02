@@ -1547,7 +1547,7 @@ object MakeEffectsSanitizer {
         if (transitions.isNotEmpty()) activeModules++
         if (colorGrade.enabled || adjustmentLayers.isNotEmpty() || subjectFxLayers.isNotEmpty() || deleteIds.isNotEmpty()) activeModules++
         if (beatSync.enabled || subjectFx.enabled || collageLayers.isNotEmpty() || cutoutReveals.isNotEmpty() || motionGraphics.isNotEmpty()) activeModules++
-        if (kineticTexts.isNotEmpty() || pipKeyframes.isNotEmpty() || audioFx.enabled || overlayLayers.isNotEmpty() || sfxLayers.isNotEmpty() || maskLayers.isNotEmpty() || clearMaskLayers || audioAutomations.isNotEmpty()) activeModules++
+        if (kineticTexts.isNotEmpty() || stickyClips.isNotEmpty() || pipKeyframes.isNotEmpty() || audioFx.enabled || overlayLayers.isNotEmpty() || sfxLayers.isNotEmpty() || maskLayers.isNotEmpty() || clearMaskLayers || audioAutomations.isNotEmpty()) activeModules++
 
         if (activeModules == 0) {
             return SanitizeResult.Failure("No valid effects found in JSON. Copy a prompt card and ask AI for a NeuraDub JSON effect.")
@@ -2437,7 +2437,7 @@ object MakeEffectsSanitizer {
         val knownTopKeys = setOf(
             "schema_version", "schemaVersion", "canvas_ops", "canvasOps", "canvas",
             "timeline_ops", "timelineOps", "audio_ops", "audioOps", "visual_effects", "effects",
-            "kinetic_texts", "texts", "captions", "sfx_layers", "sfx", "camera_keyframes",
+            "kinetic_texts", "texts", "captions", "sticky_clips", "stickers", "sfx_layers", "sfx", "camera_keyframes",
             "speed_ramps", "transitions", "adjustment_layers", "overlay_layers", "mask_layers",
             "audio_automation", "color_grade", "audio_fx", "beat_sync", "cuts",
             "bake_and_reload", "bakeAndReload", "pipeline_ops", "pipelineOps", "precomp"

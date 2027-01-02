@@ -32,7 +32,7 @@ object StudioContractRegistry {
         "visual_effects", "visualeffects", "effects", "vfx",
         "transitions", "custom_transitions", "customtransitions",
         "color_grade", "colorgrade", "color", "adjust",
-        "adjustment_layers (including custom .cube LUTs via `lut_path`/`lut_name`/`lut_strength` & AI LUT creation) + Mask Layers Timeline (`mask_layers` with `lane_index`, `start_ms`, `duration_ms`, and per-layer `keyframes`) — adjustment_layers", "adjustmentlayers", "color_layers", "colorlayers",
+        "adjustment_layers", "adjustmentlayers", "color_layers", "colorlayers",
         "beat_sync", "beatsync",
         "subject_fx", "subjectfx",
         "subject_fx_layers", "subjectfxlayers",
@@ -43,7 +43,7 @@ object StudioContractRegistry {
         "sfx_layers", "sfx", "sfx_tracks", "sound_effects", "sfxlayers",
         "mask_layers", "masks", "masklayers",
         "audio_automations", "audioautomations", "audio_automation", "audio_sweeps", "sweeps",
-        "kinetic_texts & `sticky_clips` (Hybrid Sticky Tool: animated vectors `sparkle_burst`/`pulse_heart`/`neon_arrow`/`fire_ring`/`subscribe_pill`/`crown_gold`/`lightning_bolt`/`check_badge`/`star_spin`/`live_badge`/`warning_sign`/`boom_comic`, oversized emojis, GIF/PNG, 360° 3D camera `rotate_x`/`rotate_y`, `loop_anim`, & keyframes) — kinetic_texts", "kinetictexts", "texts", "captions", "subtitles",
+        "kinetic_texts", "sticky_clips", "stickyclips", "stickers", "kinetictexts", "texts", "captions", "subtitles",
         "audio_fx", "audiofx", "audio",
         "bake_and_reload", "bakeandreload", "precomp", "pipeline_ops", "pipelineops"
     )
@@ -124,6 +124,8 @@ object StudioContractRegistry {
   * 2-Pass Gimbal Stabilizer: `{ "op": "set_clip_stabilize", "clip_index": 0, "level": "off"|"low"|"standard"|"most_stable" }` (auto-runs offline KLT+RANSAC analysis).
 - Full PiP Internal Controls (`pip_ops` + `timeline_ops`: `split_pip`/`copy_pip`/`duplicate_pip`/`delete_pip`): Every PiP sub-tool is controllable per PiP (`pip_id` or `pip_index`): Edit (`x`, `y`, `width_frac`, `rotation_deg`, `opacity`, `flip_horizontal`, `corner_radius`, `border_width`, `border_color`, `lane_index`), `blend_mode`, `blur_radius`, `camera`, `crop`, `animation_in`/`animation_out`/`combo_animations`, `visual_effects`, `overlay_layers`, `mask`/`mask_layers`, `chroma_key`/`clear_cutout`, `background_color`, `filter_preset`/`adjustment_layers`, Duration (`start_ms`, `duration_ms`, `trim_start_ms`), Speed (`speed`, `speed_ramps`, `clear_speed_ramps`), `volume`, `is_reversed`/`toggle_reverse`, `replace_storage_uri`, and `action`: `"split"|"copy"|"duplicate"|"delete"` (plus `split_at_ms`).
 - Text Tool (`kinetic_texts` + `clear_texts` + `delete_ids`): Updates existing manual/AI text clips in-place when `id` matches, creates new styled clips otherwise.
+- Hybrid Sticky Tool (`sticky_clips` / `stickers`): Supports animated offline vectors (`sparkle_burst|pulse_heart|neon_arrow|fire_ring|subscribe_pill|crown_gold|lightning_bolt|check_badge|star_spin|live_badge|warning_sign|boom_comic`), emojis, GIF/PNG/AI art, 360° 3D camera (`rotate_x`, `rotate_y`, `perspective`), `loop_anim` (`none|pulse|float|spin|wiggle|bounce`), and per-sticky `keyframes`.
+- Mask Layers Timeline (`mask_layers`): Supports multi-layer masks with `lane_index`, `start_ms`, `duration_ms`, and per-layer `keyframes`.
 - GPU Optical Flow Smooth Slow-Mo: Set root `"smooth_slow_mo": true` together with `set_clip_speed` (< 0.95x) or `speed_ramps` to synthesize crisp motion-compensated intermediate frames on GPU during export (zero blur, full HD).
 - Pro AI Text Styles & Custom Text Animations inside `kinetic_texts`: Supports 13 fonts (bold|sans|serif|condensed|mono|display|thin|light|medium|slab|casual|cursive|wide), is_bold, is_italic, is_all_caps, letter_spacing, skew_x (-0.45..0.45), gradient_enabled + gradient_start/gradient_mid/gradient_end/gradient_angle_deg, glow_enabled + glow_color/glow_radius, shadow_color/shadow_radius/shadow_offset_x/shadow_offset_y, label_corner_dp, style_name, 360° 3D Text Camera (`pos_x`/`pos_y`: `-1.5..2.5`, giant full-screen `scale`: `0.15..14.0`, `font_size`: `12..160`, `rotation_deg`: `-360..360`, 3D `rotate_x`/`rotate_y`: `-360..360`, `perspective`: `4..30`, `wrap_enabled`: `false` free-overflow by default or `true` box-wrap, plus `rotate_x`/`rotate_y` keyframes), AND inline custom JSON text motion via `custom_anim_in` / `custom_anim_out` { "easing": "elastic|bounce|overshoot|ease_out", "scale_from", "scale_to", "offset_x_from", "offset_y_from", "rotation_from", "alpha_from", "shake_amp", "pulse_amp", "typewriter" }.
 - Animation Tool v4 (`combo_animations` + `pip_ops`): Supports all In/Out/Combo motions (`zoom_burst|slide_left|slide_right|slide|shake_in|pop|spin|swing`), `phase` (`in|out|combo|custom` — `out` reverses cleanly toward exit), `start_ms`, `duration_ms` (`120..5000`) or `end_ms`, `intensity` (`5..100`, synced 1:1 with UI slider), `lane_index`, `clip_index`, `compound_steps`, `keyframes` (`fx_intensity`), plus `clear_combo_animations` and PiP `animation_in`/`animation_out`/`combo_animations`.
