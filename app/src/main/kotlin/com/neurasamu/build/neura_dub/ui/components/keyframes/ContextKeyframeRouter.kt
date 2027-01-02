@@ -539,44 +539,45 @@ object ContextKeyframeRouter {
     ): StickyClipItem {
         if (!UniversalKeyframeEngine.hasAnyKeyframes(rawClip.keyframeChannels)) return after
         val localMs = (globalTimeMs - rawClip.startMs).coerceIn(0L, rawClip.durationMs.coerceAtLeast(1L))
-        var channels = rawClip.keyframeChannels
-        if (abs(after.posX - resolvedBefore.posX) > 0.0005f) {
-            channels = UniversalKeyframeEngine.upsertKeyframe(channels, AnimatableProperty.POS_X, localMs, after.posX)
+        val deltas = mutableMapOf<AnimatableProperty, Float>()
+        if (abs(after.posX - resolvedBefore.posX) > 0.00001f) deltas[AnimatableProperty.POS_X] = after.posX
+        if (abs(after.posY - resolvedBefore.posY) > 0.00001f) deltas[AnimatableProperty.POS_Y] = after.posY
+        if (abs(after.scale - resolvedBefore.scale) > 0.0001f) deltas[AnimatableProperty.SCALE_X] = after.scale
+        if (abs(after.rotationDeg - resolvedBefore.rotationDeg) > 0.005f) deltas[AnimatableProperty.ROTATION] = after.rotationDeg
+        if (abs(after.rotateXDeg - resolvedBefore.rotateXDeg) > 0.005f) deltas[AnimatableProperty.ROTATE_X] = after.rotateXDeg
+        if (abs(after.rotateYDeg - resolvedBefore.rotateYDeg) > 0.005f) deltas[AnimatableProperty.ROTATE_Y] = after.rotateYDeg
+        if (abs(after.opacity - resolvedBefore.opacity) > 0.0005f) deltas[AnimatableProperty.OPACITY] = after.opacity
+        if (deltas.isEmpty()) {
+            return after.copy(
+                posX = rawClip.posX,
+                posY = rawClip.posY,
+                scale = rawClip.scale,
+                rotationDeg = rawClip.rotationDeg,
+                rotateXDeg = rawClip.rotateXDeg,
+                rotateYDeg = rawClip.rotateYDeg,
+                opacity = rawClip.opacity,
+                keyframeChannels = rawClip.keyframeChannels
+            )
         }
-        if (abs(after.posY - resolvedBefore.posY) > 0.0005f) {
-            channels = UniversalKeyframeEngine.upsertKeyframe(channels, AnimatableProperty.POS_Y, localMs, after.posY)
+        if (AnimatableProperty.POS_X in deltas || AnimatableProperty.POS_Y in deltas) {
+            deltas[AnimatableProperty.POS_X] = after.posX
+            deltas[AnimatableProperty.POS_Y] = after.posY
         }
-        if (abs(after.scale - resolvedBefore.scale) > 0.002f) {
-            channels = UniversalKeyframeEngine.upsertKeyframe(channels, AnimatableProperty.SCALE_X, localMs, after.scale)
-        }
-        if (abs(after.rotationDeg - resolvedBefore.rotationDeg) > 0.1f) {
-            channels = UniversalKeyframeEngine.upsertKeyframe(channels, AnimatableProperty.ROTATION, localMs, after.rotationDeg)
-        }
-        if (abs(after.rotateXDeg - resolvedBefore.rotateXDeg) > 0.1f) {
-            channels = UniversalKeyframeEngine.upsertKeyframe(channels, AnimatableProperty.ROTATE_X, localMs, after.rotateXDeg)
-        }
-        if (abs(after.rotateYDeg - resolvedBefore.rotateYDeg) > 0.1f) {
-            channels = UniversalKeyframeEngine.upsertKeyframe(channels, AnimatableProperty.ROTATE_Y, localMs, after.rotateYDeg)
-        }
-        if (abs(after.opacity - resolvedBefore.opacity) > 0.005f) {
-            channels = UniversalKeyframeEngine.upsertKeyframe(channels, AnimatableProperty.OPACITY, localMs, after.opacity)
-        }
-        return rawClip.copy(
-            posX = after.posX,
-            posY = after.posY,
-            scale = after.scale,
-            rotationDeg = after.rotationDeg,
-            rotateXDeg = after.rotateXDeg,
-            rotateYDeg = after.rotateYDeg,
-            flipX = after.flipX,
-            flipY = after.flipY,
-            opacity = after.opacity,
-            animIn = after.animIn,
-            animOut = after.animOut,
-            loopAnim = after.loopAnim,
-            animSpeed = after.animSpeed,
-            cameraPerspective = after.cameraPerspective,
-            keyframeChannels = channels
+        val nextCh = UniversalKeyframeEngine.autoRecordIfKeyframed(
+            channels = rawClip.keyframeChannels,
+            localTimeMs = localMs,
+            updates = deltas,
+            toleranceMs = KF_SNAP_TOLERANCE_MS
+        )
+        return after.copy(
+            posX = rawClip.posX,
+            posY = rawClip.posY,
+            scale = rawClip.scale,
+            rotationDeg = rawClip.rotationDeg,
+            rotateXDeg = rawClip.rotateXDeg,
+            rotateYDeg = rawClip.rotateYDeg,
+            opacity = rawClip.opacity,
+            keyframeChannels = nextCh
         )
     }
 

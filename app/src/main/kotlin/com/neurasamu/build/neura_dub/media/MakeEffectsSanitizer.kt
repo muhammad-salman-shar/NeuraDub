@@ -1497,8 +1497,8 @@ object MakeEffectsSanitizer {
             clearMaskLayers = clearMaskLayers,
             maskLayers = capWithWarning(maskLayers, 32, "mask_layers"),
             audioAutomations = capWithWarning(audioAutomations, 32, "audio_automation"),
-            kineticTexts = capWithWarning(kineticTexts,
-            stickyClips = stickyClips, 160, "kinetic_texts"),
+            kineticTexts = capWithWarning(kineticTexts, 160, "kinetic_texts"),
+            stickyClips = capWithWarning(stickyClips, 96, "sticky_clips"),
             pipKeyframes = capWithWarning(pipKeyframes, 32, "pip_keyframes"),
             audioFx = audioFx,
             bakeAndReload = run {
