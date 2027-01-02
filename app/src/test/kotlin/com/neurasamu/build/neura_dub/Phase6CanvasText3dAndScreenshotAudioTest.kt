@@ -21,6 +21,7 @@ class Phase6CanvasText3dAndScreenshotAudioTest {
     fun screenshotClipCreatesExactSilentGapBetweenSplitPartsInExportAudio() {
         val part1 = VideoClipItem(
             id = "clip_left",
+            label = "Part 1",
             uriString = "content://video/1",
             durationMs = 10_000L,
             trimStartRatio = 0f,
@@ -30,6 +31,7 @@ class Phase6CanvasText3dAndScreenshotAudioTest {
         )
         val screenshot = VideoClipItem(
             id = "clip_shot",
+            label = "Screenshot",
             uriString = "file:///shot.png",
             durationMs = 2_000L, // 2000ms silent freeze frame
             isPhoto = true,
@@ -39,6 +41,7 @@ class Phase6CanvasText3dAndScreenshotAudioTest {
         )
         val part2 = VideoClipItem(
             id = "clip_right",
+            label = "Part 2",
             uriString = "content://video/1",
             durationMs = 10_000L,
             trimStartRatio = 0.4f,
@@ -78,12 +81,12 @@ class Phase6CanvasText3dAndScreenshotAudioTest {
             wrapEnabled = false
         )
         val mFree = TextClipRenderer.estimateNormalizedBounds(giantText, 1080f, 1920f)
-        assertEquals("Free-overflow must keep single line without breaking mid-word", 1, mFree.lineCount)
-        assertTrue("Giant text/emoji must exceed stage width when scaled up", mFree.widthNorm > 1.2f)
+        assertEquals("Free-overflow must keep single line without breaking mid-word", 1, mFree.estimatedLines)
+        assertTrue("Giant text/emoji must exceed stage width when scaled up", mFree.widthFrac > 1.2f)
 
         val wrappedText = giantText.copy(wrapEnabled = true, maxWidthRatio = 0.7f)
         val mWrap = TextClipRenderer.estimateNormalizedBounds(wrappedText, 1080f, 1920f)
-        assertTrue("Wrap Box mode must wrap wide text onto multiple lines", mWrap.lineCount > 1)
+        assertTrue("Wrap Box mode must wrap wide text onto multiple lines", mWrap.estimatedLines > 1)
 
         val aiJson = """
         {
