@@ -2322,7 +2322,9 @@ object MakeEffectsSanitizer {
                     "pos_x", "posx", "x" -> if (AnimatableProperty.POS_X in allowedProps) AnimatableProperty.POS_X else AnimatableProperty.MASK_POS_X
                     "pos_y", "posy", "y" -> if (AnimatableProperty.POS_Y in allowedProps) AnimatableProperty.POS_Y else AnimatableProperty.MASK_POS_Y
                     "scale", "scale_x", "scalex", "zoom", "width_frac", "widthfrac" -> AnimatableProperty.SCALE_X
-                    "rotation", "rotation_deg", "rotationdeg", "angle" -> if (AnimatableProperty.ROTATION in allowedProps) AnimatableProperty.ROTATION else AnimatableProperty.MASK_ROTATION
+                    "rotation", "rotation_deg", "rotationdeg", "angle", "rotate_z" -> if (AnimatableProperty.ROTATION in allowedProps) AnimatableProperty.ROTATION else AnimatableProperty.MASK_ROTATION
+                    "rotate_x", "rotatex", "tilt_x", "pitch" -> AnimatableProperty.ROTATE_X
+                    "rotate_y", "rotatey", "yaw" -> AnimatableProperty.ROTATE_Y
                     "opacity", "alpha" -> AnimatableProperty.OPACITY
                     "letter_spacing", "letterspacing", "tracking", "text_tracking" -> AnimatableProperty.TEXT_TRACKING
                     "mask_pos_x", "mask_x", "maskposx" -> AnimatableProperty.MASK_POS_X

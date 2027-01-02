@@ -96,7 +96,8 @@ class Phase3RenderAndMetricsTest {
 
         val longWrapped = plain.copy(
             text = "THIS IS A VERY LONG HEADLINE THAT MUST WRAP ACROSS MULTIPLE LINES",
-            maxWidthRatio = 0.45f
+            maxWidthRatio = 0.45f,
+            wrapEnabled = true
         )
         val mWrap = TextClipRenderer.estimateNormalizedBounds(longWrapped, 1080f, 1920f)
         assertTrue("Expected multi-line wrap (>= 3 lines), got ${mWrap.estimatedLines}", mWrap.estimatedLines >= 3)
