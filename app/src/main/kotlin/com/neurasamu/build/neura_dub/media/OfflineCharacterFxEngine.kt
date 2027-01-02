@@ -645,16 +645,21 @@ object OfflineCharacterFxEngine {
         if (w <= 4 || h <= 4 || outerDist.size < w * h || innerDist.size < w * h) {
             return FloatArray(0) to FloatArray(0)
         }
-        val rawPts = ArrayList<Pair<Float, Float>>(256)
+        val rawPts = ArrayList<Pair<Float, Float>>(512)
         var sumX = 0f
         var sumY = 0f
-        val step = max(1, min(w, h) / 96)
-        for (y in 2 until h - 2 step step) {
+        for (y in 1 until h - 1) {
             val row = y * w
-            for (x in 2 until w - 2 step step) {
-                val od = outerDist[row + x].toInt() and 0xFF
-                val id = innerDist[row + x].toInt() and 0xFF
-                if (od in 1..18 || (od == 0 && id in 1..22)) {
+            val up = row - w
+            val dn = row + w
+            for (x in 1 until w - 1) {
+                if ((outerDist[row + x].toInt() and 0xFF) != 0) continue
+                val touchesOutside =
+                    (outerDist[row + x - 1].toInt() and 0xFF) > 0 ||
+                    (outerDist[row + x + 1].toInt() and 0xFF) > 0 ||
+                    (outerDist[up + x].toInt() and 0xFF) > 0 ||
+                    (outerDist[dn + x].toInt() and 0xFF) > 0
+                if (touchesOutside) {
                     val nx = x.toFloat() / w.toFloat()
                     val ny = y.toFloat() / h.toFloat()
                     rawPts.add(nx to ny)
