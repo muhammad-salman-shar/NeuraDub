@@ -339,7 +339,7 @@ object CubeLutEngine {
         val q = prompt.lowercase(java.util.Locale.US).trim()
         val baseName = prompt.trim()
             .replace(Regex("[^A-Za-z0-9 ]"), "")
-            .split(Regex("\s+"))
+            .split(Regex("\\s+"))
             .filter { it.isNotBlank() }
             .take(3)
             .joinToString("_")
@@ -391,14 +391,10 @@ object CubeLutEngine {
         val n = size.coerceIn(9, 33)
         val sb = StringBuilder(n * n * n * 24 + 128)
         val safeTitle = recipe.name.replace(Regex("[^A-Za-z0-9_ -]"), "").ifBlank { "AI_LUT" }
-        sb.append("TITLE "").append(safeTitle).append(""
-")
-        sb.append("LUT_3D_SIZE ").append(n).append("
-")
-        sb.append("DOMAIN_MIN 0.0 0.0 0.0
-")
-        sb.append("DOMAIN_MAX 1.0 1.0 1.0
-")
+        sb.append("TITLE \"").append(safeTitle).append("\"\n")
+        sb.append("LUT_3D_SIZE ").append(n).append("\n")
+        sb.append("DOMAIN_MIN 0.0 0.0 0.0\n")
+        sb.append("DOMAIN_MAX 1.0 1.0 1.0\n")
 
         val expMult = Math.pow(2.0, recipe.exposure.coerceIn(-1.2f, 1.2f).toDouble()).toFloat()
         val con = recipe.contrast.coerceIn(-0.7f, 0.9f)
@@ -452,8 +448,7 @@ object CubeLutEngine {
                     g = (fade + g * (1f - fade)).coerceIn(0f, 1f)
                     b = (fade + b * (1f - fade)).coerceIn(0f, 1f)
 
-                    sb.append(String.format(java.util.Locale.US, "%.5f %.5f %.5f
-", r, g, b))
+                    sb.append(String.format(java.util.Locale.US, "%.5f %.5f %.5f\n", r, g, b))
                 }
             }
         }
@@ -485,5 +480,4 @@ object CubeLutEngine {
             null
         }
     }
-
 }
