@@ -43,7 +43,7 @@ object StudioContractRegistry {
         "sfx_layers", "sfx", "sfx_tracks", "sound_effects", "sfxlayers",
         "mask_layers", "masks", "masklayers",
         "audio_automations", "audioautomations", "audio_automation", "audio_sweeps", "sweeps",
-        "kinetic_texts", "kinetictexts", "texts", "captions", "subtitles",
+        "kinetic_texts & `sticky_clips` (Hybrid Sticky Tool: animated vectors `sparkle_burst`/`pulse_heart`/`neon_arrow`/`fire_ring`/`subscribe_pill`/`crown_gold`/`lightning_bolt`/`check_badge`/`star_spin`/`live_badge`/`warning_sign`/`boom_comic`, oversized emojis, GIF/PNG, 360° 3D camera `rotate_x`/`rotate_y`, `loop_anim`, & keyframes) — kinetic_texts", "kinetictexts", "texts", "captions", "subtitles",
         "audio_fx", "audiofx", "audio",
         "bake_and_reload", "bakeandreload", "precomp", "pipeline_ops", "pipelineops"
     )

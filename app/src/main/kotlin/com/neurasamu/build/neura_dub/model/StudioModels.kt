@@ -269,6 +269,42 @@ data class TextClipItem(
     fun endMs(): Long = startMs + durationMs.coerceAtLeast(300L)
 }
 
+@Serializable
+data class StickyClipItem(
+    val id: String,
+    val kind: String = "vector", // "emoji" | "vector" | "image" | "gif" | "ai_art"
+    val label: String = "Sticker",
+    val emoji: String = "🔥",
+    val vectorPresetId: String = "sparkle_burst",
+    val customVectorJson: String = "",
+    val filePath: String = "",
+    val startMs: Long = 0L,
+    val durationMs: Long = 3_000L,
+    val laneIndex: Int = 0,
+    val posX: Float = 0.5f,
+    val posY: Float = 0.5f,
+    val scale: Float = 1.0f,
+    val rotationDeg: Float = 0f,
+    val rotateXDeg: Float = 0f,
+    val rotateYDeg: Float = 0f,
+    val cameraPerspective: Float = 12f,
+    val flipX: Boolean = false,
+    val flipY: Boolean = false,
+    val opacity: Float = 1.0f,
+    val accentColorHex: Long = 0xFF00E5FFL,
+    val secondaryColorHex: Long = 0xFFFFD54FL,
+    val animIn: String = "pop",
+    val animOut: String = "fade",
+    val loopAnim: String = "pulse", // "none" | "pulse" | "float" | "spin" | "wiggle" | "bounce"
+    val animInDurationMs: Long = 380L,
+    val animOutDurationMs: Long = 340L,
+    val animSpeed: Float = 1.0f,
+    val isAiGenerated: Boolean = false,
+    val keyframeChannels: Map<AnimatableProperty, KeyframeChannel> = emptyMap()
+) {
+    fun endMs(): Long = startMs + durationMs.coerceAtLeast(250L)
+}
+
 
 @Serializable
 data class PipClipItem(
@@ -389,6 +425,7 @@ data class EditSnapshot(
     val captionText: String = "",
     val audioClips: List<AudioClipItem> = emptyList(),
     val textClips: List<TextClipItem> = emptyList(),
+    val stickyClips: List<StickyClipItem> = emptyList(),
     val enhanceEngineEnabled: Boolean = true,
     val latestDubWavPath: String? = null,
     val voicePreset: String = "Studio Clean",
@@ -508,6 +545,7 @@ enum class VideoTool(val title: String, val subtitle: String) {
     BACKGROUND("Add BG", "Colors, gradients & image background"),
     FILTER("Filter", "Brightness, contrast & saturation"),
     TEXT("Text", "Subtitles, styling & motion"),
+    STICKY("Sticky", "Stickers, vectors, GIF & AI avatar"),
     MAKE_EFFECTS("AI Edit", "AI programmable JSON effects"),
     DURATION("Duration", "Photo clip time 0.1s-600s"),
     PIP("PIP", "Photo & video Picture-in-Picture"),

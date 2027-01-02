@@ -13,6 +13,7 @@ import com.neurasamu.build.neura_dub.model.EffectsCutAction
 import com.neurasamu.build.neura_dub.model.EffectsCutoutRevealItem
 import com.neurasamu.build.neura_dub.model.EffectsFreezeFrame
 import com.neurasamu.build.neura_dub.model.EffectsKineticTextSpec
+import com.neurasamu.build.neura_dub.model.EffectsStickySpec
 import com.neurasamu.build.neura_dub.audio.ProceduralSfxSynthesizer
 import com.neurasamu.build.neura_dub.model.EffectsMotionGraphicItem
 import com.neurasamu.build.neura_dub.model.EffectsOverlayLayer
@@ -1054,6 +1055,60 @@ object MakeEffectsSanitizer {
             )
         }
 
+        // 7A-2. Hybrid Sticky Clips (Animated Vectors, Emojis, GIF/PNG, AI Stickers + 360° 3D Camera + Keyframes)
+        val stickyClips = mutableListOf<EffectsStickySpec>()
+        root.arrAny("sticky_clips", "stickyClips", "stickers")?.forEachIndexed { idx, el ->
+            val o = el as? JsonObject ?: return@forEachIndexed
+            val st = (o.timeMsAny("start_ms", "time_ms", "startMs") ?: 0L).coerceIn(0L, 3_600_000L)
+            val endOpt = o.timeMsAny("end_ms", "endMs")
+            val dur = (o.timeMsAny("duration_ms", "durationMs", "dur_ms") ?: if (endOpt != null) (endOpt - st) else 3_000L)
+                .coerceIn(250L, 600_000L)
+            val rawKind = normalizeToken(o.strAny("kind", "type") ?: "vector")
+            val kind = if (rawKind in setOf("emoji", "vector", "image", "gif", "ai_art")) rawKind else "vector"
+            val sId = o.strAny("id")?.take(48)?.ifBlank { null } ?: "ai_stk_$idx"
+            stickyClips += EffectsStickySpec(
+                id = sId,
+                kind = kind,
+                label = (o.strAny("label", "name", "title") ?: "Sticker").take(36),
+                emoji = (o.strAny("emoji") ?: "🔥").take(8),
+                vectorPresetId = normalizeToken(o.strAny("vector_preset", "vectorPresetId", "preset") ?: "sparkle_burst").ifBlank { "sparkle_burst" },
+                customVectorJson = ((o["custom_vector"] as? JsonObject)?.toString() ?: o.strAny("custom_vector_json", "customVectorJson")).orEmpty(),
+                filePath = o.strAny("file_path", "filePath", "path").orEmpty().take(320),
+                startMs = st,
+                durationMs = dur,
+                posX = (o.floatAny("x", "pos_x", "posX") ?: 0.5f).coerceIn(-1.5f, 2.5f),
+                posY = (o.floatAny("y", "pos_y", "posY") ?: 0.5f).coerceIn(-1.5f, 2.5f),
+                scale = (o.floatAny("scale", "zoom") ?: 1.0f).coerceIn(0.15f, 12.0f),
+                rotationDeg = (o.floatAny("rotation", "rotation_deg", "rotationDeg", "rotate_z") ?: 0f).coerceIn(-360f, 360f),
+                rotateXDeg = (o.floatAny("rotate_x", "rotateX", "tilt_x", "pitch") ?: 0f).coerceIn(-360f, 360f),
+                rotateYDeg = (o.floatAny("rotate_y", "rotateY", "yaw") ?: 0f).coerceIn(-360f, 360f),
+                cameraPerspective = (o.floatAny("perspective", "camera_perspective") ?: 12f).coerceIn(4f, 30f),
+                flipX = o.boolAny("flip_x", "flipX") ?: false,
+                flipY = o.boolAny("flip_y", "flipY") ?: false,
+                opacity = (o.floatAny("opacity", "alpha") ?: 1f).let { if (it > 1.5f) it / 100f else it }.coerceIn(0f, 1f),
+                accentColorHex = parseColorHex(o.strAny("accent_color", "color", "accentColor")) ?: 0xFF00E5FFL,
+                secondaryColorHex = parseColorHex(o.strAny("secondary_color", "secondaryColor")) ?: 0xFFFFD54FL,
+                animIn = normalizeToken(o.strAny("anim_in", "animIn") ?: "pop").ifBlank { "pop" },
+                animOut = normalizeToken(o.strAny("anim_out", "animOut") ?: "fade").ifBlank { "fade" },
+                loopAnim = normalizeToken(o.strAny("loop_anim", "loopAnim", "loop") ?: "pulse").ifBlank { "pulse" },
+                animSpeed = (o.floatAny("anim_speed", "animSpeed", "speed") ?: 1.0f).coerceIn(0.25f, 3.0f),
+                keyframeChannels = parseKeyframeChannels(
+                    arr = o.arrAny("keyframes", "keyframe_channels", "kf"),
+                    allowedProps = setOf(
+                        AnimatableProperty.POS_X,
+                        AnimatableProperty.POS_Y,
+                        AnimatableProperty.SCALE_X,
+                        AnimatableProperty.ROTATION,
+                        AnimatableProperty.ROTATE_X,
+                        AnimatableProperty.ROTATE_Y,
+                        AnimatableProperty.OPACITY
+                    ),
+                    clipStartMs = st,
+                    clipDurationMs = dur
+                )
+            )
+        }
+
         // 7B. Audio Sync & FX
         val audObj = root.objAny("audio_fx", "audio", "sound", "audioFx")
         val audioFx = if (audObj != null) {
@@ -1442,7 +1497,8 @@ object MakeEffectsSanitizer {
             clearMaskLayers = clearMaskLayers,
             maskLayers = capWithWarning(maskLayers, 32, "mask_layers"),
             audioAutomations = capWithWarning(audioAutomations, 32, "audio_automation"),
-            kineticTexts = capWithWarning(kineticTexts, 160, "kinetic_texts"),
+            kineticTexts = capWithWarning(kineticTexts,
+            stickyClips = stickyClips, 160, "kinetic_texts"),
             pipKeyframes = capWithWarning(pipKeyframes, 32, "pip_keyframes"),
             audioFx = audioFx,
             bakeAndReload = run {

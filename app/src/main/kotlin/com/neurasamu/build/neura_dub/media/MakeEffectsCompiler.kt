@@ -25,6 +25,7 @@ import com.neurasamu.build.neura_dub.model.EffectsCutoutRevealItem
 import com.neurasamu.build.neura_dub.model.EffectsMotionGraphicItem
 import com.neurasamu.build.neura_dub.model.EffectsVisualItem
 import com.neurasamu.build.neura_dub.model.MakeEffectsSpec
+import com.neurasamu.build.neura_dub.model.StickyClipItem
 import com.neurasamu.build.neura_dub.model.TextClipItem
 import com.neurasamu.build.neura_dub.model.VideoClipItem
 import java.util.UUID
@@ -1248,6 +1249,47 @@ object MakeEffectsCompiler {
                 addedTexts++
             }
             next = next.copy(textClips = mergedTexts)
+        }
+
+        // MODULE 7A-1A: Hybrid Sticky Clips (Animated Vectors, Emojis, GIF/PNG, AI Stickers + 3D Camera + Keyframes)
+        if (spec.stickyClips.isNotEmpty()) {
+            val mergedStickies = if (spec.mode.equals("merge", ignoreCase = true)) next.stickyClips.toMutableList() else next.stickyClips.filterNot { it.isAiGenerated }.toMutableList()
+            for ((idx, sk) in spec.stickyClips.withIndex()) {
+                val sid = sk.id.trim().ifBlank { "ai_stk_$idx" }
+                mergedStickies.removeAll { it.id == sid }
+                val lane = StickyTimelineEngine.findFirstFreeLane(mergedStickies, sk.startMs, sk.durationMs)
+                mergedStickies += StickyClipItem(
+                    id = sid,
+                    kind = sk.kind,
+                    label = sk.label,
+                    emoji = sk.emoji,
+                    vectorPresetId = sk.vectorPresetId,
+                    customVectorJson = sk.customVectorJson,
+                    filePath = sk.filePath,
+                    startMs = sk.startMs.coerceIn(0L, totalDurationMs.coerceAtLeast(1000L)),
+                    durationMs = sk.durationMs.coerceIn(250L, 600_000L),
+                    laneIndex = lane,
+                    posX = sk.posX.coerceIn(-1.5f, 2.5f),
+                    posY = sk.posY.coerceIn(-1.5f, 2.5f),
+                    scale = sk.scale.coerceIn(0.15f, 12.0f),
+                    rotationDeg = sk.rotationDeg,
+                    rotateXDeg = sk.rotateXDeg.coerceIn(-360f, 360f),
+                    rotateYDeg = sk.rotateYDeg.coerceIn(-360f, 360f),
+                    cameraPerspective = sk.cameraPerspective.coerceIn(4f, 30f),
+                    flipX = sk.flipX,
+                    flipY = sk.flipY,
+                    opacity = sk.opacity.coerceIn(0f, 1f),
+                    accentColorHex = sk.accentColorHex,
+                    secondaryColorHex = sk.secondaryColorHex,
+                    animIn = sk.animIn,
+                    animOut = sk.animOut,
+                    loopAnim = sk.loopAnim,
+                    animSpeed = sk.animSpeed.coerceIn(0.25f, 3.0f),
+                    isAiGenerated = true,
+                    keyframeChannels = sk.keyframeChannels
+                )
+            }
+            next = next.copy(stickyClips = mergedStickies)
         }
 
         // MODULE 7A-1B: Build 19 Virtual Storage PiP & Canvas Background Ops

@@ -127,6 +127,17 @@ object StudioExportEngine {
                 if (isAnim) sb.append('@').append(globalTimeMs)
             }
         }
+        for (sc in state.stickyClips) {
+            val endMs = sc.endMs()
+            if (globalTimeMs >= sc.startMs && globalTimeMs < endMs.coerceAtLeast(sc.startMs + 1L)) {
+                sb.append('S').append(sc.id)
+                val isAnim = sc.loopAnim != "none" || sc.kind == "gif" ||
+                    (sc.animIn != "none" && globalTimeMs - sc.startMs <= sc.animInDurationMs + 50L) ||
+                    (sc.animOut != "none" && endMs - globalTimeMs <= sc.animOutDurationMs + 50L) ||
+                    sc.keyframeChannels.isNotEmpty()
+                if (isAnim) sb.append('@').append(globalTimeMs)
+            }
+        }
         for (pc in state.pipClips) {
             if (PipEffectsRuntime.isPipActiveAt(pc, globalTimeMs)) {
                 val endMs = pc.startTimeMs + pc.durationMs
@@ -2062,7 +2073,7 @@ object StudioExportEngine {
             state.pipClips.any { GpuBlendModeEngine.isTrueBlend(it.blendMode) } ||
                 (state.activeEffectsPlan?.overlayLayers?.any { GpuBlendModeEngine.isTrueBlend(it.blendMode) } == true) ||
                 (state.activeEffectsPlan?.visualEffects?.any { fx -> fx.compoundOverlays.any { GpuBlendModeEngine.isTrueBlend(it.blendMode) } } == true)
-        private val hasDynamicOverlay: Boolean = state.textClips.isNotEmpty() || hasEffectsPlan || state.pipClips.isNotEmpty() || hasGpuBlendedLayers
+        private val hasDynamicOverlay: Boolean = state.textClips.isNotEmpty() || state.stickyClips.isNotEmpty() || hasEffectsPlan || state.pipClips.isNotEmpty() || hasGpuBlendedLayers
         private var lastOverlaySig: String? = null
         private val uniformLocCache = HashMap<Int, HashMap<String, Int>>(4)
         private val cachedAdj = VideoAdjustEngine.resolve(state)
@@ -3059,6 +3070,18 @@ object StudioExportEngine {
                     TextClipRenderer.drawTextClip(
                         canvas = canvas,
                         clip = clip,
+                        stageWidth = w.toFloat(),
+                        stageHeight = h.toFloat(),
+                        globalTimeMs = globalTimeMs
+                    )
+                }
+            }
+
+            if (state.stickyClips.isNotEmpty()) {
+                for (sc in state.stickyClips.sortedBy { it.laneIndex }) {
+                    StickyClipRenderer.drawStickyClip(
+                        canvas = canvas,
+                        clip = sc,
                         stageWidth = w.toFloat(),
                         stageHeight = h.toFloat(),
                         globalTimeMs = globalTimeMs

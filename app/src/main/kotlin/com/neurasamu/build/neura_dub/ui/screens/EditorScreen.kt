@@ -74,7 +74,13 @@ import com.neurasamu.build.neura_dub.ui.components.EffectsStageOverlay
 import com.neurasamu.build.neura_dub.model.SavedEffectsPreset
 import com.neurasamu.build.neura_dub.ui.components.TextStageOverlay
 import com.neurasamu.build.neura_dub.ui.components.TextActionToolbar
+import com.neurasamu.build.neura_dub.media.StickyClipRenderer
+import com.neurasamu.build.neura_dub.media.StickyTimelineEngine
+import com.neurasamu.build.neura_dub.model.StickyClipItem
 import com.neurasamu.build.neura_dub.model.TextClipItem
+import com.neurasamu.build.neura_dub.ui.components.StickyActionToolbar
+import com.neurasamu.build.neura_dub.ui.components.StickyEditorPanel
+import com.neurasamu.build.neura_dub.ui.components.StickyStageOverlay
 import com.neurasamu.build.neura_dub.media.TextTimelineEngine
 import com.neurasamu.build.neura_dub.ui.components.SaMuDubWatermarkOverlay
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
@@ -433,6 +439,38 @@ fun EditorScreen(
     var pipEditOpenTrigger by remember { mutableStateOf(0) }
     val isTextToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.TEXT
     var selectedTextClipId by remember { mutableStateOf<String?>(null) }
+    val isStickyToolMode = dockLevel == DockLevel.TOOL_DETAIL && activeVideoTool == VideoTool.STICKY
+    var selectedStickyClipId by remember { mutableStateOf<String?>(null) }
+    var isStickyEditorOpen by remember { mutableStateOf(false) }
+    var stickyEditorInitialTab by remember { mutableIntStateOf(0) }
+    var stickyImportAsSelfieAvatar by remember { mutableStateOf(false) }
+    val stickyScope = rememberCoroutineScope()
+    val stickyFilePicker = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri: android.net.Uri? ->
+        if (uri != null) {
+            val asAvatar = stickyImportAsSelfieAvatar
+            stickyScope.launch {
+                val res = withContext(Dispatchers.IO) {
+                    StickyClipRenderer.importStickerFileFromUri(context, uri, asSelfieAvatar = asAvatar)
+                }
+                if (res != null) {
+                    val (kind, path) = res
+                    val created = StickyTimelineEngine.createNewStickyClip(
+                        existing = project.editState.stickyClips,
+                        playheadMs = currentTimeMsState.value,
+                        totalDurationMs = totalProjectDurMs,
+                        kind = kind,
+                        label = if (asAvatar) "Selfie Avatar" else if (kind == "gif") "Animated GIF" else "Sticker",
+                        filePath = path,
+                        loopAnim = if (kind == "gif") "none" else "pulse"
+                    )
+                    onUpdateEdit { s -> s.copy(stickyClips = s.stickyClips + created) }
+                    selectedStickyClipId = created.id
+                }
+            }
+        }
+    }
     var selectedMaskLayerId by remember { mutableStateOf<String?>(null) }
     var isTextStyleEditorOpen by remember { mutableStateOf(false) }
     var isTextCreateStyleOpen by remember { mutableStateOf(false) }
@@ -661,7 +699,7 @@ fun EditorScreen(
                 isPipToolMode = isPipToolMode,
                 isKeyframeToolMode = isKeyframeToolMode || (
                     (isVideoClipSelected || isCanvasToolMode || isCameraToolMode) &&
-                    !isTextToolMode && !isMaskToolMode && !isPipToolMode && !isCropToolMode && !isCutoutToolMode && !isAudioSection &&
+                    !isTextToolMode && !isStickyToolMode && !isMaskToolMode && !isPipToolMode && !isCropToolMode && !isCutoutToolMode && !isAudioSection &&
                     project.editState.activeEffectsPlan?.cameraKeyframes?.isNotEmpty() == true
                 ),
                 isMainChromaReticleActive = isCutoutToolMode && activePipSubToolTarget == null && isMainChromaReticleActive,
@@ -765,6 +803,33 @@ fun EditorScreen(
                                 val after = transform(resolved)
                                 ContextKeyframeRouter.autoRecordTextChange(tc, resolved, after, tMs)
                             } else tc
+                        })
+                    }
+                },
+                isStickyToolMode = isStickyToolMode,
+                selectedStickyClipId = selectedStickyClipId,
+                onSelectStickyClip = { id -> selectedStickyClipId = id },
+                onEditStickyClip = { id ->
+                    selectedStickyClipId = id
+                    stickyEditorInitialTab = 0
+                    isStickyEditorOpen = true
+                },
+                onDeleteStickyClip = { id ->
+                    onUpdateEdit { s -> s.copy(stickyClips = s.stickyClips.filterNot { it.id == id }) }
+                    if (selectedStickyClipId == id) {
+                        selectedStickyClipId = null
+                        isStickyEditorOpen = false
+                    }
+                },
+                onUpdateStickyClip = { id, transform ->
+                    val tMs = currentTimeMsState.value
+                    onUpdateEdit { s ->
+                        s.copy(stickyClips = s.stickyClips.map { sc ->
+                            if (sc.id == id) {
+                                val resolved = UniversalKeyframeEngine.resolveStickyClipAt(sc, tMs)
+                                val after = transform(resolved)
+                                ContextKeyframeRouter.autoRecordStickyChange(sc, resolved, after, tMs)
+                            } else sc
                         })
                     }
                 },
@@ -907,6 +972,8 @@ fun EditorScreen(
                     isCanvasToolMode = isCanvasToolMode || isCameraToolMode,
                     isTextToolMode = isTextToolMode,
                     selectedTextClipId = selectedTextClipId,
+                    isStickyToolMode = isStickyToolMode,
+                    selectedStickyClipId = selectedStickyClipId,
                     isMaskToolMode = isMaskToolMode,
                 selectedMaskLayerId = selectedMaskLayerId,
                     isPipToolMode = isPipToolMode,
@@ -935,6 +1002,8 @@ fun EditorScreen(
                 isCanvasToolMode = isCanvasToolMode,
                 isTextToolMode = isTextToolMode,
                 selectedTextClipId = selectedTextClipId,
+                isStickyToolMode = isStickyToolMode,
+                selectedStickyClipId = selectedStickyClipId,
                 isMaskToolMode = isMaskToolMode,
                 selectedMaskLayerId = selectedMaskLayerId,
                 isPipToolMode = isPipToolMode,
@@ -1221,6 +1290,139 @@ fun EditorScreen(
                     onCancel = onCancelToolEditSession,
                     onConfirm = onConfirmToolEditSession
                 )
+            } else if (isStickyToolMode) {
+                val selSticky = project.editState.stickyClips.find { it.id == selectedStickyClipId }
+                    ?: project.editState.stickyClips.lastOrNull()
+                if (isStickyEditorOpen && selSticky != null) {
+                    StickyEditorPanel(
+                        clip = selSticky,
+                        initialTab = stickyEditorInitialTab,
+                        onUpdateClip = { transform ->
+                            val tMs = currentTimeMsState.value
+                            onUpdateEdit { s ->
+                                s.copy(stickyClips = s.stickyClips.map { sc ->
+                                    if (sc.id == selSticky.id) {
+                                        val resolved = UniversalKeyframeEngine.resolveStickyClipAt(sc, tMs)
+                                        val after = transform(resolved)
+                                        ContextKeyframeRouter.autoRecordStickyChange(sc, resolved, after, tMs)
+                                    } else sc
+                                })
+                            }
+                        },
+                        onAddAiSticky = { prompt ->
+                            val aiBase = StickyClipRenderer.synthesizeOfflineAiSticky(prompt)
+                            val placed = StickyTimelineEngine.createNewStickyClip(
+                                existing = project.editState.stickyClips,
+                                playheadMs = currentTimeMsState.value,
+                                totalDurationMs = totalProjectDurMs,
+                                kind = aiBase.kind,
+                                label = aiBase.label,
+                                vectorPresetId = aiBase.vectorPresetId,
+                                customVectorJson = aiBase.customVectorJson,
+                                accentColorHex = aiBase.accentColorHex,
+                                secondaryColorHex = aiBase.secondaryColorHex,
+                                loopAnim = aiBase.loopAnim,
+                                isAiGenerated = true
+                            )
+                            onUpdateEdit { s -> s.copy(stickyClips = s.stickyClips + placed) }
+                            selectedStickyClipId = placed.id
+                        },
+                        onImportStickerFile = {
+                            stickyImportAsSelfieAvatar = false
+                            stickyFilePicker.launch(arrayOf("image/*"))
+                        },
+                        onImportSelfieAvatar = {
+                            stickyImportAsSelfieAvatar = true
+                            stickyFilePicker.launch(arrayOf("image/*"))
+                        },
+                        onDone = { isStickyEditorOpen = false }
+                    )
+                } else {
+                    val canSplitSticky = StickyTimelineEngine.splitAtPlayhead(
+                        allClips = project.editState.stickyClips,
+                        selectedId = selSticky?.id,
+                        playheadMs = currentTimeMsState.value
+                    ) != null
+                    StickyActionToolbar(
+                        hasSelectedClip = selSticky != null,
+                        canSplit = canSplitSticky,
+                        onAddSticky = {
+                            val newStk = StickyTimelineEngine.createNewStickyClip(
+                                existing = project.editState.stickyClips,
+                                playheadMs = currentTimeMsState.value,
+                                totalDurationMs = totalProjectDurMs
+                            )
+                            onUpdateEdit { s -> s.copy(stickyClips = s.stickyClips + newStk) }
+                            selectedStickyClipId = newStk.id
+                            stickyEditorInitialTab = 0
+                            isStickyEditorOpen = true
+                        },
+                        onOpenAiCreator = {
+                            if (selSticky == null) {
+                                val newStk = StickyTimelineEngine.createNewStickyClip(
+                                    existing = project.editState.stickyClips,
+                                    playheadMs = currentTimeMsState.value,
+                                    totalDurationMs = totalProjectDurMs
+                                )
+                                onUpdateEdit { s -> s.copy(stickyClips = s.stickyClips + newStk) }
+                                selectedStickyClipId = newStk.id
+                            } else {
+                                selectedStickyClipId = selSticky.id
+                            }
+                            stickyEditorInitialTab = 1
+                            isStickyEditorOpen = true
+                        },
+                        onImportStickerFile = {
+                            stickyImportAsSelfieAvatar = false
+                            stickyFilePicker.launch(arrayOf("image/*"))
+                        },
+                        onImportSelfieAvatar = {
+                            stickyImportAsSelfieAvatar = true
+                            stickyFilePicker.launch(arrayOf("image/*"))
+                        },
+                        onEditSelected = {
+                            if (selSticky != null) {
+                                selectedStickyClipId = selSticky.id
+                                stickyEditorInitialTab = 0
+                                isStickyEditorOpen = true
+                            }
+                        },
+                        onSplitSelected = {
+                            val res = StickyTimelineEngine.splitAtPlayhead(
+                                allClips = project.editState.stickyClips,
+                                selectedId = selSticky?.id,
+                                playheadMs = currentTimeMsState.value
+                            )
+                            if (res != null) {
+                                onUpdateEdit { s -> s.copy(stickyClips = res.first) }
+                                selectedStickyClipId = res.second.id
+                            }
+                        },
+                        onDuplicateSelected = {
+                            val id = selSticky?.id ?: return@StickyActionToolbar
+                            val res = StickyTimelineEngine.duplicateClip(project.editState.stickyClips, id, totalProjectDurMs)
+                            if (res != null) {
+                                onUpdateEdit { s -> s.copy(stickyClips = res.first) }
+                                selectedStickyClipId = res.second.id
+                            }
+                        },
+                        onDeleteSelected = {
+                            val id = selSticky?.id ?: return@StickyActionToolbar
+                            onUpdateEdit { s -> s.copy(stickyClips = s.stickyClips.filterNot { it.id == id }) }
+                            selectedStickyClipId = null
+                        },
+                        onCancel = {
+                            isStickyEditorOpen = false
+                            selectedStickyClipId = null
+                            finishPipSubToolOrMain(confirm = false)
+                        },
+                        onConfirm = {
+                            isStickyEditorOpen = false
+                            selectedStickyClipId = null
+                            finishPipSubToolOrMain(confirm = true)
+                        }
+                    )
+                }
             } else if (isTextToolMode) {
                 val selTextClip = project.editState.textClips.find { it.id == selectedTextClipId }
                 if (isTextCreateStyleOpen) {
@@ -2019,6 +2221,36 @@ fun EditorScreen(
                         onStartSubjectMaskExtraction(id, ns, nd, activePipSubToolId)
                     }
                 },
+                showStickyLanes = isStickyToolMode && !isStickyEditorOpen,
+                selectedStickyId = selectedStickyClipId,
+                onSelectSticky = { id -> selectedStickyClipId = id },
+                onEditSticky = { id ->
+                    selectedStickyClipId = id
+                    stickyEditorInitialTab = 0
+                    isStickyEditorOpen = true
+                },
+                onLiveTrimStickyLeft = { id, deltaMs ->
+                    onUpdateEdit { s ->
+                        s.copy(stickyClips = s.stickyClips.map { sc ->
+                            if (sc.id == id) StickyTimelineEngine.trimLeft(sc, deltaMs) else sc
+                        })
+                    }
+                },
+                onLiveTrimStickyRight = { id, deltaMs ->
+                    onUpdateEdit { s ->
+                        s.copy(stickyClips = s.stickyClips.map { sc ->
+                            if (sc.id == id) StickyTimelineEngine.trimRight(sc, deltaMs, totalProjectDurMs) else sc
+                        })
+                    }
+                },
+                onMoveSticky = { id, reqStartMs, reqLane ->
+                    onUpdateEdit { s ->
+                        val target = s.stickyClips.find { it.id == id } ?: return@onUpdateEdit s
+                        val moved = StickyTimelineEngine.moveClip(target, reqStartMs, reqLane, s.stickyClips, totalProjectDurMs)
+                            ?: return@onUpdateEdit s
+                        s.copy(stickyClips = s.stickyClips.map { sc -> if (sc.id == id) moved else sc })
+                    }
+                },
                 showMaskLanes = isMaskToolMode,
                 selectedMaskId = selectedMaskLayerId,
                 onSelectMask = { id -> selectedMaskLayerId = id },
@@ -2691,6 +2923,12 @@ private fun StudioStagePreview(
     onEditTextClip: (String) -> Unit = {},
     onDeleteTextClip: (String) -> Unit = {},
     onUpdateTextClip: (String, (TextClipItem) -> TextClipItem) -> Unit = { _, _ -> },
+    isStickyToolMode: Boolean = false,
+    selectedStickyClipId: String? = null,
+    onSelectStickyClip: (String?) -> Unit = {},
+    onEditStickyClip: (String) -> Unit = {},
+    onDeleteStickyClip: (String) -> Unit = {},
+    onUpdateStickyClip: (String, (StickyClipItem) -> StickyClipItem) -> Unit = { _, _ -> },
     colorPickerTargetLabel: String? = null,
     colorPickerInitialHex: Long = 0xFFFFFFFFL,
     onColorPickerSampled: (Long) -> Unit = {},
@@ -2844,6 +3082,17 @@ private fun StudioStagePreview(
                 onEditTextClip = onEditTextClip,
                 onDeleteTextClip = onDeleteTextClip,
                 onUpdateTextClip = onUpdateTextClip,
+                modifier = Modifier.fillMaxSize()
+            )
+            StickyStageOverlay(
+                stickyClips = state.stickyClips,
+                currentTimeMsState = currentTimeMsState,
+                isStickyModeActive = isStickyToolMode,
+                selectedStickyClipId = selectedStickyClipId,
+                onSelectStickyClip = onSelectStickyClip,
+                onEditStickyClip = onEditStickyClip,
+                onDeleteStickyClip = onDeleteStickyClip,
+                onUpdateStickyClip = onUpdateStickyClip,
                 modifier = Modifier.fillMaxSize()
             )
             SaMuDubWatermarkOverlay(
@@ -4929,6 +5178,7 @@ private fun videoToolIcon(tool: VideoTool): ImageVector = when (tool) {
     VideoTool.BACKGROUND -> StudioIcons.BackgroundImage
     VideoTool.FILTER -> StudioIcons.Sliders
     VideoTool.TEXT -> StudioIcons.TextTool
+    VideoTool.STICKY -> StudioIcons.SparklesMagic
     VideoTool.MAKE_EFFECTS -> StudioIcons.AiEditChip
     VideoTool.PIP -> StudioIcons.LayersPip
     VideoTool.SPEED -> StudioIcons.SpeedGauge

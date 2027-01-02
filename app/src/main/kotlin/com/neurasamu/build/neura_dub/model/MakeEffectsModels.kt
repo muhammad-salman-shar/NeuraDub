@@ -337,6 +337,36 @@ data class EffectsKineticTextSpec(
 )
 
 @Serializable
+data class EffectsStickySpec(
+    val id: String = "",
+    val kind: String = "vector",
+    val label: String = "Sticker",
+    val emoji: String = "🔥",
+    val vectorPresetId: String = "sparkle_burst",
+    val customVectorJson: String = "",
+    val filePath: String = "",
+    val startMs: Long = 0L,
+    val durationMs: Long = 3_000L,
+    val posX: Float = 0.5f,
+    val posY: Float = 0.5f,
+    val scale: Float = 1.0f,
+    val rotationDeg: Float = 0f,
+    val rotateXDeg: Float = 0f,
+    val rotateYDeg: Float = 0f,
+    val cameraPerspective: Float = 12f,
+    val flipX: Boolean = false,
+    val flipY: Boolean = false,
+    val opacity: Float = 1.0f,
+    val accentColorHex: Long = 0xFF00E5FFL,
+    val secondaryColorHex: Long = 0xFFFFD54FL,
+    val animIn: String = "pop",
+    val animOut: String = "fade",
+    val loopAnim: String = "pulse",
+    val animSpeed: Float = 1.0f,
+    val keyframeChannels: Map<AnimatableProperty, KeyframeChannel> = emptyMap()
+)
+
+@Serializable
 data class EffectsPipKeyframeSpec(
     val pipIndex: Int = 0,
     val pipId: String = "",
@@ -828,6 +858,7 @@ data class MakeEffectsSpec(
     val maskLayers: List<EffectsMaskLayer> = emptyList(),
     val audioAutomations: List<EffectsAudioAutomation> = emptyList(),
     val kineticTexts: List<EffectsKineticTextSpec> = emptyList(),
+    val stickyClips: List<EffectsStickySpec> = emptyList(),
     val pipKeyframes: List<EffectsPipKeyframeSpec> = emptyList(),
     val audioFx: EffectsAudioFxSpec = EffectsAudioFxSpec(),
     val bakeAndReload: EffectsBakeAndReloadSpec = EffectsBakeAndReloadSpec()

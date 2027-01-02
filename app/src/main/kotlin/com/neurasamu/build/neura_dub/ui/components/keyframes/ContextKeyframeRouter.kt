@@ -39,6 +39,7 @@ import com.neurasamu.build.neura_dub.model.EditSnapshot
 import com.neurasamu.build.neura_dub.model.EffectsCameraKeyframe
 import com.neurasamu.build.neura_dub.model.EffectsMaskLayer
 import com.neurasamu.build.neura_dub.model.PipClipItem
+import com.neurasamu.build.neura_dub.model.StickyClipItem
 import com.neurasamu.build.neura_dub.model.TextClipItem
 import com.neurasamu.build.neura_dub.ui.theme.StudioAmber
 import com.neurasamu.build.neura_dub.ui.theme.StudioCyan
@@ -50,6 +51,7 @@ enum class ActiveKeyframeContext {
     NONE,
     VIDEO_CAMERA,
     TEXT,
+    STICKY,
     MASK,
     PIP,
     VISUAL_EFFECT,
@@ -106,6 +108,8 @@ object ContextKeyframeRouter {
         isCanvasToolMode: Boolean = false,
         isTextToolMode: Boolean,
         selectedTextClipId: String?,
+        isStickyToolMode: Boolean = false,
+        selectedStickyClipId: String? = null,
         isMaskToolMode: Boolean,
         selectedMaskLayerId: String? = null,
         isPipToolMode: Boolean,
@@ -132,6 +136,28 @@ object ContextKeyframeRouter {
                 canEditCurve = seg != null,
                 currentCurve = seg?.startKeyframe?.easingOut ?: EasingCurve.EASE_OUT_1,
                 segmentLabel = "Text · ${seg?.property?.label ?: "Motion"}",
+                normalizedSegmentT = seg?.normalizedT ?: 0.5f,
+                segmentStartLocalMs = seg?.startKeyframe?.timeOffsetMs ?: 0L
+            )
+        }
+
+        // 1B. Sticky Tool (selected sticky clip or active sticky at playhead)
+        if (isStickyToolMode) {
+            val clip = snapshot.stickyClips.find { it.id == selectedStickyClipId }
+                ?: snapshot.stickyClips.lastOrNull { timeMs in it.startMs..it.endMs() }
+                ?: return ContextKeyframeState(ActiveKeyframeContext.STICKY, isEnabled = false)
+            val localMs = (timeMs - clip.startMs).coerceIn(0L, clip.durationMs.coerceAtLeast(1L))
+            val atHere = UniversalKeyframeEngine.hasKeyframeAt(clip.keyframeChannels, localMs, KF_SNAP_TOLERANCE_MS)
+            val seg = UniversalKeyframeEngine.findActiveSegment(clip.keyframeChannels, localMs)
+            return ContextKeyframeState(
+                context = ActiveKeyframeContext.STICKY,
+                targetId = clip.id,
+                isEnabled = true,
+                hasKeyframeAtPlayhead = atHere,
+                hasAnyKeyframes = UniversalKeyframeEngine.hasAnyKeyframes(clip.keyframeChannels),
+                canEditCurve = seg != null,
+                currentCurve = seg?.startKeyframe?.easingOut ?: EasingCurve.EASE_OUT_1,
+                segmentLabel = "Sticky · ${seg?.property?.label ?: "Motion"}",
                 normalizedSegmentT = seg?.normalizedT ?: 0.5f,
                 segmentStartLocalMs = seg?.startKeyframe?.timeOffsetMs ?: 0L
             )
@@ -288,6 +314,29 @@ object ContextKeyframeRouter {
                 })
             }
 
+            ActiveKeyframeContext.STICKY -> {
+                val clip = snapshot.stickyClips.find { it.id == targetId } ?: return snapshot
+                val localMs = (timeMs - clip.startMs).coerceIn(0L, clip.durationMs.coerceAtLeast(1L))
+                val ev = UniversalKeyframeEngine.resolveStickyClipAt(clip, timeMs)
+                val res = UniversalKeyframeEngine.toggleKeyframeBundle(
+                    channels = clip.keyframeChannels,
+                    localTimeMs = localMs,
+                    propertiesWithCurrentValues = mapOf(
+                        AnimatableProperty.POS_X to ev.posX,
+                        AnimatableProperty.POS_Y to ev.posY,
+                        AnimatableProperty.SCALE_X to ev.scale,
+                        AnimatableProperty.ROTATION to ev.rotationDeg,
+                        AnimatableProperty.ROTATE_X to ev.rotateXDeg,
+                        AnimatableProperty.ROTATE_Y to ev.rotateYDeg,
+                        AnimatableProperty.OPACITY to ev.opacity
+                    ),
+                    toleranceMs = KF_SNAP_TOLERANCE_MS
+                )
+                snapshot.copy(stickyClips = snapshot.stickyClips.map {
+                    if (it.id == clip.id) it.copy(keyframeChannels = res.channels) else it
+                })
+            }
+
             ActiveKeyframeContext.MASK -> {
                 val plan = snapshot.activeEffectsPlan ?: return snapshot
                 val mask = plan.maskLayers.find { it.id == targetId } ?: plan.maskLayers.lastOrNull() ?: return snapshot
@@ -412,6 +461,14 @@ object ContextKeyframeRouter {
                 ) else tc
             })
 
+            ActiveKeyframeContext.STICKY -> snapshot.copy(stickyClips = snapshot.stickyClips.map { sc ->
+                if (sc.id == targetId) sc.copy(
+                    keyframeChannels = UniversalKeyframeEngine.applyEasingAtSegmentStart(
+                        sc.keyframeChannels, ctxState.segmentStartLocalMs, curve
+                    )
+                ) else sc
+            })
+
             ActiveKeyframeContext.MASK -> {
                 val plan = snapshot.activeEffectsPlan ?: return snapshot
                 val targetMask = plan.maskLayers.find { it.id == targetId } ?: plan.maskLayers.lastOrNull() ?: return snapshot
@@ -473,6 +530,55 @@ object ContextKeyframeRouter {
     }
 
     // ---- Smart Auto-Keyframe Recorders for Direct Manipulation in Every Tool ----
+
+    fun autoRecordStickyChange(
+        rawClip: StickyClipItem,
+        resolvedBefore: StickyClipItem,
+        after: StickyClipItem,
+        globalTimeMs: Long
+    ): StickyClipItem {
+        if (!UniversalKeyframeEngine.hasAnyKeyframes(rawClip.keyframeChannels)) return after
+        val localMs = (globalTimeMs - rawClip.startMs).coerceIn(0L, rawClip.durationMs.coerceAtLeast(1L))
+        var channels = rawClip.keyframeChannels
+        if (abs(after.posX - resolvedBefore.posX) > 0.0005f) {
+            channels = UniversalKeyframeEngine.upsertKeyframe(channels, AnimatableProperty.POS_X, localMs, after.posX)
+        }
+        if (abs(after.posY - resolvedBefore.posY) > 0.0005f) {
+            channels = UniversalKeyframeEngine.upsertKeyframe(channels, AnimatableProperty.POS_Y, localMs, after.posY)
+        }
+        if (abs(after.scale - resolvedBefore.scale) > 0.002f) {
+            channels = UniversalKeyframeEngine.upsertKeyframe(channels, AnimatableProperty.SCALE_X, localMs, after.scale)
+        }
+        if (abs(after.rotationDeg - resolvedBefore.rotationDeg) > 0.1f) {
+            channels = UniversalKeyframeEngine.upsertKeyframe(channels, AnimatableProperty.ROTATION, localMs, after.rotationDeg)
+        }
+        if (abs(after.rotateXDeg - resolvedBefore.rotateXDeg) > 0.1f) {
+            channels = UniversalKeyframeEngine.upsertKeyframe(channels, AnimatableProperty.ROTATE_X, localMs, after.rotateXDeg)
+        }
+        if (abs(after.rotateYDeg - resolvedBefore.rotateYDeg) > 0.1f) {
+            channels = UniversalKeyframeEngine.upsertKeyframe(channels, AnimatableProperty.ROTATE_Y, localMs, after.rotateYDeg)
+        }
+        if (abs(after.opacity - resolvedBefore.opacity) > 0.005f) {
+            channels = UniversalKeyframeEngine.upsertKeyframe(channels, AnimatableProperty.OPACITY, localMs, after.opacity)
+        }
+        return rawClip.copy(
+            posX = after.posX,
+            posY = after.posY,
+            scale = after.scale,
+            rotationDeg = after.rotationDeg,
+            rotateXDeg = after.rotateXDeg,
+            rotateYDeg = after.rotateYDeg,
+            flipX = after.flipX,
+            flipY = after.flipY,
+            opacity = after.opacity,
+            animIn = after.animIn,
+            animOut = after.animOut,
+            loopAnim = after.loopAnim,
+            animSpeed = after.animSpeed,
+            cameraPerspective = after.cameraPerspective,
+            keyframeChannels = channels
+        )
+    }
 
     fun autoRecordTextChange(
         raw: TextClipItem,
@@ -621,6 +727,8 @@ fun SmartTransportKeyframeControls(
     isCanvasToolMode: Boolean = false,
     isTextToolMode: Boolean,
     selectedTextClipId: String?,
+    isStickyToolMode: Boolean = false,
+    selectedStickyClipId: String? = null,
     isMaskToolMode: Boolean,
     selectedMaskLayerId: String? = null,
     isPipToolMode: Boolean,
@@ -634,7 +742,7 @@ fun SmartTransportKeyframeControls(
     onToggleGraph: (ContextKeyframeState) -> Unit
 ) {
     var ctxState by remember(
-        snapshot, isVideoClipSelected, isCanvasToolMode, isTextToolMode, selectedTextClipId,
+        snapshot, isVideoClipSelected, isCanvasToolMode, isTextToolMode, selectedTextClipId, isStickyToolMode, selectedStickyClipId,
         isMaskToolMode, isPipToolMode, selectedPipClipId,
         isEffectToolMode, selectedEffectClipId, isAnimToolMode, selectedAnimClipId
     ) {
@@ -646,6 +754,8 @@ fun SmartTransportKeyframeControls(
                 isCanvasToolMode = isCanvasToolMode,
                 isTextToolMode = isTextToolMode,
                 selectedTextClipId = selectedTextClipId,
+                isStickyToolMode = isStickyToolMode,
+                selectedStickyClipId = selectedStickyClipId,
                 isMaskToolMode = isMaskToolMode,
             selectedMaskLayerId = selectedMaskLayerId,
                 isPipToolMode = isPipToolMode,
@@ -658,7 +768,7 @@ fun SmartTransportKeyframeControls(
         )
     }
     LaunchedEffect(
-        currentTimeMsState, snapshot, isVideoClipSelected, isCanvasToolMode, isTextToolMode, selectedTextClipId,
+        currentTimeMsState, snapshot, isVideoClipSelected, isCanvasToolMode, isTextToolMode, selectedTextClipId, isStickyToolMode, selectedStickyClipId,
         isMaskToolMode, isPipToolMode, selectedPipClipId,
         isEffectToolMode, selectedEffectClipId, isAnimToolMode, selectedAnimClipId
     ) {
@@ -670,6 +780,8 @@ fun SmartTransportKeyframeControls(
                 isCanvasToolMode = isCanvasToolMode,
                 isTextToolMode = isTextToolMode,
                 selectedTextClipId = selectedTextClipId,
+                isStickyToolMode = isStickyToolMode,
+                selectedStickyClipId = selectedStickyClipId,
                 isMaskToolMode = isMaskToolMode,
             selectedMaskLayerId = selectedMaskLayerId,
                 isPipToolMode = isPipToolMode,

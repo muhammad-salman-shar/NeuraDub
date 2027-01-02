@@ -8,6 +8,7 @@ import com.neurasamu.build.neura_dub.model.EffectsVisualItem
 import com.neurasamu.build.neura_dub.model.Keyframe
 import com.neurasamu.build.neura_dub.model.KeyframeChannel
 import com.neurasamu.build.neura_dub.model.PipClipItem
+import com.neurasamu.build.neura_dub.model.StickyClipItem
 import com.neurasamu.build.neura_dub.model.TextClipItem
 import java.util.UUID
 import kotlin.math.abs
@@ -201,6 +202,20 @@ object UniversalKeyframeEngine {
             rotateYDeg = evalProp(clip.keyframeChannels, AnimatableProperty.ROTATE_Y, localMs, clip.rotateYDeg).coerceIn(-360f, 360f),
             opacity = evalProp(clip.keyframeChannels, AnimatableProperty.OPACITY, localMs, clip.opacity).coerceIn(0f, 1f),
             letterSpacing = evalProp(clip.keyframeChannels, AnimatableProperty.TEXT_TRACKING, localMs, clip.letterSpacing).coerceIn(-0.15f, 0.8f)
+        )
+    }
+
+    fun resolveStickyClipAt(clip: StickyClipItem, globalTimeMs: Long): StickyClipItem {
+        if (clip.keyframeChannels.isEmpty()) return clip
+        val localMs = (globalTimeMs - clip.startMs).coerceIn(0L, clip.durationMs.coerceAtLeast(1L))
+        return clip.copy(
+            posX = evalProp(clip.keyframeChannels, AnimatableProperty.POS_X, localMs, clip.posX).coerceIn(-2.5f, 3.5f),
+            posY = evalProp(clip.keyframeChannels, AnimatableProperty.POS_Y, localMs, clip.posY).coerceIn(-2.5f, 3.5f),
+            scale = evalProp(clip.keyframeChannels, AnimatableProperty.SCALE_X, localMs, clip.scale).coerceIn(0.15f, 12.0f),
+            rotationDeg = evalProp(clip.keyframeChannels, AnimatableProperty.ROTATION, localMs, clip.rotationDeg),
+            rotateXDeg = evalProp(clip.keyframeChannels, AnimatableProperty.ROTATE_X, localMs, clip.rotateXDeg).coerceIn(-360f, 360f),
+            rotateYDeg = evalProp(clip.keyframeChannels, AnimatableProperty.ROTATE_Y, localMs, clip.rotateYDeg).coerceIn(-360f, 360f),
+            opacity = evalProp(clip.keyframeChannels, AnimatableProperty.OPACITY, localMs, clip.opacity).coerceIn(0f, 1f)
         )
     }
 
